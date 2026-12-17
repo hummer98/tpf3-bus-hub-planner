@@ -7,6 +7,8 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-17
+
 ### Added
 - A planner window for a town's bus and tram network around one hub: a map of
   the town with its buildings, stops and lines on the left, the "Stops" and
