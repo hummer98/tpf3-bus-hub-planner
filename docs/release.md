@@ -103,6 +103,6 @@ git log --format='%h %an <%ae> %s' master       # 1 行だけで、名義が正�
 6. 名前・要約・説明文が変わったら、Update の後に mod.io の Web のページで反映されたかを確認し、違えば Web のページで直す（ゲーム内の Update で mod.io の名前まで変わるかは、まだ確認していない）。
 
 ## mod.io の MOD ID の控え
-- mod.io にはまだ出していない（MOD ID は最初のアップロードのあとにここへ書く）。
+- MOD ID: 6598748（https://mod.io/g/transportfever3/m/bus-tram-hub-planner 、2026-12-17 に 1.0.0 で最初のアップロード）。
 - ゲームは、これを `local/staging_area/hummer_bus_hub_planner_1/_metadata/mod.io_fileid.txt` に書く（名前は fileid でも、中身は MOD ID）。`stage.py` が置き直しのたびに引き継ぐ。リポジトリには入れない（zip の `_metadata/` に入ってしまうため）。
 - ステージングのコピーが消えたときは、`stage.py --first-upload` で置き直してから、上の番号だけを書いた `mod.io_fileid.txt` をそこへ戻す。戻さずにアップロードすると、mod.io に2つ目のページができる。

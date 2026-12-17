@@ -2,6 +2,8 @@
 
 A Transport Fever 3 mod. / Transport Fever 3 の MOD です。（[日本語](#日本語)）
 
+mod.io: https://mod.io/g/transportfever3/m/bus-tram-hub-planner
+
 ## Motivation
 
 There are many lovely mods that plan bus and tram lines, but most of them decide the lines fully automatically. That is handy in its own way, but I wanted one that focuses on the fun of working out the lines yourself, so I made this mod.
