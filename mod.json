@@ -1,0 +1,27 @@
+{
+	"modId": "hummer_bus_hub_planner",
+	"revision": 100,
+	"severityAdd": "None",
+	"severityRemove": "None",
+	"visible": true,
+	"cosmetic": false,
+	"dependencies": null,
+	"incompatibilities": null,
+	"options": null,
+	"preRunScript": { "fileName": "" },
+	"runScript": { "fileName": "" },
+	"postRunScript": { "fileName": "" },
+	"params": [
+		{
+			"key": "trace_log",
+			"name": "BHP_SET_TRACE_LOG",
+			"tooltip": "BHP_SET_TRACE_LOG_TIP",
+			"uiType": "ComboBox",
+			"values": [
+				"BHP_SET_OFF",
+				"BHP_SET_ON"
+			],
+			"defaultIndex": 0
+		}
+	]
+}

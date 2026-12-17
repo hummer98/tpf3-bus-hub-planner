@@ -1,0 +1,11072 @@
+-- Bus Hub Planner: the window's model. It ties the pure modules (plan,
+-- coverage, route) to what game_read found and to the savegame
+-- (store). The recipes in ui.lua only draw it and call its actions.
+local consistMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/consist.lua"
+local coverage = require "hummer_bus_hub_planner::/gui/bus_hub_planner/coverage.lua"
+local geometry = require "hummer_bus_hub_planner::/gui/bus_hub_planner/geometry.lua"
+local linegroups = require "hummer_bus_hub_planner::/gui/bus_hub_planner/linegroups.lua"
+local planMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/plan.lua"
+local present = require "hummer_bus_hub_planner::/gui/bus_hub_planner/present.lua"
+local read = require "hummer_bus_hub_planner::/gui/bus_hub_planner/game_read.lua"
+local roads = require "hummer_bus_hub_planner::/gui/bus_hub_planner/roads.lua"
+local route = require "hummer_bus_hub_planner::/gui/bus_hub_planner/route.lua"
+local store = require "hummer_bus_hub_planner::/gui/bus_hub_planner/store.lua"
+local track = require "hummer_bus_hub_planner::/gui/bus_hub_planner/track.lua"
+local oneway = require "hummer_bus_hub_planner::/gui/bus_hub_planner/oneway.lua"
+local trace = require "hummer_bus_hub_planner::/gui/bus_hub_planner/trace.lua"
+local platformsMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/platforms.lua"
+local weights = require "hummer_bus_hub_planner::/gui/bus_hub_planner/weights.lua"
+local routestore = require "hummer_bus_hub_planner::/gui/bus_hub_planner/routestore.lua"
+-- base's "Select Terminals" opened from a stop row (spec 11.47 stage 2):
+-- refreshLive reads what its button needs and closes it when its line goes
+local terminal = require "hummer_bus_hub_planner::/gui/bus_hub_planner/terminal.lua"
+-- the occupancy record (spec 11.40): read here through occlog only (its
+-- save data key is named there alone, aom-master's condition)
+local occlog = require "hummer_bus_hub_planner::/gui/bus_hub_planner/occlog.lua"
+
+local model = {}
+
+-- translated text with {name} placeholders
+function model.T(key, values)
+	local tr = nil
+	pcall(function() tr = _ end)
+	return present.format(present.tr(tr, key, key), values)
+end
+local T = model.T
+
+-- What goes between two sentences of one message: strings.json's
+-- BHP_SENTENCE_SEP (ja "": "。" ends a sentence and a space after it
+-- shows as a gap, aom-ui's review of E-20261208-bhp-ui4; en " "). Only
+-- one or more spaces are taken from it as they are: how the game's _
+-- hands back an empty value (the key, "", or a space trimmed) is not on
+-- record [推測], so anything else, "" included, lets the sentence before
+-- decide (a Japanese full stop or bracket: none, else a space). ja's
+-- sentences end in 。, so both ways give the same.
+function model.sentenceSep(before)
+	local tr = nil
+	pcall(function() tr = _ end)
+	if type(tr) == "function" then
+		local ok, s = pcall(tr, "BHP_SENTENCE_SEP")
+		if ok and type(s) == "string" and s:match("^%s+$") then return s end
+	end
+	local tail = type(before) == "string" and before:sub(-3) or ""
+	if tail == "。" or tail == "）" or tail == "」" then return "" end
+	return " "
+end
+
+-- Sentences joined with model.sentenceSep; nil and "" are left out; nil
+-- when none is left.
+function model.joinSentences(...)
+	local out = nil
+	for i = 1, select("#", ...) do
+		local s = select(i, ...)
+		if type(s) == "string" and s ~= "" then
+			out = out and (out .. model.sentenceSep(out) .. s) or s
+		end
+	end
+	return out
+end
+local join = model.joinSentences
+
+-- A cost as the sentences put it after what was done: "（$311,210）" /
+-- " ($311,210)" (BHP_COST_PAREN), and nothing for none, as the build's
+-- button drops it (aom-ui's review of E-20261208-bhp-ui4: "（$0）").
+function model.costParen(v)
+	if type(v) ~= "number" or v ~= v or v <= 0 then return "" end
+	return T("BHP_COST_PAREN", { cost = present.money(v) })
+end
+
+function model.now()
+	local ok, t = pcall(api.util.getApplicationTime)
+	if ok and type(t) == "number" then return t end
+	return nil
+end
+
+-- A stop's two numbers (spec 11.41): the residents reached (cap, as
+-- before) and the people whose destination is a reached shop or work
+-- (visit, the stops tab's label's second number). visit nil while the
+-- map was not read (m.peopleBy "capacity"): the label's "–", as a stop of
+-- homes only could not tell that apart from a 0 itself.
+local function stopCounts(m, p)
+	local cap, visit = coverage.numbersOfStop(m.buildings, p)
+	if m.peopleBy ~= "residents" then visit = nil end
+	return cap, visit
+end
+
+local function stopName(snap, n)
+	return T("BHP_STOP_NAME", { town = snap.name, n = n })
+end
+
+-- The new stops of placement option i, named and weighted.
+local function placedFor(m, i)
+	local out = {}
+	local o = m.options[i]
+	for k, c in ipairs(o and o.stops or {}) do
+		local cap, visit = stopCounts(m, c)
+		out[#out + 1] = { x = c.x, y = c.y, name = stopName(m.snap, k), edge = c.edge,
+			cap = cap, visit = visit }
+	end
+	return out
+end
+
+-- The town's stops as read (snap.stops): its street stops and its
+-- terminals that buses or trams stop at (terminal = true; mx, my the
+-- station's middle; cx, cy where the mark is drawn; areas the circles the
+-- range is counted through; boxes a street stop's platforms, read.stations).
+local function existingStops(m)
+	local out = {}
+	for _, s in ipairs(m.snap.stops) do
+		local cap, visit = stopCounts(m, s)
+		out[#out + 1] = { id = s.id, x = s.x, y = s.y, name = s.name, entity = s.entity,
+			cap = cap, visit = visit, terminal = s.terminal, mx = s.mx, my = s.my,
+			cx = s.cx, cy = s.cy, areas = s.areas, boxes = s.boxes }
+	end
+	return out
+end
+
+-- The town's stops a plan takes in (sync, plan.changeOption): not the bus
+-- stops this mod put next to hub stations, which are part of the hub, not
+-- stops to sort into groups. Until BHP-55 an option's press took such a
+-- stop in as a town's stop the plan lacked; the option placed again at
+-- each open would have done so at every open.
+local function planStops(m)
+	local st, hubStops, out = m.state, {}, {}
+	if st and st.hub and st.hub.busStop then hubStops[st.hub.busStop] = true end
+	for _, r in ipairs(st and st.hubStops or {}) do hubStops[r.stop] = true end
+	for _, e in ipairs(existingStops(m)) do
+		if not (e.entity ~= nil and hubStops[e.entity]) then out[#out + 1] = e end
+	end
+	return out
+end
+
+-- The stops the placement options build on: the town's stops as read, and
+-- the plan's stops placed since (the stops tab's button), so the options
+-- after a placing count them as there, not as stops to add. Not a stop the
+-- plan has excluded (BHP-56, the user 2026-12-08: excluding keeps a stop out
+-- of the coverage and off the lines tab): the options count without it,
+-- as the coverage beside the tabs does (model.coverage), and fill what it
+-- reached with stops elsewhere (plan.excludedPlaces keeps them off its
+-- street). Before, the options counted an excluded stop in the game and
+-- the tooltip's numbers were not the stops tab's row nor the coverage
+-- after the option was chosen [計測 E-20261208-bhp-reopen: 95 % option 15
+-- stops, 0.9613; the row 6 + 8, the coverage 94 %]. The cargo's only
+-- (cargoOut) are left out too: the coverage leaves them out, and no bus
+-- stops there. Only the counting: the groups still run through an
+-- excluded stop a game line stops at (model.readGroups, lineIn).
+local function optionBase(m)
+	local excl, keep = {}, {}
+	for _, s in ipairs(m.state and m.state.stops or {}) do
+		if s.entity ~= nil then
+			if s.excluded then excl[s.entity] = true else keep[s.entity] = true end
+		end
+	end
+	local function isOut(e) return e ~= nil and excl[e] and not keep[e] end
+	local out, seen = {}, {}
+	for _, e in ipairs(existingStops(m)) do
+		if e.entity then seen[e.entity] = true end
+		if not isOut(e.entity) then out[#out + 1] = e end
+	end
+	for _, s in ipairs(m.state and m.state.stops or {}) do
+		if s.phys and not s.excluded and not (s.entity and seen[s.entity]) then
+			out[#out + 1] = { id = s.id, x = s.x, y = s.y, cx = s.cx, cy = s.cy, areas = s.areas, name = s.name,
+				entity = s.entity, cap = s.cap, visit = s.visit }
+		end
+	end
+	return out
+end
+
+-- Whether a passenger line of the player stops at one of the town's stops
+-- (read once at open, from the snapshot): with model.hasLines, it decides
+-- whether stops new to the plan join the first group (plan.newStopGroup).
+local function townLines(snap)
+	local stops = {}
+	for _, s in ipairs(snap.stops or {}) do
+		if s.entity then stops[s.entity] = true end
+	end
+	for _, info in pairs(snap.lines or {}) do
+		for _, pt in ipairs(type(info) == "table" and info.points or {}) do
+			if pt.group and stops[pt.group] then return true end
+		end
+	end
+	return false
+end
+
+-- Whether the town has lines: a line of the player stops at one of its
+-- stops, or the plan has a built group. While it has none, the stops new
+-- to the plan join the first group, a loop one way (spec 11.61), so the
+-- build makes the town's first loop, one line (D-20261129-26); once it
+-- has, they join no group and the player sorts them on the lines tab.
+function model.hasLines(m)
+	return m.townLines == true or planMod.anyBuilt(m.state)
+end
+
+-- The station groups a passenger line of the player stops at, as the
+-- window read them at open (snap.lines): { [station group] = true }. A line
+-- the plan's groups hold is the plan's own (built by the planner), not the
+-- player's: a stop taken out of its group still counts, the player can put
+-- it back.
+function model.servedStops(m)
+	local planned = {}
+	for _, g in ipairs(m.state and m.state.groups or {}) do
+		for _, l in ipairs(g.lines or {}) do planned[l] = true end
+	end
+	local out = {}
+	for line, info in pairs(m.snap and m.snap.lines or {}) do
+		if not planned[line] then
+			for _, pt in ipairs(type(info) == "table" and info.points or {}) do
+				if pt.group ~= nil then out[pt.group] = true end
+			end
+		end
+	end
+	return out
+end
+
+-- The lines tab's yellow row: the placed stops in no group that no line of
+-- the player stops at (plan.unsorted). A stop of a line made by hand is the
+-- player's network, not one to act on (yellow is only for that).
+function model.unsorted(m)
+	return planMod.unsorted(m.state, model.servedStops(m))
+end
+
+-- What the window read at open about each of the town's stops (snap.stops):
+-- { [station group] = { lines = names of the lines stopping there, cargo =
+-- only cargo stops there } }.
+local function stopInfo(snap)
+	local out = {}
+	for _, s in ipairs(snap and snap.stops or {}) do
+		if s.entity ~= nil then
+			out[s.entity] = { lines = type(s.lines) == "table" and s.lines or {}, cargo = s.cargo == true }
+		end
+	end
+	return out
+end
+
+-- The station groups only cargo stops at, as read at open: { [group] = true }.
+function model.cargoStops(m)
+	local out = {}
+	for e, info in pairs(m and m.stopInfo or {}) do
+		if info.cargo then out[e] = true end
+	end
+	return out
+end
+
+-- The names of the lines that stop at a stop of the plan, as read at open
+-- ({} for a stop not in the game yet, or one with no lines).
+function model.stopLines(m, s)
+	local info = s and s.entity ~= nil and m and m.stopInfo and m.stopInfo[s.entity]
+	return info and info.lines or {}
+end
+
+-- How far from a train station a stop of the town may be to stand for it
+-- as the hub (m). The user's list of 2026-11-30, 1.
+model.HUB_STOP_REACH = 200
+
+local function num(v) return type(v) == "number" and v or 0 end
+local function placedAt(p) return type(p) == "table" and type(p.x) == "number" and type(p.y) == "number" end
+
+-- The hub that stands for a train station c (a snap.hubs entry): the stop
+-- in the game nearest to it within HUB_STOP_REACH (the list's 1), else
+-- the station with a stop to place on the street beside it (the list's 2:
+-- model.hubStreetStop, game_build's hubStep; street = true says so, and
+-- such a hub is not chosen again at the next open, the list's 5). A stop
+-- the player took out of the plan is none to stand for it (plan.setHub
+-- refuses one), nor a stop only cargo stops at (the user, 2026-11-30: left
+-- out; read at open, model.cargoStops, so a new plan, whose
+-- cargo stops are excluded only after the hub is chosen, leaves them out
+-- too). Returns the hub and { rule = 1 | 2, station, stationDist (m to the
+-- stop, rule 1), nearestStop (m to the nearest stop, rule 2, nil when
+-- none) }.
+function model.hubNearStation(m, c)
+	local best, bestD = nil, math.huge
+	if not placedAt(c) then return { kind = "cand", id = c.id, street = true }, { rule = 2, station = c.id } end
+	local cargo = model.cargoStops(m)
+	for _, s in ipairs(m and m.state and m.state.stops or {}) do
+		if s.phys and not s.excluded and placedAt(s) and not (s.entity ~= nil and cargo[s.entity]) then
+			local d = math.sqrt((s.x - c.x) ^ 2 + (s.y - c.y) ^ 2)
+			if d < bestD then best, bestD = s, d end
+		end
+	end
+	local nearest = best and math.floor(bestD + 0.5) or nil
+	if best and bestD <= model.HUB_STOP_REACH then
+		-- a terminal (a stop of the plan since the list's A) is the hub as
+		-- the station it is, as its menu makes it (model.stopToHub)
+		local hub = best.terminal and best.entity ~= nil and { kind = "cand", id = best.entity }
+			or { kind = "stop", id = best.id }
+		return hub, { rule = 1, station = c.id, stationDist = nearest, stop = best.id }
+	end
+	return { kind = "cand", id = c.id, street = true }, { rule = 2, station = c.id, nearestStop = nearest }
+end
+
+-- The hub a new plan starts with (and one whose hub left the game, and a
+-- saved plan's train station hub: sync), by the list the user agreed to on
+-- 2026-11-30 (fcf199e made the train station itself the hub, a misreading
+-- of the order wanted: nearest the town's middle, passenger stations only,
+-- else any stop):
+--   0. the town's passenger bus or tram terminal with the most platforms;
+--      a tie goes to more passenger lines, then to the first found (the
+--      order of snap.hubs);
+--   1. else the town's passenger train station (with the most platforms;
+--      a tie goes to the one nearer the centre, then to the lower id: the
+--      user's agreement, 2026-11-30) stands for the hub through the nearest
+--      stop within 200 m of it that is not only cargo's;
+--   2. none there: a stop placed on the street beside the station (it
+--      counts among the stops Place stops adds);
+--   3. no passenger train station either: the stop nearest the centre.
+-- "The town's" is what the game lists as the town's (c.town, read.stations),
+-- not a distance from its centre (the town's area is the town itself, the
+-- distance from its middle does not matter). A terminal is a station
+-- building, never a street stop (those are snap.stops, not snap.hubs).
+-- Returns the hub and what decided it (m.hubPick, the e2e state's hubPick): {
+-- rule, terminals, stations = the candidates compared {id, name, platforms,
+-- lines}, and for 1 and 2 hubNearStation's station and distances }. nil
+-- without a town shape or with nothing to choose.
+function model.defaultHub(m)
+	local shape = m and m.snap and m.snap.shape
+	if type(shape) ~= "table" or type(shape.x) ~= "number" or type(shape.y) ~= "number" then return nil end
+	local pick = { terminals = {}, stations = {} }
+	local function entry(c)
+		return { id = c.id, name = c.name, platforms = num(c.platforms), lines = num(c.lines) }
+	end
+	local terminal, station = nil, nil
+	for _, c in ipairs(m.snap.hubs or {}) do
+		if c.town and not c.cargo and placedAt(c) then
+			if c.kind == "bus" then
+				pick.terminals[#pick.terminals + 1] = entry(c)
+				local pc, pb = num(c.platforms), terminal and num(terminal.platforms)
+				if not terminal or pc > pb or (pc == pb and num(c.lines) > num(terminal.lines)) then terminal = c end
+			elseif c.kind == "rail" then
+				pick.stations[#pick.stations + 1] = entry(c)
+				-- a platform tie: the one nearer the centre, then the lower
+				-- id (how the train station was chosen before; the user
+				-- agreed, 2026-11-30)
+				local better = not station
+				if station then
+					local pc, ps = num(c.platforms), num(station.platforms)
+					if pc ~= ps then
+						better = pc > ps
+					else
+						local dc = (c.x - shape.x) ^ 2 + (c.y - shape.y) ^ 2
+						local ds = (station.x - shape.x) ^ 2 + (station.y - shape.y) ^ 2
+						better = dc < ds or (dc == ds and c.id < station.id)
+					end
+				end
+				if better then station = c end
+			end
+		end
+	end
+	if terminal then
+		pick.rule, pick.hub = 0, terminal.id
+		return { kind = "cand", id = terminal.id }, pick
+	end
+	if station then
+		local hub, near = model.hubNearStation(m, station)
+		for k, v in pairs(near) do pick[k] = v end
+		return hub, pick
+	end
+	local best, bestD = nil, math.huge
+	for _, s in ipairs(m.state and m.state.stops or {}) do
+		-- a street stop, as before the list's A made terminals stops: a
+		-- terminal left here is cargo's or outside the town (rule 0 takes
+		-- the others)
+		if not s.terminal then
+			local dd = (s.x - shape.x) ^ 2 + (s.y - shape.y) ^ 2
+			if dd < bestD then best, bestD = s, dd end
+		end
+	end
+	if not best then return nil, pick end
+	pick.rule = 3
+	return { kind = "stop", id = best.id }, pick
+end
+local defaultHub = model.defaultHub
+
+-- The saved plan meets today's town: a stop of the game takes its place and
+-- name as the game has them now, stops placed by hand since then come in
+-- unsorted, and a stop that was removed from the game leaves the plan (and
+-- its group). Before (BHP-19) a removed town stop stayed in the plan as
+-- excluded and a removed stop of this mod as planned, both on the map, and
+-- no stop's place or name was read again, so a town played for a while
+-- showed stops deleted long ago and old names. Whether a stop is still
+-- there is read from the stops the window read now (the snapshot), then
+-- from its components, not from entityExists alone: a removed entity's id
+-- may be handed out again [計測: the user's game gave lines of a group
+-- entityExists true and then asserted in getDetailedLineProblems on a
+-- missing component of them; that the ids were reused is 推測].
+local function sync(m)
+	local st = m.state
+	-- a placed stop saved twice (BHP-36) is one stop again before anything
+	-- below counts it: not "gone", and model.open saves the plan once
+	m.merged = planMod.mergeTwins(st)
+	local now, hubs = {}, {}
+	for _, e in ipairs(existingStops(m)) do now[e.entity] = e end
+	for _, c in ipairs(m.snap.hubs or {}) do hubs[c.id] = true end
+	local byEntity, keep = {}, {}
+	for _, s in ipairs(st.stops) do
+		local gone = false
+		if s.phys and s.entity then
+			local e = now[s.entity]
+			if e then
+				s.x, s.y, s.name = e.x, e.y, e.name or s.name
+				s.terminal, s.mx, s.my, s.cx, s.cy, s.areas = e.terminal, e.mx, e.my, e.cx, e.cy, e.areas
+				s.boxes = e.boxes
+			elseif hubs[s.entity] or not read.comp(s.entity, "STATION_GROUP") or not read.takesBuses(s.entity) then
+				gone = true
+			else
+				-- a station group the town's list did not have (a stop past
+				-- its range): kept, where the game has it now
+				local x, y = read.groupPosition(s.entity)
+				if x then s.x, s.y = x, y end
+				local areas = read.groupAreas and read.groupAreas(s.entity) or {}
+				local cx, cy = geometry.centroid(areas)
+				s.cx, s.cy = cx or s.x, cy or s.y
+				s.areas = #areas > 0 and areas or nil
+				s.boxes = read.stopBoxes and read.stopBoxes(s.entity) or nil
+				local name = read.name(s.entity)
+				if name ~= "?" then s.name = name end
+			end
+		elseif s.existing and not s.phys then
+			-- a town's stop the sync before this one found removed and kept
+			-- as excluded (a plan saved before BHP-19): it is not in the game
+			gone = true
+		end
+		if gone then
+			m.gone = (m.gone or 0) + 1
+			if st.hub and st.hub.kind == "stop" and st.hub.id == s.id then st.hub = nil end
+		else
+			keep[#keep + 1] = s
+			if s.entity then byEntity[s.entity] = s end
+		end
+	end
+	st.stops = keep
+	-- a stop placed by hand since joins as a stop new to the plan: the first
+	-- group while the town has no lines, else none (plan.newStopGroup)
+	local group = planMod.newStopGroup(st, model.hasLines(m))
+	for _, e in ipairs(planStops(m)) do
+		if not byEntity[e.entity] and not planMod.stop(st, e.id) then
+			st.stops[#st.stops + 1] = { id = e.id, x = e.x, y = e.y, name = e.name, group = group,
+				excluded = false, phys = true, existing = true, entity = e.entity, cap = e.cap, visit = e.visit,
+				terminal = e.terminal, mx = e.mx, my = e.my, cx = e.cx, cy = e.cy, areas = e.areas, boxes = e.boxes }
+		end
+	end
+	for _, s in ipairs(st.stops) do
+		s.cap, s.visit = stopCounts(m, s)
+	end
+	-- the groups are not in the save: model.readGroups reads them from the
+	-- game's lines after this
+	if not st.hub then
+		st.hub, m.hubPick = defaultHub(m)
+		if m.hubPick then m.hubPick.from = "gone" end
+	end
+	-- a hub that is still a train station itself (a plan saved before the
+	-- list of 2026-11-30, as Newent's) is chosen again by the list (its 5).
+	-- One the list chose (street) or the player picked stays.
+	local h = st.hub
+	if h and h.kind == "cand" and not h.street then
+		local c = nil
+		for _, cand in ipairs(m.snap.hubs or {}) do
+			if cand.id == h.id then c = cand end
+		end
+		if c and c.kind == "rail" then
+			local new, pick = defaultHub(m)
+			if new and new.kind == "cand" and new.id == h.id then
+				-- the same station by 2: its street stop (busStop) stays
+				h.street = true
+			elseif new then
+				planMod.keepHubStop(st)
+				-- another station by 2 takes the street stop kept for it
+				-- (as plan.setHub does)
+				if new.kind == "cand" then
+					for _, r in ipairs(st.hubStops or {}) do
+						if r.station == new.id then new.busStop = r.stop end
+					end
+				end
+				st.hub = new
+			end
+			m.hubPick = pick
+			if pick then pick.from = "saved" end
+		end
+	end
+end
+
+-- The window's hub for a group's lines: the plan's hub (model.hub), or
+-- the group's own first stop when its game line starts at another one
+-- (g.start, model.readGroups; the user, 2026-11-30: the first stop is
+-- shown as the game has it). Same form as model.hub.
+function model.groupHub(m, g)
+	local st = type(g) == "table" and g.start
+	if type(st) ~= "table" then return model.hub(m) end
+	local s = st.stop ~= nil and planMod.stop(m.state, st.stop)
+	if s then return { x = s.x, y = s.y, cx = s.cx, cy = s.cy, name = s.name, group = s.entity, busReady = true,
+		stopId = s.id, terminal = s.terminal == true or nil } end
+	for _, c in ipairs(m.snap.hubs or {}) do
+		if c.id == st.group then
+			return { x = c.x, y = c.y, mx = c.mx, my = c.my, name = c.name, group = c.id, busReady = c.busReady,
+				candId = c.id, tramReady = c.tramReady }
+		end
+	end
+	local x, y = read.groupPosition(st.group)
+	return { x = x or m.snap.shape.x, y = y or m.snap.shape.y, name = read.name(st.group), group = st.group,
+		busReady = true }
+end
+
+-- Where a group's lines start, in model.groupHub's form: its hub, or the
+-- first stop of its order for a group that does not stop at the hub
+-- (noHub; route.lineStops). groupHub stays the plan's hub for such a group:
+-- its automatic order is worked out round the hub, as before.
+function model.lineStart(m, g)
+	if type(g) == "table" and g.noHub then
+		local first = model.orders(m, g)[1]
+		local s = first and first[1]
+		if s then return { x = s.x, y = s.y, cx = s.cx, cy = s.cy, name = s.name, group = s.entity, busReady = true,
+			stopId = s.id } end
+	end
+	return model.groupHub(m, g)
+end
+
+-- A locate button's press (spec 11.29 3: a stop row's, the hub row's and
+-- an excluded stop's "地図の中央にこの停留所を出す"): the planner's map goes
+-- there, and the game's 3D camera too, its height and angles kept
+-- (read.moveCamera). x, y: the point the map is centred on (a stop's x,
+-- y: on its street, not its range's middle). A camera call that fails
+-- leaves the map moved and says nothing to the player; m.locate keeps
+-- what was done for the e2e's state.locate { stop, at, camera }. Only on
+-- a press: a row's hover and a mark's click move no camera.
+function model.locate(m, stop, x, y)
+	if type(x) ~= "number" or type(y) ~= "number" then return false end
+	m.view = geometry.centerOn(m.view, x, y)
+	local cam = read.moveCamera and read.moveCamera(x, y) or { error = "no camera read" }
+	m.locate = { stop = stop, at = { x = x, y = y }, camera = cam }
+	return true
+end
+
+-- The colour of a group's route on the map: its game line's own, else
+-- its palette colour.
+function model.groupRGB(g)
+	if type(g) == "table" and type(g.gameColor) == "table" then return g.gameColor end
+	return model.PALETTE[g and g.color] or model.PALETTE[0]
+end
+
+-- the grey of a placed stop in no group, on both tabs (bhp.css.lua's
+-- bhp-stop-loose and bhp-stop-nogroup, the round marks): the kit's
+-- NeutralMedium #808080, the user's choice C of the mock
+-- bhp_stop_colour_mock_20261212 (spec 3.3, 2026-12-12 "地図の停留所の色": a
+-- new colour for a placed stop without a line, that is, one in no group). The
+-- lines tab's #99a1ad of before was near the stops tab's colour 0 of the
+-- stops in a group, so the two were not told apart. (present.LOOSE_RGB: the
+-- legend's swatch is the same)
+model.LOOSE_RGB = present.LOOSE_RGB
+-- the map's ground (bhp.css.lua's bhp-map): the edge of a stop's piece on
+-- a route line
+model.MAP_GROUND = { 0.18, 0.29, 0.17 }
+
+-- The street of a stop still to place (its rectangles' direction): the
+-- one its candidate was the middle of (s.edge, coverage's candidates),
+-- else the nearest one read; nil when none is within STOP_STREET_NEAR
+-- metres (a stop put off the streets keeps its round mark). s.edge is not
+-- saved: after the window is opened again the nearest street stands for
+-- it, and a candidate is on its street's middle, so it finds the same.
+model.STOP_STREET_NEAR = 5
+local function findStreet(m, s)
+	if not (type(s.x) == "number" and type(s.y) == "number") then return nil end
+	local function dist(e) return geometry.pointSegDist(s.x, s.y, e.x0, e.y0, e.x1, e.y1) end
+	local e = s.edge ~= nil and m.streetById and m.streetById[s.edge]
+	if e and dist(e) <= model.STOP_STREET_NEAR then return e end
+	local best, bestD = nil, model.STOP_STREET_NEAR
+	for _, st in ipairs(m.snap and m.snap.streets or {}) do
+		local d = dist(st)
+		if d <= bestD then best, bestD = st, d end
+	end
+	return best
+end
+-- kept per stop and place while the streets are the same: the map's marks
+-- ask it on every draw, a drag's too, and the search runs over every street
+local function streetOf(m, s)
+	local c = m.stopStreets
+	local streets = m.snap and m.snap.streets
+	if not c or c.streets ~= streets or c.rev ~= m.streetsRev then
+		-- weak keys: an Undo makes new stop tables, the old ones go
+		c = { streets = streets, rev = m.streetsRev, of = setmetatable({}, { __mode = "k" }) }
+		m.stopStreets = c
+	end
+	local k = c.of[s]
+	if not k or k.x ~= s.x or k.y ~= s.y or k.edge ~= s.edge then
+		k = { x = s.x, y = s.y, edge = s.edge, street = findStreet(m, s) or false }
+		c.of[s] = k
+	end
+	return k.street or nil
+end
+
+-- Whether group g's stops are drawn darker on the map (spec 11.10: "操作中
+-- でないグループの作成済みの実線と、その駒"): a group not the current one
+-- that is built as it stands. One not built or changed is drawn as thin
+-- see-through lines that keep their colour, so its stops keep it too.
+function model.dimmed(m, g)
+	return type(g) == "table" and g.id ~= m.state.current and planMod.status(m.state, g) == "built"
+end
+
+-- The group whose colour stop s is drawn in on the lines tab, and why
+-- (the e2e's colourFrom of series' stopRect and marker rows):
+--   "current": s is in the current group, also as one of its other groups
+--     (alsoIn): it is drawn as the current group's stop, its colour and
+--     size (the user, 2026-12-12: only the chosen line's stops matter, not
+--     whether other lines stop there; before, a stop
+--     shared with group 1 was drawn in group 1's colour whichever group was
+--     chosen)
+--   "owner": a stop of other groups only, in its first group's colour
+--     (s.group) as before; the first of its groups in the list's order
+--     when s.group is no group of the plan
+--   "loose": a stop in no group (nil group), LOOSE_RGB
+function model.stopGroup(m, s)
+	local cur = m.state.current
+	if cur ~= nil and planMod.inGroup(s, cur) then
+		local g = planMod.group(m.state, cur)
+		if g then return g, "current" end
+	end
+	local g = s.group ~= nil and planMod.group(m.state, s.group) or nil
+	if not g then
+		local first = planMod.groupsOf(m.state, s)[1]
+		g = first ~= nil and planMod.group(m.state, first) or nil
+	end
+	if g then return g, "owner" end
+	return nil, "loose"
+end
+
+-- The rectangles stop s is drawn as on the map at scale (metres per map
+-- pixel; spec 11.7): one per platform of a street stop in the game
+-- (s.boxes, read.stopBoxes), two for one still to place (the stops tab:
+-- "停留所を置く" places a platform each side), each { stop, station (nil
+-- for one to place), x, y (its middle), x0, y0, x1, y1 (its ends), lengthPx,
+-- widthPx, rgb, planned, border (the rgb of its edge, a piece on the route
+-- line), group, colourFrom (why rgb: the lines tab's model.stopGroup;
+-- the stops tab's "planned" orange, "neutral" colour 0 of a stop in a
+-- group, "loose" grey of one in no group) }. {} for what keeps its own mark: the hub's stop (H), a
+-- terminal, an excluded stop (×), a stop the tab does not show (the lines
+-- tab: placed stops only), a placed stop whose platforms were not read and
+-- a stop to place with no street (both keep the round mark).
+function model.stopRectsOf(m, s, scale, numbers)
+	local R = geometry.STOP_RECT
+	if s.excluded or s.terminal or s.id == planMod.hubStopId(m.state) then return {} end
+	local onStops = m.tab == "stops"
+	if not onStops and not s.phys then return {} end
+	-- a stop of the current group is its number badge instead (spec 3.3,
+	-- 11.45), but for its lines' own first stop (g.start, no row of the
+	-- list): the current group's pieces below are that one's. numbers:
+	-- model.stopNumbers(m), worked out once by a caller of many stops
+	if not onStops and (numbers or model.stopNumbers(m))[s.id] then return {} end
+	local out = {}
+	local function add(r, len, width, rgb, extra)
+		if not r then return end
+		r.stop, r.lengthPx, r.widthPx, r.rgb = s.id, len, width, rgb
+		for k, x in pairs(extra or {}) do r[k] = x end
+		out[#out + 1] = r
+	end
+	if onStops then
+		-- a placed stop in no group grey, one in a group colour 0 (spec
+		-- 3.3, 2026-12-12: the plan as it is now, s.group and alsoIn)
+		local loose = not planMod.inAnyGroup(m.state, s)
+		local rgb = loose and model.LOOSE_RGB or model.PALETTE[planMod.NEUTRAL]
+		local from = loose and "loose" or "neutral"
+		if s.phys then
+			local sides = geometry.platformSides(s.boxes)
+			for i, b in ipairs(type(s.boxes) == "table" and s.boxes or {}) do
+				add(geometry.platformRect(b, scale, R.length, nil, R.minOffset, sides[i]), R.length, R.width,
+					rgb, { station = b.station, colourFrom = from })
+			end
+		else
+			-- orange, as the track still to lay (spec 11.8: the blink of
+			-- before was not told from the stops in the game, BHP-38)
+			local e = streetOf(m, s)
+			for _, r in ipairs(geometry.plannedRects(s.x, s.y, e, scale, R.length, R.minOffset)) do
+				add(r, R.length, R.width, present.PLAN_ORANGE, { planned = true, colourFrom = "planned" })
+			end
+		end
+		return out
+	end
+	local g, from = model.stopGroup(m, s)
+	local sides = geometry.platformSides(s.boxes)
+	for i, b in ipairs(type(s.boxes) == "table" and s.boxes or {}) do
+		if g then
+			-- a piece on the group's route line: as far off the middle as
+			-- the line, wider than it, the map's ground round it, so it is
+			-- told from a line of the same colour. A stop of the current
+			-- group is its piece, also one it shares (model.stopGroup)
+			local current = from == "current"
+			local len = current and R.currentLength or R.length
+			local width = current and R.pieceWidth.current or R.pieceWidth.other
+			-- a built group not the current one darker, as its solid line
+			-- (spec 11.10, model.dimmed)
+			local rgb = model.groupRGB(g)
+			if model.dimmed(m, g) then rgb = present.dim(rgb, present.MAP_COLORS.DIM_OTHER) end
+			add(geometry.platformRect(b, scale, len, geometry.ROUTE_OFFSET_PX, nil, sides[i]), len, width, rgb,
+				{ station = b.station, border = model.MAP_GROUND, group = g.id, colourFrom = from })
+		else
+			add(geometry.platformRect(b, scale, R.length, nil, R.minOffset, sides[i]), R.length, R.width, model.LOOSE_RGB,
+				{ station = b.station, colourFrom = from })
+		end
+	end
+	return out
+end
+
+-- Every stop's rectangles on the map at scale (model.stopRectsOf), in the
+-- stops' order.
+function model.stopRects(m, scale, numbers)
+	local out = {}
+	numbers = numbers or model.stopNumbers(m)
+	for _, s in ipairs(m.state.stops) do
+		for _, r in ipairs(model.stopRectsOf(m, s, scale, numbers)) do out[#out + 1] = r end
+	end
+	return out
+end
+
+-- The number badges of the lines tab's map (spec 3.3, 11.24): stop id ->
+-- { n, group } (present.stopNumbers), the current group's stops, whether
+-- its stop list is open or not (spec 11.45, the user 2026-12-12: the chosen
+-- group has them, an open list no longer matters; before, every group with
+-- its list open had them). Another group's stops keep their rectangles,
+-- its list open or not; a stop it shares with the current group has the
+-- current one's number. {} on the stops tab.
+function model.stopNumbers(m)
+	if m.tab == "stops" then return {} end
+	local g = planMod.group(m.state, m.state.current)
+	if not g then return {} end
+	-- the plan's hub stop keeps its hub marks (H, its tag; spec 11.24, not
+	-- changed), also as a row of a group whose lines start elsewhere
+	-- (g.start); an excluded stop a game line runs through (plan.counts:
+	-- a row of its list, numbered there) has no badge: the lines tab shows
+	-- no excluded stop (the user: excluded stops are hidden on the lines tab).
+	-- The others keep the list's numbers (an excluded row's number is not
+	-- given to the next one)
+	-- (the numbers the 3D view gives them, spec 11.29 1: the list's rows
+	-- show the same)
+	local out = present.stopNumbers({ group = g.id, ids = model.orderIds(m, g), nums = model.listNumbers(m, g) },
+		planMod.hubStopId(m.state))
+	for id in pairs(out) do
+		local s = planMod.stop(m.state, id)
+		if s and s.excluded then out[id] = nil end
+	end
+	return out
+end
+
+-- The groups as the game has them now (linegroups.read): each bus or tram
+-- line of the player whose stops are all the town's is a group, a loop's
+-- two lines the other way round one, with the game's order, vehicles,
+-- first stop and colour (the user's list of 2026-11-30, which said yes
+-- to it). Nothing of the groups comes from the save: a group made in the
+-- window and not built is gone once the window is closed (a plan may be lost
+-- with the window). Each group starts "built" (its signature now), so
+-- "changed" is only what the window changes after this; origin keeps what the
+-- game had (plan.originDiff, the e2e). A stop of two lines is in both groups
+-- (alsoIn). A town without such lines gets the first group of a fresh plan:
+-- every stop in it while the town has no lines at all (plan.newStopGroup,
+-- D-20261129-26), none when it has. The lines that are no group are kept in
+-- m.readSkipped (line -> why) and drawn grey as the other lines. Main thread
+-- (read.name, groupPosition).
+-- The plan's stops a game line may run through, by station group: every
+-- stop of the plan in the game, the excluded ones too, not those excluded
+-- as cargo's only (cargoOut is no exclusion by hand). model.readGroups and
+-- the turn of a loop (model.rotationJobs) read the lines with it.
+local function stopsByEntity(st)
+	local byEntity = {}
+	for _, s in ipairs(st.stops) do
+		if s.phys and s.entity ~= nil and not (s.excluded and s.cargoOut) then byEntity[s.entity] = s end
+	end
+	return byEntity
+end
+
+-- A stop of the plan into group gid as the game's line runs through it
+-- (model.readGroups): its group, or another one of its groups (alsoIn); a
+-- stop the player excluded is one the line runs through (lineIn).
+local function joinGroup(s, gid)
+	if s.excluded then s.lineIn = true end
+	if s.group == nil then
+		s.group = gid
+	elseif s.group ~= gid then
+		s.alsoIn = s.alsoIn or {}
+		s.alsoIn[gid] = true
+	end
+end
+
+function model.readGroups(m)
+	local st = m.state
+	for _, s in ipairs(st.stops) do
+		s.group, s.alsoIn, s.lineIn = nil, nil, nil
+	end
+	st.groups, st.nextGroup = {}, 0
+	local hub = model.hub(m)
+	-- the stops a line may run through: every stop of the plan in the game,
+	-- the terminals among them, the excluded ones too (the user's list of
+	-- 2026-11-30, 10: a stop excluded by hand is in the group's order, the
+	-- exclusion counts for the coverage plan only)
+	local byEntity = stopsByEntity(st)
+	local terminals = {}
+	for _, c in ipairs(m.snap.hubs or {}) do terminals[c.id] = c end
+	local res = linegroups.read({
+		lines = m.snap.lines, town = m.snap.townGroups, hub = hub.group,
+		stopId = function(sg) return byEntity[sg] and byEntity[sg].id or nil end,
+		emptyMode = function(_, info) return model.emptyMode(m, info) end,
+		-- the plan's hub, a stop of the plan, or a station buses stop at
+		canStart = function(sg)
+			if sg == hub.group or byEntity[sg] then return true end
+			return terminals[sg] ~= nil and terminals[sg].busReady == true
+		end,
+		pos = function(sg)
+			local s = byEntity[sg]
+			if s then return { x = s.x, y = s.y } end
+			if sg == hub.group then return { x = hub.x, y = hub.y } end
+			local c = terminals[sg]
+			if c then return { x = c.x, y = c.y } end
+			return nil
+		end,
+	})
+	m.readSkipped = res.skipped
+	local join = joinGroup
+	for _, r in ipairs(res.groups) do
+		local g = planMod.newGroupRecord(st, r.kind)
+		g.name = T("BHP_GROUP_NAME", { n = g.id + 1 })
+		-- a group read from the game is no new group: not the last choice
+		-- but its first line's value kept in the save (routestore.lua),
+		-- Vanilla with each level 中 when none (spec 3.9, 4.3);
+		-- routeStored: the save had one
+		-- routeMark: that value is of BHP's own tram way (its fifth field,
+		-- 11.44)
+		g.route, g.routeStored = routestore.valueFor(m.routeStore, r.lines)
+		g.routeMark = g.route.track ~= nil or nil
+		g.mode = r.mode == "tram" and "tram" or nil
+		-- a tram group's 標準｜カスタム by the mark alone (spec 3.9, 11.51
+		-- 補った点 7): カスタム when BHP's own way made its lines, else
+		-- 標準 (made by hand, or 標準 since); the row's mode is not looked
+		-- at (a row of 11.44 has the bus value's vanilla with five fields)
+		if g.mode == "tram" then g.tramMode = g.routeMark and weights.BHP or weights.VANILLA end
+		-- (a bus line's fifth field: its mark is kept, its level not)
+		if not g.mode then g.route.track = nil end
+		g.veh = r.veh
+		g.lines = {}
+		for k, l in ipairs(r.lines) do g.lines[k] = l end
+		-- a line without the hub: the group does not stop there (the
+		-- user's list of 2026-11-30, 7); its order holds every stop
+		g.noHub = r.noHub == true or nil
+		if not g.noHub and r.start ~= hub.group then
+			local s = byEntity[r.start]
+			g.start = { group = r.start, stop = s and s.id or nil }
+			-- its first stop is the group's, not one left to sort
+			if s then join(s, g.id) end
+		end
+		g.order = {}
+		for i, id in ipairs(r.order) do
+			g.order[i] = id
+			join(planMod.stop(st, id), g.id)
+		end
+		g.gameColor = r.color
+		g.color = present.nearestColor(r.color) or g.color
+		-- why bus or tram for a line with no vehicles (model.emptyMode),
+		-- kept in origin for the e2e
+		g.pick = r.pick
+	end
+	for _, g in ipairs(st.groups) do
+		g.built = planMod.signature(st, g)
+		local ids = {}
+		for i, id in ipairs(g.order) do ids[i] = id end
+		g.builtOrder = ids
+		local lines = {}
+		for k, l in ipairs(g.lines) do lines[k] = l end
+		local order = {}
+		for i, id in ipairs(g.order) do order[i] = id end
+		-- the route the lines were read with: right after the open the
+		-- group is built (spec 4.4), its route changes counted from here
+		planMod.markRouteBuilt(g)
+		g.origin = { lines = lines, kind = g.kind, mode = planMod.mode(g), veh = g.veh, order = order,
+			hub = planMod.hubKey(st, g), color = g.gameColor, noHub = g.noHub, pick = g.pick,
+			route = planMod.routeKey(g) }
+		g.pick = nil
+	end
+	if #st.groups == 0 then
+		-- bus or tram by the town's tram depots (model.firstMode, spec
+		-- 11.22): a town with lines none of which became a group too
+		st.groups[1] = { id = 0, name = T("BHP_GROUP_NAME", { n = 1 }), color = planMod.NEUTRAL, kind = "loop1",
+			mode = model.firstMode(m) == "tram" and "tram" or nil, veh = planMod.DEFAULT_VEH, lines = {},
+			route = planMod.newRoute({ routeLast = m.routeLast }) }
+		st.nextGroup = 1
+		if not model.hasLines(m) then
+			for _, s in ipairs(st.stops) do s.group = 0 end
+		end
+	end
+	st.current = st.groups[1].id
+end
+
+------------------------------------------------------------------------
+-- a loop through the hub starts at the hub (spec 11.26 11b)
+------------------------------------------------------------------------
+-- The user (D-20261208-06 11b): a loop through the hub always lists the hub
+-- first, lines opened from the game too, as turning a loop's order changes
+-- nothing, and 追記 3 (案 B): the window turns such a line round
+-- when it opens and writes it back to the game at once; the Undo history
+-- starts after the turn (no Undo takes it back), and the turn alone makes
+-- no group "changed". E-20261208-bhp-rotate [計測]: a running vehicle's
+-- next stop stays the same station group, the people waiting go with
+-- their stop. A loop whose list has a station group twice, an
+-- out-and-back and a group that does not stop at the hub are left as the
+-- game has them (統括's condition, 追記 4: until the e2e covers them).
+-- m.rotations[line] = { state, why, from, to, k, group }: what the open
+-- did with each line of a group through the hub that did not start there
+-- (state "pending" while its command runs, "done", "refused" (the game
+-- refused it or it was not sent: why), "skipped" (not to be turned: why);
+-- from / to the station group it started at and the hub's) — the e2e's
+-- state.groups[].rotated (D-20261130-15).
+
+-- The groups whose game lines are to be turned to start at the hub: a
+-- loop (one way or both ways) that stops at the hub, read from the game
+-- (built), with a line that does not start there. Returns { { gid, lines
+-- = { { k, line, from (its station groups as the game has them), to
+-- (turned) } }, order (line 1's stop ids after the hub, nil when line 1
+-- starts there) } }; the lines left as they are get m.rotations with why:
+-- "p2p" (an out-and-back), "nofirst" (a line of the group does not stop at
+-- the hub: line 1 of a loop both ways whose line 2 does), "twice", "empty"
+-- (route.turnedTo), "unread" (the line's stops not read), "stop" (a stop of
+-- line 1 is no stop of the plan, as a terminal the line started at may
+-- be: the group could not list it after the hub). One line left out
+-- leaves the group's other lines too, so a loop both ways stays one pair.
+function model.rotationJobs(m)
+	m.rotations = m.rotations or {}
+	local jobs = {}
+	local hub = model.hub(m)
+	if type(m.state) ~= "table" or hub.group == nil then return jobs end
+	local byEntity = stopsByEntity(m.state)
+	for _, g in ipairs(m.state.groups or {}) do
+		if not g.noHub and g.built ~= nil and type(g.lines) == "table" then
+			local job, why, need = { gid = g.id, lines = {} }, nil, {}
+			for k, line in ipairs(g.lines) do
+				local info = m.snap and m.snap.lines and m.snap.lines[line]
+				local seq = type(info) == "table" and type(info.groups) == "table" and info.groups or nil
+				if not seq then
+					why = why or "unread"
+				elseif seq[1] ~= hub.group then
+					need[#need + 1] = { k = k, line = line, from = seq }
+					if not planMod.isLoop(g.kind) then why = why or "p2p" end
+				end
+				if seq and planMod.isLoop(g.kind) then
+					-- every line of the pair: one that cannot be turned keeps
+					-- the other as it is too
+					local to, w = route.turnedTo(seq, hub.group)
+					if not to then why = why or w end
+					for _, n in ipairs(need) do if n.line == line then n.to = to end end
+				end
+			end
+			if #need > 0 then
+				local first = need[1].k == 1 and need[1] or nil
+				if not why and first then
+					job.order = {}
+					for i = 2, #first.to do
+						local s = byEntity[first.to[i]]
+						if not s then why = "stop" break end
+						job.order[#job.order + 1] = s.id
+					end
+				end
+				for _, n in ipairs(need) do
+					m.rotations[n.line] = { state = why and "skipped" or "pending", why = why, k = n.k, group = g.id,
+						from = n.from[1], to = hub.group }
+				end
+				if not why then
+					job.lines = need
+					jobs[#jobs + 1] = job
+				end
+			end
+		end
+	end
+	return jobs
+end
+
+-- A group's "as built" taken again after its order or start changed with
+-- the game's line (a turn, or a turn taken back): what the game has now
+-- is what the group was read as, so it stays "built" and its changes
+-- empty (追記 3: "回しただけでは「変更あり」にならない").
+local function settleBuilt(st, g)
+	g.built = planMod.signature(st, g)
+	local ids, again = {}, {}
+	for i, id in ipairs(type(g.order) == "table" and g.order or {}) do ids[i], again[i] = id, id end
+	g.builtOrder, g.put = ids, nil
+	if type(g.origin) == "table" then
+		g.origin.order = again
+		g.origin.hub = planMod.hubKey(st, g)
+	end
+end
+
+local function copyIds(list)
+	local out = {}
+	for i, v in ipairs(type(list) == "table" and list or {}) do out[i] = v end
+	return out
+end
+
+-- Turns group g's plan to start at the hub: no own first stop (g.start),
+-- order the ids after the hub; the hub's stop leaves its list as a group
+-- read from a line that starts at the hub has it. Returns what puts it
+-- back (unturnPlan).
+local function turnPlan(m, g, order)
+	local st = m.state
+	local hubStop = stopsByEntity(st)[model.hub(m).group]
+	local back = { start = g.start, order = copyIds(g.order) }
+	if hubStop then
+		local also = nil
+		if type(hubStop.alsoIn) == "table" then
+			also = {}
+			for k, v in pairs(hubStop.alsoIn) do also[k] = v end
+		end
+		back.hubStop = { s = hubStop, group = hubStop.group, alsoIn = also, lineIn = hubStop.lineIn }
+	end
+	g.start = nil
+	g.order = copyIds(order)
+	for _, id in ipairs(g.order) do
+		local s = planMod.stop(st, id)
+		if s then joinGroup(s, g.id) end
+	end
+	if hubStop then
+		if type(hubStop.alsoIn) == "table" then hubStop.alsoIn[g.id] = nil end
+		if hubStop.group == g.id then
+			-- its next group, the first that read it (the groups are read,
+			-- and numbered, in order)
+			local nxt = nil
+			for id in pairs(type(hubStop.alsoIn) == "table" and hubStop.alsoIn or {}) do
+				if nxt == nil or id < nxt then nxt = id end
+			end
+			hubStop.group = nxt
+			if nxt ~= nil then hubStop.alsoIn[nxt] = nil end
+		end
+		if type(hubStop.alsoIn) == "table" and next(hubStop.alsoIn) == nil then hubStop.alsoIn = nil end
+	end
+	settleBuilt(st, g)
+	return back
+end
+
+-- Puts a group's plan back as it was read (the game refused the turn).
+local function unturnPlan(m, g, back)
+	g.start = back.start
+	g.order = copyIds(back.order)
+	local h = back.hubStop
+	if h then h.s.group, h.s.alsoIn, h.s.lineIn = h.group, h.alsoIn, h.lineIn end
+	settleBuilt(m.state, g)
+end
+
+-- Turns the loops through the hub to start there (model.rotationJobs),
+-- in the plan at once and in the game one command at a time
+-- (buildMod.rotateLine: makeLineUpdateCmd with every stop's settings and
+-- waypoints kept, BHP-58). The window is busy until the game answered
+-- (no change, Undo or build meanwhile), then the Undo history starts
+-- again: the turn is no step of it. A line refused: the group's lines
+-- turned already are turned back, its plan is as read (the list not
+-- turned either), the why in m.rotations. Main thread (the window's
+-- open, after model.open). refresh: called once all came back. Returns
+-- whether anything was sent.
+function model.rotateLoops(m, buildMod, refresh)
+	local jobs = model.rotationJobs(m)
+	if #jobs == 0 then return false end
+	-- a build or a purchase running (another window's, model.running): its
+	-- command and this one would write the same line; left for the next open
+	if model.isBusy(m) then
+		for _, job in ipairs(jobs) do
+			for _, n in ipairs(job.lines) do
+				local r = m.rotations[n.line]
+				r.state, r.why = "skipped", "busy"
+			end
+		end
+		return false
+	end
+	if not (buildMod and buildMod.rotateLine) then
+		for _, job in ipairs(jobs) do
+			for _, n in ipairs(job.lines) do
+				local r = m.rotations[n.line]
+				r.state, r.why = "refused", "nobuild"
+			end
+		end
+		return false
+	end
+	-- model.running too: no other window builds or buys meanwhile
+	m.busy, model.running = true, true
+	-- the ways of the turned lines are asked by their stops, not by the
+	-- game line's nodes, until the game has the line turned (model.lineKey)
+	m.rotating = true
+	local backs = {}
+	local i = 0
+	local nextJob
+	local finished = false
+	local function finish()
+		if finished then return end
+		finished = true
+		m.busy, m.rotating, model.running = false, nil, false
+		-- the history starts after the turn (追記 3)
+		m.history = planMod.history()
+		m.rotateRev = (m.rotateRev or 0) + 1
+		m.mapRev = (m.mapRev or 0) + 1
+		if refresh then pcall(refresh) end
+	end
+	nextJob = function()
+		i = i + 1
+		local job = jobs[i]
+		if not job then return finish() end
+		local g = planMod.group(m.state, job.gid)
+		local mode = planMod.mode(g)
+		local turned = {}
+		local function step(k)
+			local n = job.lines[k]
+			if not n then return nextJob() end
+			local r = m.rotations[n.line]
+			buildMod.rotateLine(n.line, n.to[1], mode, function(ok, why)
+				if ok then
+					r.state, r.why = "done", why
+					-- the snapshot as the game has the line now
+					local info = m.snap.lines and m.snap.lines[n.line]
+					if type(info) == "table" then info.groups = copyIds(n.to) end
+					turned[#turned + 1] = n
+					return step(k + 1)
+				end
+				r.state, r.why = "refused", why or "refused"
+				-- the group's other lines: not sent, or turned back
+				for k2 = k + 1, #job.lines do
+					local r2 = m.rotations[job.lines[k2].line]
+					r2.state, r2.why = "refused", "group"
+				end
+				-- line 1 left turned (its turn back refused): the plan keeps
+				-- the turn, as the game has it
+				local keep = false
+				local function back(j)
+					local t = turned[j]
+					if not t then
+						if g and backs[job.gid] and not keep then unturnPlan(m, g, backs[job.gid]) end
+						return nextJob()
+					end
+					buildMod.rotateLine(t.line, t.from[1], mode, function(okB, whyB)
+						local rt = m.rotations[t.line]
+						if okB then
+							rt.state, rt.why = "refused", "group"
+							local info = m.snap.lines and m.snap.lines[t.line]
+							if type(info) == "table" then info.groups = copyIds(t.from) end
+						else
+							-- left turned in the game: said so, not hidden
+							rt.state, rt.why = "done", "back:" .. tostring(whyB)
+							if t.k == 1 then keep = true end
+						end
+						back(j + 1)
+					end)
+				end
+				back(1)
+			end)
+		end
+		step(1)
+	end
+	-- an error on the way (a game call that throws): the plan as read where
+	-- it was not sent yet, the window not left waiting
+	local okRun, err = pcall(function()
+		for _, job in ipairs(jobs) do
+			local g = planMod.group(m.state, job.gid)
+			if g and job.order then backs[job.gid] = turnPlan(m, g, job.order) end
+		end
+		nextJob()
+	end)
+	if not okRun then
+		read.log("rotate:" .. tostring(err), "turning the loops failed: " .. tostring(err))
+		for _, job in ipairs(jobs) do
+			local sent = false
+			for _, n in ipairs(job.lines) do
+				local r = m.rotations[n.line]
+				if r.state == "done" then sent = true end
+				if r.state == "pending" then r.state, r.why = "refused", "error" end
+			end
+			-- a group none of whose lines the game turned: its list as read
+			local g = planMod.group(m.state, job.gid)
+			if not sent and g and backs[job.gid] then
+				local okU, errU = pcall(unturnPlan, m, g, backs[job.gid])
+				if not okU then
+					read.log("model:unturn", "putting a group's order back after the turn failed: " .. tostring(errU), "warn",
+						{ what = "unturnPlan", group = g.id, got = tostring(errU) })
+				end
+			end
+		end
+		finish()
+	end
+	return true
+end
+
+-- Bus or tram for a game line with no vehicles (linegroups.read's
+-- emptyMode; info: its read.lines entry): a bus, but a tram when a tram
+-- depot of the town (m.depots, read.tramDepots: within the town's radius
+-- and DEPOT_EXTRA) reaches one of the line's stops by tram (the user's
+-- list of 2026-11-30, 12: a tram when a tram depot in the town is connected).
+-- Whether one does is the base game's own path search on the track
+-- (read.tramPath, findPathNodeToNode with TRAM: it takes only
+-- streets with track [計測: 2026-11-30, Newent's tram line, the path matched
+-- the game's]), from the depots' network nodes (read.tramDepots' net) to the
+-- vehicle nodes of the terminals the line's stops are given (info.nodes).
+-- Returns { mode, why = "nodepot" (no tram depot in town), "nonodes" (a
+-- depot or the stops gave no node to search from), "noask" (the search
+-- could not be asked), "nopath", "path", depots = how many depots }.
+-- Main thread (the engine's path search).
+function model.emptyMode(m, info)
+	local depots = m and m.depots or {}
+	if #depots == 0 then return { mode = "bus", why = "nodepot", depots = 0 } end
+	local from = {}
+	for _, d in ipairs(depots) do
+		for _, n in ipairs(type(d.net) == "table" and d.net or {}) do from[#from + 1] = n end
+	end
+	local to = type(info) == "table" and type(info.nodes) == "table" and info.nodes or {}
+	if #from == 0 or #to == 0 then return { mode = "bus", why = "nonodes", depots = #depots } end
+	local found = read.tramPath(from, to)
+	if found == nil then return { mode = "bus", why = "noask", depots = #depots } end
+	return { mode = found and "tram" or "bus", why = found and "path" or "nopath", depots = #depots }
+end
+
+-- Bus or tram for a group the planner makes: the double click's (and the
+-- menu's) new group and the first group "#1" of a plan with none (spec
+-- 11.22, the user: the depots looked for within the town's circle + 300 m).
+-- A tram when the town has a tram depot of any company (m.depots, the list
+-- read last), else a bus. The track to the stops is not looked at:
+-- "路線を作る" lays it to the depot and along the lines (spec 5.6). Nor are
+-- the trams on sale: with none running in the game "路線を作る" buys the
+-- quietest on sale (spec 11.59), and with none on sale either it makes the
+-- track and the lines only (spec 11.11). Groups read from the game's lines
+-- keep their own way (model.emptyMode).
+function model.firstMode(m)
+	local depots = type(m) == "table" and type(m.depots) == "table" and m.depots or {}
+	return #depots > 0 and "tram" or "bus"
+end
+
+-- The e2e state's pathProbe: what model.open measured (read.pathProbe) and
+-- the last call of the base game's path search (read.lastFindPath, as it is
+-- now), copies; nil when nothing was measured.
+function model.pathProbe(m)
+	if type(m) ~= "table" or type(m.pathProbe) ~= "table" then return nil end
+	local out = {}
+	for k, v in pairs(m.pathProbe) do out[k] = v end
+	local last = read.lastFindPath
+	if type(last) == "table" then out.lastCall = { ok = last.ok == true, mode = last.mode, error = last.error } end
+	return out
+end
+
+-- How far beyond the town's radius a stop may be and still count for the
+-- view the window opens at (model.viewPoints; spec 11.22, the user: stops
+-- farther than the town's circle + 300 m are left out; the tram depots are
+-- looked for as far)
+model.VIEW_EXTRA = 300
+
+-- The points the view the window opens at is fitted to (geometry.fit): the
+-- town's buildings and the plan's stops, but not a stop only cargo stops
+-- at (model.cargoStops, as read at open: one the player put back too) nor
+-- one, the hub too, farther from the town's centre than its radius and
+-- VIEW_EXTRA, cargo's or not (spec 11.22, the user: stops only cargo uses,
+-- and stops farther than the town's circle + 300 m, cargo's or not). Before,
+-- a far industry's stop moved the view off the town. Only the view: the stops
+-- stay in the plan, on the map and in the tabs. A station hub is not one of
+-- the stops and never counted. m.viewLeft keeps what was left out for the
+-- e2e: { cargo = n, far = n }.
+function model.viewPoints(m)
+	local pts = {}
+	for _, b in ipairs(m.buildings or {}) do pts[#pts + 1] = b end
+	local cargo = model.cargoStops(m)
+	local sh = m.snap and m.snap.shape
+	local reach = nil
+	if type(sh) == "table" and type(sh.x) == "number" and type(sh.y) == "number" and type(sh.radius) == "number" then
+		reach = sh.radius + model.VIEW_EXTRA
+	end
+	local left = { cargo = 0, far = 0 }
+	for _, s in ipairs(m.state and m.state.stops or {}) do
+		if s.entity ~= nil and cargo[s.entity] then
+			left.cargo = left.cargo + 1
+		elseif reach and placedAt(s) and (s.x - sh.x) ^ 2 + (s.y - sh.y) ^ 2 > reach * reach then
+			left.far = left.far + 1
+		else
+			pts[#pts + 1] = s
+		end
+	end
+	m.viewLeft = left
+	return pts
+end
+
+-- The placement options' candidates (coverage.candidatesFromEdges) on
+-- streets: the town's free streets only. Those read around a hub off the
+-- town's circle (hubArea, read.townStreets) tie the hub to the roads and
+-- take no stop, so the placement options stay in the town (BHP-22). At
+-- open and at each reading of the streets (model.reloadStreets).
+function model.freeCandidates(streets)
+	local free = {}
+	for _, e in ipairs(type(streets) == "table" and streets or {}) do
+		if e.free and not e.hubArea then free[#free + 1] = e end
+	end
+	return coverage.candidatesFromEdges(free)
+end
+
+-- Reads the town and the saved plan. Returns the model or nil and a reason.
+function model.open(town)
+	local snap, err = read.snapshot(town)
+	if not snap then return nil, err end
+	-- tab: the right side's tab, "stops" or "lines" (model.TABS); the window
+	-- opens on the stops (the flow starts there) and never switches by itself
+	-- showRanges: the stops tab's map draws the range of every stop in the
+	-- plan (its toggle under the map); on at each open, as the building
+	-- display, not saved: seeing the cover is what that map is for
+	-- gone: the plan's stops the game no longer has, dropped at this open
+	-- (sync); the stops tab counts them. merged: the stops saved twice and
+	-- made one at this open (sync, BHP-36), for the e2e
+	local m = { town = town, snap = snap, openStops = {}, openVeh = {}, message = nil, busy = false,
+		hover = nil, menu = nil, tab = "stops", gone = 0, merged = 0, showRanges = true }
+	m.townLines = townLines(snap)
+	m.stopInfo = stopInfo(snap)
+	m.buildings = coverage.cleanBuildings(snap.buildings)
+	-- the people living in each home, read once with the buildings (spec
+	-- 11.19, D-20261205-20): every count of people (the stops' tooltips and
+	-- "範囲 {n} 人", the people beside the tabs) is of residents from here;
+	-- not read, the homes' capacity as before. One call, 3 ms [計測
+	-- E-20261205-bhp-pax f], at the same open the buildings are read at, not
+	-- on a draw. peopleBy: "residents" or "capacity" (the e2e's reads)
+	-- peopleMs: the read's ms (the whole map's destinations: measured on a
+	-- town of 2246 people only), for the e2e
+	local counts, whyRes = nil, "read.residents is not there"
+	local watch = read.stopwatch and read.stopwatch() or function() return nil end
+	if read.residents then counts, whyRes = read.residents() end
+	m.peopleMs = watch()
+	local by, whyApply = coverage.applyResidents(m.buildings, counts)
+	m.peopleBy = by
+	m.peopleWhy = by == "capacity" and tostring(counts and whyApply or whyRes) or nil
+	if m.peopleWhy then
+		read.log("residents", "residents not read, the homes' capacity counted", "warn",
+			{ what = "reading the residents (the homes' capacity instead)", got = tostring(m.peopleWhy) })
+	end
+	m.candidates = model.freeCandidates(snap.streets)
+	model.refreshOptions(m)
+	model.roadLines(m, snap.streets)
+	m.router = roads.router(roads.graph(snap.streets, model.MODES.bus, model.GRAPH.bus))
+	m.routes = {}
+	-- the ways come from the base game's path search when it can be asked
+	-- (model.prepareWays, the list of 2026-11-30, 1); vlines keeps them
+	m.vanillaOn = read.canFindPath ~= nil and read.canFindPath() == true
+	-- what the window sees of that search, measured once here (the e2e
+	-- state's pathProbe, D-20261130-15: the probe's eval wraps what it
+	-- reads, so only the window can tell)
+	m.pathProbe = read.pathProbe and read.pathProbe() or nil
+	m.vlines, m.vrev = {}, 0
+	model.indexStreets(m)
+	-- the year, for the track wanted (track.want); read here and in
+	-- refreshLive, on the main thread, never in a recipe body
+	m.year = read.year()
+	-- the player's font setting (section.fonts: the stop rows' names and
+	-- the line rows follow it); read here and in refreshLive, as the year
+	m.fontScale = read.fontScale and read.fontScale() or "small"
+	-- the depots the snapshot read its streets with (spec 11.22: those
+	-- past the town's read have their streets read too), not read again
+	model.refreshDepots(m, snap.depots)
+	-- the colours the swatch's chooser offers (base's line window's),
+	-- read here on the main thread; nil: the swatch is the plain square
+	m.colorPalette = read.lineColorPalette and read.lineColorPalette() or nil
+	m.state = store.load(town)
+	local saved = m.state ~= nil
+	if m.state then
+		sync(m)
+	else
+		m.state = planMod.fresh(town, 2, placedFor(m, 2), existingStops(m), nil, m.townLines, model.firstMode(m))
+		m.state.hub, m.hubPick = defaultHub(m)
+		if m.hubPick then m.hubPick.from = "fresh" end
+	end
+	-- the stops only cargo stops at, as read now (plan.excludeCargo); after
+	-- the hub is known, as excludeCargo leaves the hub's stop in, and
+	-- before the groups, so a stop no longer cargo's only is back in the
+	-- plan when the lines through it are read
+	planMod.excludeCargo(m.state, model.cargoStops(m), model.hasLines(m))
+	-- the routes kept per line (spec 4.3, 11.36), the lines gone swept: the
+	-- groups read take their lines' value, a new group the last choice
+	m.routeStore = routestore.load()
+	m.routeLast = routestore.last(m.routeStore)
+	-- the groups from the game's lines, once the hub is known (a line that
+	-- starts there runs from the plan's hub)
+	model.readGroups(m)
+	-- the consists to buy, chosen from the groups read (spec 3.5 6)
+	model.refreshConsists(m, true)
+	-- a saved plan's excluded stops are places the options keep away from
+	model.refreshOptions(m)
+	-- a saved plan's new stops to the options as worked out now (BHP-55):
+	-- after the exclusions and the hub, with the options final; before the
+	-- history, so it is no Undo step. A fresh plan was made from the options
+	-- worked out before its cargo stops were excluded: since those are out
+	-- of the options' base (BHP-56) the options may have changed, so it is
+	-- placed again too, quietly (no m.reopen, which tells of a saved plan;
+	-- not saved, as a fresh plan is not until the first action) [再現 in
+	-- the review: a fresh plan with a cargo stop showed the 80 % option 11
+	-- new stops, 0.8225, the row 10, the coverage 0.7725]
+	local reapplied = false
+	if saved then
+		reapplied = model.reapplyOption(m)
+	else
+		model.reapplyOption(m)
+		m.reopen = nil
+		if m.hubPick and m.hubPick.from == "reopen" then m.hubPick.from = "fresh" end
+	end
+	m.history = planMod.history()
+	-- the lane graph, once the groups and their routes are known (spec 5.7
+	-- 1: only with a BHP bus group), before the ways are worked out
+	model.readLanes(m, "open")
+	model.prepareWays(m)
+	m.view = geometry.fit(model.viewPoints(m))
+	-- the twins made one are saved at once, so the save has them once
+	-- even when the window is closed without a change (BHP-36). What else
+	-- this open read anew (stops gone, the hub chosen again, cargo's
+	-- exclusions) is saved with it, as the next action would save it. The
+	-- option placed again (BHP-55) is saved as its button saves
+	if m.merged > 0 or reapplied then model.save(m) end
+	return m
+end
+
+-- The three placement options (m.options, what the toolbar shows and
+-- changeOption places) worked out again when the places the player took
+-- out of the plan (plan.avoidPlaces, plan.excludedPlaces) or the stops they
+-- build on (optionBase) have changed since the last time. Each action,
+-- Undo and Redo calls it, so the recipes only read m.options.
+function model.refreshOptions(m)
+	local avoid = m.state and planMod.avoidPlaces(m.state) or {}
+	-- the stops in the game excluded by hand: not in the base (BHP-56), and
+	-- no new stop beside them
+	for _, a in ipairs(m.state and planMod.excludedPlaces(m.state) or {}) do avoid[#avoid + 1] = a end
+	local parts = {}
+	for _, a in ipairs(avoid) do parts[#parts + 1] = string.format("%.1f,%.1f", a.x, a.y) end
+	table.sort(parts)
+	-- the stops placed since count as the town's (optionBase), the
+	-- excluded ones not: the key names them, so an exclusion and a putting
+	-- back that leave the number as it was still work the options out
+	-- again (a stop of cargo's only is in no avoided place)
+	local base = optionBase(m)
+	local names = {}
+	for _, s in ipairs(base) do names[#names + 1] = tostring(s.entity or s.id) end
+	table.sort(names)
+	-- (and the candidates: read again with the streets, model.reloadStreets)
+	local key = "c" .. tostring(m.candRev or 0) .. "|" .. table.concat(parts, ";") .. "|" .. table.concat(names, ",")
+		.. "|" .. #base
+	if m.options and m.optionsKey == key then return false end
+	m.options = coverage.options(m.buildings, m.candidates, base, { avoid = avoid })
+	m.optionsKey = key
+	m.optionsRev = (m.optionsRev or 0) + 1
+	return true
+end
+
+function model.save(m)
+	store.save(m.town, m.state)
+end
+
+-- Whether the hub is a station buses cannot stop at (a train station)
+-- whose street stop is not in the game yet: the stops tab's Place stops
+-- places it (game_build's hubStep), so the button counts it among the stops
+-- to add (the mock: the hub's stop is placed with Place stops; the lines
+-- tab works with the placed stops only). A stop as the hub is a stop of the
+-- plan: plan.toPlace has it while it is not placed. A street stop whose id
+-- is no station group any more is placed again (BHP-19).
+function model.hubStreetStop(m)
+	local h = m.state and m.state.hub
+	if not h or h.kind ~= "cand" then return false end
+	local hub = model.hub(m)
+	if hub.candId == nil or hub.busReady then return false end
+	local b = h.busStop
+	if b ~= nil and read.exists(b) and read.comp(b, "STATION_GROUP") then return false end
+	return true
+end
+
+-- How many stops Place stops would put in the game: the plan's stops to
+-- place (plan.toPlace, a stop hub among them) and the hub station's street
+-- stop (model.hubStreetStop).
+function model.toPlaceCount(m)
+	return #planMod.toPlace(m.state) + (model.hubStreetStop(m) and 1 or 0)
+end
+
+-- Where the hub is: {x, y, name, group, busReady} (group = station group
+-- that buses stop at, when known). A station hub also has mx, my: where
+-- the map draws it (geometry.markAt); x, y are what the window works with.
+function model.hub(m)
+	local h = m.state.hub
+	if h and h.kind == "stop" then
+		local s = planMod.stop(m.state, h.id)
+		-- cx, cy: the stop's mark (geometry.markAt), so its name and the
+		-- legs drawn meet it
+		if s then return { x = s.x, y = s.y, cx = s.cx, cy = s.cy, name = s.name, group = s.entity, busReady = true,
+			stopId = s.id, terminal = s.terminal == true or nil } end
+	elseif h and h.kind == "cand" then
+		for _, c in ipairs(m.snap.hubs) do
+			if c.id == h.id then
+				return { x = c.x, y = c.y, mx = c.mx, my = c.my, name = c.name, group = c.busReady and c.id or h.busStop,
+					busReady = c.busReady, candId = c.id, tramReady = c.tramReady, tramUpgrade = c.tramUpgrade,
+					tramNoRebuild = c.tramNoRebuild, tramWired = c.tramWired }
+			end
+		end
+	end
+	return { x = m.snap.shape.x, y = m.snap.shape.y, name = m.snap.name, busReady = false }
+end
+
+------------------------------------------------------------------------
+-- the ways of a group's lines on the roads
+------------------------------------------------------------------------
+
+-- Which streets each kind of vehicle may use (roads.graph's accept). A
+-- tram group takes the streets a bus may take: its track is laid where its
+-- lines run (the user's decision B), so a street without track yet is one
+-- it can have.
+model.MODES = {
+	bus = function(e) return e.road ~= false end,
+	tram = function(e) return e.road ~= false end,
+}
+-- roads.graph's opts per kind: a bus may drive along a construction's
+-- street (nothing is laid on its ways); a tram's ways and track keep off
+-- them (BHP-12: re-laying one asserts in the game).
+model.GRAPH = { bus = { throughCon = true }, tram = nil }
+
+-- The streets as the map draws them (m.roads, geometry.roadTrails), worked
+-- out when they are read, not on a draw; roadsMs: what it took (nil: no
+-- clock), for the e2e's state.
+function model.roadLines(m, streets)
+	local watch = read.stopwatch and read.stopwatch() or function() return nil end
+	m.roads = geometry.roadTrails(streets)
+	m.roadsMs = watch()
+end
+
+-- The streets by edge id, for the track of the tram groups.
+function model.indexStreets(m)
+	m.streetById = {}
+	for _, e in ipairs(m.snap and m.snap.streets or {}) do
+		if e.id ~= nil then m.streetById[e.id] = e end
+	end
+	m.streetsRev = (m.streetsRev or 0) + 1
+end
+
+-- The streets read again (after the build placed stops and laid track:
+-- each lays a street again as a new edge). The ways and the track are
+-- worked out again from them. Main thread only.
+function model.reloadStreets(m)
+	-- the town's and those around its hub candidates, as at open (BHP-22):
+	-- a hub off the town's circle keeps its way to the roads; and those
+	-- around the tram depots read last (m.depots) past the town's read, so
+	-- the way to a depot built since is on the streets too (spec 11.22)
+	local streets, areas = read.townStreets(m.snap.shape, m.snap.hubs, m.depots)
+	-- a read that came back empty (findEntitiesInCircle failing gives {})
+	-- is no town without streets: taken as it is, the candidates went too,
+	-- and the options worked out from them placed no new stop, so the next
+	-- option pressed or the replan dropped every stop to place (the review
+	-- of 79941c3). The streets read before stay, as with no read (warn: the
+	-- planner goes on with them)
+	-- (the town's circle's streets: the hubs' and the depots' circles alone
+	-- give no candidate either, hubArea)
+	local townN = 0
+	for _, e in ipairs(type(streets) == "table" and streets or {}) do
+		if type(e) == "table" and not e.hubArea then townN = townN + 1 end
+	end
+	if townN == 0 then
+		read.log("reload", "streets not read again (" .. (type(streets) == "table" and "the read came back empty"
+			or "no read") .. "): the planner goes on with the " .. #(m.snap.streets or {}) .. " streets read before",
+			"warn", { what = "the town's streets read again", got = type(streets) == "table" and 0 or tostring(streets),
+			kept = #(m.snap.streets or {}) })
+		return
+	end
+	m.snap.streets = streets
+	if type(areas) == "table" and #areas > 0 then m.snap.streetAreas = areas end
+	model.roadLines(m, streets)
+	m.router = nil
+	m.routers = {}
+	m.routes = {}
+	m.track = nil
+	-- the base game's ways on the streets as they were: a street laid
+	-- again is a new edge, and track laid since opens new TRAM ways
+	m.vlines = {}
+	m.otherVlines = {}
+	m.vrev = (m.vrev or 0) + 1
+	model.indexStreets(m)
+	-- the placement options' candidates on the streets read now: the next
+	-- working out of the options (refreshOptions, its key has candRev)
+	-- puts no new stop on a street that went
+	m.candidates = model.freeCandidates(streets)
+	m.candRev = (m.candRev or 0) + 1
+	-- a stop to place whose street went is placed again by the options
+	-- (model.replanLost, spec 3.3 2026-12-12), at the next live read: not
+	-- here, as a build's and a purchase's steps read the streets again
+	-- between their own
+	m.replanDue = "streets"
+	-- the lane graph on the streets read now (spec 5.7 1: read again with
+	-- the streets)
+	model.readLanes(m, "streets")
+end
+
+------------------------------------------------------------------------
+-- the lane graph (spec 5.7 1, 11.36; lanes.lua)
+------------------------------------------------------------------------
+local lanesMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/lanes.lua"
+
+-- A read of the lanes this slow (ms) or slower is one info line (spec 5.7
+-- 1: 200 ms [仮]; a town of 222 streets read in 47..102 ms, E-20261208-
+-- route-hub 4).
+model.LANES_SLOW_MS = 200
+
+-- Whether a group's ways are BHP's: a group whose route is カスタム, a bus
+-- group's or a tram group's (spec 1 【補った点 1】, 11.44, 11.51; plan.
+-- routeUsed: a tram group with no tram lines is カスタム, D-20261210-04).
+-- The build puts BHP's waypoints and platforms on its lines.
+function model.bhpRoute(g)
+	return type(g) == "table" and planMod.routeUsed(g).mode == weights.BHP
+end
+
+-- Whether a group's ways are worked out and drawn as BHP's now: a group of
+-- model.bhpRoute but for a built, unchanged tram group without the mark
+-- (g.routeMark, spec 4.3: its line was made by hand, or by a build of
+-- before 11.44), which keeps its game line's way until it is changed (spec
+-- 3.3 【補った点 13】: BHP put no waypoint on it, so its own search would
+-- draw a way no tram runs).
+function model.ownWays(m, g)
+	if not model.bhpRoute(g) then return false end
+	return not (planMod.mode(g) == "tram" and g.routeMark ~= true and type(m) == "table"
+		and planMod.status(m.state, g) == "built")
+end
+
+-- Whether a tram group's line is one BHP made by its own way, built and not
+-- changed since: what is told of the line then comes from the game's way
+-- (model.lineTramLegs), not from the way drawn.
+local function markedLine(m, g)
+	return planMod.mode(g) == "tram" and g.routeMark == true and planMod.status(m.state, g) == "built"
+end
+
+-- Whether a tram group is on 標準 (spec 3.9, 11.51): its ways are the
+-- game's TRAM search's, its build lays no track on them and puts no
+-- waypoint of BHP's.
+local function standardTram(g)
+	return planMod.mode(g) == "tram" and not model.bhpRoute(g)
+end
+model.standardTram = standardTram
+
+-- A tram group on 標準 the build would make (changed, spec 4.5 11.51): no
+-- track on its ways, no place to turn back looked for. A built one keeps
+-- the ways of before (+ and 入れ替え, 5.6 as it was).
+local function standardBuild(m, g)
+	return standardTram(g) and planMod.status(m.state, g) ~= "built"
+end
+
+-- Whether the plan has a group whose ways are BHP's (model.bhpRoute): with
+-- none the lanes are not read (spec 5.7 1, the weight of the window as
+-- before).
+function model.lanesWanted(m)
+	for _, g in ipairs(m and m.state and m.state.groups or {}) do
+		if model.bhpRoute(g) then return true end
+	end
+	return false
+end
+
+-- The station groups the lane graph reads for the hubs (laneRequest): the
+-- plan's hub when it is a terminal buses stop at, then the own first stop
+-- (model.groupHub, g.start) of each BHP group whose line starts at
+-- another terminal (the review of stage 6: its platforms were in no
+-- lane). Each once, in that order.
+local function hubStations(m)
+	local out, seen = {}, {}
+	local function add(hub)
+		hub = hub or {}
+		if ((hub.candId ~= nil and hub.busReady) or hub.terminal) and type(hub.group) == "number" and not seen[hub.group] then
+			seen[hub.group] = true
+			out[#out + 1] = hub.group
+		end
+	end
+	if not (m.state and m.snap) then return out end
+	add(model.hub(m))
+	for _, g in ipairs(m.state.groups or {}) do
+		if type(g.start) == "table" and model.bhpRoute(g) then add(model.groupHub(m, g)) end
+	end
+	return out
+end
+
+-- Whether the plan has a tram group: the lanes are then read with the
+-- trams' too (game_read.readLanes' trams), else as before.
+local function tramsWanted(m)
+	for _, g in ipairs(m and m.state and m.state.groups or {}) do
+		if planMod.mode(g) == "tram" then return true end
+	end
+	return false
+end
+
+-- What a read of the lane graph is of: the reading of the streets
+-- (m.streetsRev), the hubs' stations (hubStations) and whether the trams'
+-- lanes are in it.
+function model.lanesToken(m)
+	return tostring(m.streetsRev or 0) .. ":" .. table.concat(hubStations(m), ",") .. (tramsWanted(m) and ":tram" or "")
+end
+
+-- Whether the lane graph is to be read again for the next search of the
+-- ways (model.prepareWays): none read, of other streets, or a hub station
+-- now wanted not in the last read (the first switch to BHP, an Undo back
+-- to it, a hub made a terminal), or the first tram group since a read
+-- without the trams' lanes; a hub made a street stop reads nothing.
+-- Not again for what a read already tried (m.lanesTried).
+function model.lanesStale(m)
+	if m.lanesTried == model.lanesToken(m) then return false end
+	if m.lanes == nil or m.lanesRev ~= m.streetsRev then return true end
+	if tramsWanted(m) and m.lanesTrams ~= true then return true end
+	local had = {}
+	for _, s in ipairs(m.lanesHubs or {}) do had[s] = true end
+	for _, s in ipairs(hubStations(m)) do
+		if not had[s] then return true end
+	end
+	return false
+end
+
+-- What the lane graph is read of (game_read.readLanes' req): the streets
+-- read (m.snap.streets' ids) and the junctions at their ends, and the
+-- station groups whose stations' lanes go in: the hub's when it is a
+-- terminal buses stop at, and every terminal stop of the plan (spec 5.7 1,
+-- D-20261130-22), whatever its group: a terminal is a few lanes, and a
+-- stop moved into a BHP group later is in the graph read already
+-- [補った点]. Each id once: the hub's, then the terminals of the groups
+-- whose ways are BHP's, then the rest (game_read.LANE_SEARCHES may stop
+-- the search for the parts of the last ones).
+local function laneRequest(m)
+	local req = { streets = {}, nodes = {}, stations = {}, trams = tramsWanted(m) or nil }
+	local seenN, seenS = {}, {}
+	for _, e in ipairs(m.snap and m.snap.streets or {}) do
+		if type(e.id) == "number" then req.streets[#req.streets + 1] = e.id end
+		for _, n in ipairs({ e.node0, e.node1 }) do
+			if type(n) == "number" and not seenN[n] then
+				seenN[n] = true
+				req.nodes[#req.nodes + 1] = n
+			end
+		end
+	end
+	local function station(g)
+		if type(g) == "number" and not seenS[g] then
+			seenS[g] = true
+			req.stations[#req.stations + 1] = g
+		end
+	end
+	for _, s in ipairs(hubStations(m)) do station(s) end
+	for _, first in ipairs({ true, false }) do
+		for _, s in ipairs(m.state and m.state.stops or {}) do
+			if s.terminal and not s.excluded then
+				local bhp = model.bhpRoute(planMod.group(m.state, s.group))
+				if bhp == first then station(s.entity) end
+			end
+		end
+	end
+	return req
+end
+
+-- Reads the lane graph (m.lanes, lanes.build) when the plan has a group
+-- whose ways are BHP's (model.lanesWanted): at the open and with the
+-- streets read again (model.reloadStreets), why = "open" / "streets".
+-- With none it reads nothing, and a graph of the streets before is
+-- dropped (it is no more theirs). m.lanesStat (the e2e's state.lanes):
+-- reads (how many reads), ms (the last read's), town, why, rev (the
+-- streets' reading it is of, m.streetsRev), the counts (lanes.summary),
+-- searches, capped (the searches for the stations' parts stopped at
+-- game_read.LANE_SEARCHES), failed (entities whose TRANSPORT_NETWORK did not read) and
+-- firstFailed, skipped (why the last call read nothing). One info line
+-- past LANES_SLOW_MS, one warn for the entities not read (their count and
+-- the first id), one record entry each read (lanes.read). Main thread.
+-- Returns whether it read.
+function model.readLanes(m, why)
+	local st = m.lanesStat or { reads = 0 }
+	m.lanesStat = st
+	if not model.lanesWanted(m) then
+		if m.lanes ~= nil and m.lanesRev ~= m.streetsRev then m.lanes, m.lanesRaw = nil, nil end
+		st.skipped = "no group of BHP's own ways"
+		return false
+	end
+	-- what this read is of (model.lanesToken): tried once, so a read that
+	-- fails is not asked again every refresh (model.prepareWays)
+	local token = model.lanesToken(m)
+	m.lanesTried = token
+	if not read.readLanes then
+		st.skipped = "read.readLanes is not there"
+		return false
+	end
+	local watch = read.stopwatch and read.stopwatch() or function() return nil end
+	local ok, r = pcall(function() return read.readLanes(laneRequest(m)) end)
+	if not ok then
+		read.log("lanesread", "the lanes not read: " .. tostring(r), "warn", { what = "reading the lane graph",
+			town = m.town, got = tostring(r) })
+		st.skipped = "failed"
+		return false
+	end
+	local g = lanesMod.build(r)
+	local ms = watch()
+	m.lanes, m.lanesRev, m.lanesFor, m.lanesHubs = g, m.streetsRev, token, hubStations(m)
+	-- (the trams' graph is made from the same read when one is asked,
+	-- model.tramGraph; nothing of it is kept for a plan of buses alone)
+	m.lanesTrams = tramsWanted(m)
+	m.lanesRaw = m.lanesTrams and type(r) == "table" and r or nil
+	st.tramWhy = m.lanesTrams and type(r) == "table" and r.tramWhy or nil
+	st.reads = (st.reads or 0) + 1
+	st.ms = type(ms) == "number" and math.floor(ms * 10 + 0.5) / 10 or nil
+	st.town, st.why, st.rev, st.skipped = m.town, why, m.streetsRev, nil
+	local failed = type(r) == "table" and type(r.failed) == "table" and r.failed or {}
+	st.failed, st.firstFailed = #failed, failed[1]
+	st.searches = type(r) == "table" and r.searches or nil
+	st.capped = type(r) == "table" and r.capped == true or nil
+	st.readWhy = type(r) == "table" and r.why or nil
+	for k, v in pairs(lanesMod.summary(g)) do st[k] = v end
+	if #failed > 0 then
+		read.log("lanesfailed", string.format("lanes: %d entities' TRANSPORT_NETWORK not read (first %s)", #failed,
+			tostring(failed[1])), "warn", { what = "reading the lane graph", town = m.town, n = #failed,
+			first = failed[1] })
+	end
+	if st.ms and st.ms >= model.LANES_SLOW_MS then
+		read.log("lanesslow", string.format("lanes slow: %d lanes, %d nodes, %d streets in %.1f ms (%s)", st.edges,
+			st.nodes, st.streets, st.ms, tostring(why)), "info", { town = m.town, edges = st.edges, nodes = st.nodes,
+			ms = st.ms }, true)
+	end
+	pcall(trace.add, "lanes.read", { town = m.town, why = why, ms = st.ms, edges = st.edges, nodes = st.nodes,
+		streets = st.streets, junctions = st.junctions, stations = st.stations, parts = st.parts,
+		failed = st.failed, searches = st.searches, capped = st.capped }, { level = "info" })
+	return true
+end
+
+-- The e2e's state.lanes (spec 8): m.lanesStat and whether the graph is of
+-- the streets read now (current); nil before the first call.
+function model.lanesState(m)
+	local st = m.lanesStat
+	if type(st) ~= "table" then return nil end
+	local out = {}
+	for k, v in pairs(st) do out[k] = v end
+	out.current = m.lanes ~= nil and m.lanesRev == m.streetsRev
+	local t = model.tramGraph(m)
+	if t then
+		out.tram = { edges = #t.edges }
+		for k, v in pairs(t.tram or {}) do out.tram[k] = v end
+	end
+	return out
+end
+
+-- The hub's station group when BHP is to give it tram track at the build
+-- (spec 5.6): its road lanes stand in for the trams' until then (lanes.
+-- tramGraph's predict, spec 5.7 7 (e)). nil else.
+local function hubPredicted(m)
+	if not (m.state and m.snap) or not model.hubNoTram(m) then return nil end
+	local hub = model.hub(m)
+	if hub.tramUpgrade ~= true or model.hubTrackFailed(m) then return nil end
+	return hub.group
+end
+
+-- The graph the tram groups' ways are searched on (lanes.tramGraph, spec
+-- 5.7 7), from the last read of the lanes; nil when that is not of the
+-- streets read now, or could not tell the trams' lanes (readLanes' why,
+-- tramWhy) or read no entity at all: a leg is then missed for the read
+-- (noGraph), not for a way the town lacks. Made once a read and a state of
+-- the hub. Pure Lua.
+function model.tramGraph(m)
+	if type(m) ~= "table" or m.lanesRaw == nil or m.lanesRev ~= m.streetsRev then return nil end
+	local raw = m.lanesRaw
+	if raw.trams ~= true or type(raw.entities) ~= "table" or #raw.entities == 0 then return nil end
+	local hub = hubPredicted(m)
+	local kept = m.tramLanes
+	if kept and kept.raw == m.lanesRaw and kept.hub == hub then return kept.graph end
+	local g = lanesMod.tramGraph(m.lanesRaw, { streets = m.snap and m.snap.streets or {},
+		predict = hub ~= nil and { [hub] = true } or nil })
+	m.tramLanes = { raw = m.lanesRaw, hub = hub, graph = g }
+	return g
+end
+
+local builtOrder
+
+local function straight(a, b)
+	return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2)
+end
+
+-- What the key of a group's ways is made of: its kind, the hub, its stops
+-- with their places, and its hand order. The same key, the same ways.
+-- The order a group built as planned was built with (game_build keeps it):
+-- the roads may have changed since, and the window must show what runs.
+-- nil for a group with a hand order (that is the built one) or one that is
+-- new or changed.
+builtOrder = function(m, g)
+	if g.order ~= nil or type(g.builtOrder) ~= "table" then return nil end
+	-- (waypoints removed only: the order is the built one still)
+	if not planMod.routeBuilt(m.state, g) then return nil end
+	return g.builtOrder
+end
+
+local function routeKey(m, g, hub, stops)
+	local parts = { g.kind, string.format("%.1f,%.1f", hub.x, hub.y) }
+	-- where the hub's mark is drawn: the legs drawn start there
+	local hx, hy = geometry.markAt(hub)
+	parts[#parts + 1] = string.format("mark %.1f,%.1f", hx or 0, hy or 0)
+	-- a stop's mark too (cx, cy): the legs drawn end there
+	for _, s in ipairs(stops) do
+		local sx, sy = geometry.markAt(s)
+		parts[#parts + 1] = string.format("%s@%.1f,%.1f@%.1f,%.1f", s.id, s.x, s.y, sx or 0, sy or 0)
+	end
+	parts[#parts + 1] = g.mode or "bus"
+	parts[#parts + 1] = g.noHub and "nohub" or "hub"
+	parts[#parts + 1] = type(g.order) == "table" and ("hand:" .. table.concat(g.order, ",")) or "auto"
+	local built = builtOrder(m, g)
+	if built then parts[#parts + 1] = "built:" .. table.concat(built, ",") end
+	-- a built line's terminals (and waypoints) as the game has them now
+	-- (m.lineTerms, spec 11.47 R3): its ways are asked again by a new key
+	-- (model.gameKey), and what is kept here is worked out again with them
+	for k, line in ipairs(type(m.lineTerms) == "table" and g.lines or {}) do
+		local t = model.builtLine(m, g, k) ~= nil and m.lineTerms[line] or nil
+		if type(t) == "table" then parts[#parts + 1] = "lt" .. k .. ":" .. tostring(t.terms) .. "/" .. tostring(t.wps) end
+	end
+	-- how the lines' platforms are picked (platforms.choice, spec 5.8):
+	-- switched, model.lineKey asks the ways again under the new choice's
+	-- key, and what is kept here must be worked out again to take them
+	-- (BUG.md BHP-104: the old choice's ways stayed until the planner was
+	-- opened again)
+	parts[#parts + 1] = "pc:" .. tostring(platformsMod.choice())
+	-- a group whose ways are BHP's: its weights, the bus's top speed and the
+	-- lane graph read (model.bhpToken), so a change of any is worked out
+	-- again; a Vanilla group's key is as it was
+	local bhp = model.bhpToken(m, g)
+	if bhp then
+		parts[#parts + 1] = bhp
+		-- its automatic order weighed by BHP's costs once they are worked
+		-- out (model.bhpOrderCosts: the order is worked out again then).
+		-- Also a table with no costs (no lane graph): the order by the
+		-- metres worked out while it was to come was not recorded
+		-- (model.bhpOrderPending), so it is worked out again once it is
+		-- tried (BUG.md BHP-113, the review of 4956453)
+		local ot = model.bhpOrderTried(m, g, hub, stops)
+		if ot then parts[#parts + 1] = "order:" .. tostring(ot.serial) end
+	end
+	return table.concat(parts, "|")
+end
+
+-- The ways of a group, worked out once per key (see routeKey) and kept in
+-- m.routes:
+--   orders: route.orders' form ({ order } or { forward, backward })
+--   lengths: metres of one round of each line (road metres, route.DETOUR
+--     times the straight line for a leg with no way)
+--   draw: the first line's legs to draw, { {points, road = true|false,
+--     sides (per piece: the side of the street its lane is on, 1 left, -1
+--     right, nil not known; the base game's ways only)} }:
+--     the loop hub -> stops -> hub, the out-and-back hub -> its end
+--   noRoad: { [stop id] = true } for stops with a leg that has no way on
+--     the roads; hubNoRoad: the hub has one; hubOff: the hub is on no
+--     street (roads.snap finds none within SNAP_HUB): its legs have no way
+--     because of the hub, so they mark no stop (a stop is marked when it
+--     is on no street itself or a leg without the hub has no way), and the
+--     group's note names the hub (BHP-22). A tram group on 標準: its
+--     legs with source "none" (no track) count in neither (spec 11.52 6)
+--   noTrackLegs: those legs of a tram group on 標準, how many (its
+--     section's BHP_NOTRACK_STD)
+--   hand: the group has a hand order
+--   legs: per line, every leg as the line runs it (route.lineStops, back
+--     to its start): { from, to (stop ids, "hub"), source = "vanilla"
+--     (the base game's search, model.prepareWays; a tram's with TRAM
+--     alone), "bhp" (BHP's own, model.searchBhp), "none" (no way found),
+--     "self" (the planner's own search: the base game could not be asked,
+--     or a stop gave no vehicle node), "pending" (not asked yet: drawn
+--     straight, no note),
+--     w = the way (roads.stepsWay's form) or false, ms }
+--   pending: a leg is still to be asked
+-- A redraw asks again and gets the kept answer; only a change of the group
+-- (or the hub) works anything out. What is kept holds stop ids, not the
+-- stops: Undo and Redo put copies of the stops in the plan, and the build
+-- writes where a placed stop ended up into the plan's own stop.
+-- The record of a loop's automatic order (BUG.md BHP-112; the user,
+-- 2026-12-16: a debug log to follow the algorithm's choice by):
+-- one debug entry "route.order" when the group's order (or how it was
+-- chosen) is not the one worked out last for it in this window, or when
+-- 「おすすめの順に並べ直す」 was pressed (model.autoOrder) — not at each
+-- reread, which works the same order out again, and not the first one of
+-- a group in a window (opening the planner would write one per loop; the
+-- order then is paths' orderEval). ev: route.evalRecord's; orderBy: "bhp"
+-- (BHP's costs) or nil (the streets' metres). The entry: group, kind, why
+-- ("changed", "reorder"), was (the order worked out before: method:ids),
+-- orderBy and the record's fields (dir: how the way it runs was set; ms:
+-- the count's real time). Returns whether it wrote one. A BHP group's
+-- order by the metres while its costs are still to come is not given
+-- here (routeInfo, BUG.md BHP-113).
+function model.noteOrder(m, g, ev, orderBy)
+	if type(m) ~= "table" or type(g) ~= "table" or type(ev) ~= "table" then return false end
+	m.orderSeen = m.orderSeen or {}
+	local sig = tostring(ev.method) .. ":" .. tostring(ev.order)
+	local was = m.orderSeen[g.id]
+	local forced = m.orderForce and m.orderForce[g.id]
+	m.orderSeen[g.id] = sig
+	if forced then m.orderForce[g.id] = nil end
+	if not forced and (was == nil or was == sig) then return false end
+	local why = forced and "reorder" or "changed"
+	pcall(trace.add, "route.order", { group = g.id, kind = g.kind, why = why, was = was, orderBy = orderBy,
+		method = ev.method, n = ev.n, count = ev.count, order = ev.order, cost = ev.cost, est = ev.est,
+		dir = ev.dir, dirWhy = ev.dirWhy, flat = ev.flat, ms = ev.ms,
+		top = ev.top, pairs = ev.pairs }, { level = "debug" })
+	return true
+end
+
+local compute
+function model.routeInfo(m, g)
+	m.routes = m.routes or {}
+	local hub = model.groupHub(m, g)
+	-- the placed stops only: the lines tab works with the stops in the game
+	-- (a stop still to place is the stops tab's)
+	local stops = planMod.placedGroupStops(m.state, g.id)
+	local key = routeKey(m, g, hub, stops)
+	local kept = m.routes[g.id]
+	-- a way the base game's search had not given yet (pending) is there
+	-- once model.prepareWays has asked (vrev went up)
+	if kept and kept.key == key and kept.pending and kept.vrev ~= (m.vrev or 0) then kept = nil end
+	if not (kept and kept.key == key) then
+		kept = compute(m, g, hub, stops, key)
+		m.routes[g.id] = kept
+	end
+	local byId = {}
+	for _, s in ipairs(stops) do byId[s.id] = s end
+	local orders = {}
+	for k, ids in ipairs(kept.orderIds) do
+		local list = {}
+		for _, id in ipairs(ids) do
+			if byId[id] then list[#list + 1] = byId[id] end
+		end
+		orders[k] = list
+	end
+	return { orders = orders, lengths = kept.lengths, draw = kept.draw, noRoad = kept.noRoad,
+		hubNoRoad = kept.hubNoRoad, hubOff = kept.hubOff, hand = kept.hand, ways = kept.ways,
+		noWayLegs = kept.noWayLegs, noTrackLegs = kept.noTrackLegs or 0, legs = kept.legs, pending = kept.pending == true, orderBy = kept.orderBy,
+		-- how a loop's automatic order was chosen (route.evalRecord; nil
+		-- for an out-and-back and a fixed order)
+		orderEval = kept.orderEval,
+		-- each line's platforms' record (the e2e's paths, spec 5.8; BUG.md
+		-- BHP-103: it was worked out and kept, not handed on)
+		platformChoice = kept.platformChoice }
+end
+
+-- Whether the tram groups' lines start at a station trams cannot stop at:
+-- a station the buses stop at is the lines' first stop (game_build), and a
+-- bus station without tram track takes no trams (read.takesTrams). A
+-- station buses do not stop at gets a street stop, and a stop hub is a
+-- street stop: trams stop there once the street has track.
+function model.hubNoTram(m)
+	local hub = model.hub(m)
+	return hub.candId ~= nil and hub.busReady == true and hub.tramReady == false
+end
+
+-- The track a build or + gives the hub (game_build.hubTrack): "plain" or
+-- "electric", nil when it needs none or cannot be given it that way
+-- (read.tramTrackConstruction). A bus station without tram track gets the
+-- track the build lays (model.trackWanted, as on the streets). One trams
+-- stop at already, with tram track but no catenary, is rebuilt "Electric"
+-- only for a tram consist chosen that needs it (spec 5.6, 11.12, the
+-- review of 93d89e8): by the build and by + and 入れ替え alike; from 1910
+-- with a consist that runs without it, it is left as it is (the trams
+-- stop there; a rebuild of a station in use is not risked for nothing).
+function model.hubUpgrade(m)
+	local hub = model.hub(m)
+	if hub.candId == nil or hub.busReady ~= true or hub.tramUpgrade ~= true then return nil end
+	if hub.tramReady == false then return model.trackWanted(m) end
+	if hub.tramReady == true and hub.tramWired == false and model.consistWire(m) then return "electric" end
+	return nil
+end
+
+-- What giving the hub tram track left (game_build.hubTrack's answer as
+-- build.run keeps it): the hub read as taking trams when the game took it
+-- (the window reads the stations again later), the failure kept for the
+-- group's list and the e2e.
+function model.hubTrackDone(m, r)
+	local hub = model.hub(m)
+	m.hubTrackRun = { hub = hub.candId, ok = r.ok, why = r.why, cost = r.cost, want = r.want, upgrade = r.upgrade }
+	if r.ok then
+		for _, c in ipairs(m.snap.hubs or {}) do
+			if c.id == hub.candId then
+				c.tramReady = true
+				if r.want == "electric" then c.tramWired = true end
+			end
+		end
+	end
+end
+
+-- The sentence for the hub's track: laid (with its cost); a station the
+-- planner does not rebuild (read.HUB_REBUILD off) takes no trams, so a
+-- street stop should be the hub; a station that cannot be given it takes
+-- no trams; else the game's reason why it was not laid. nil when nothing
+-- was done.
+function model.hubTrackText(m, r)
+	if not r or (r.ok and r.why ~= nil) then return nil end
+	local name = model.hub(m).name
+	if r.ok then return T("BHP_HUB_TRACK_LAID", { name = name, cost = model.costParen(r.cost) }) end
+	if r.why == "norebuild" then return T("BHP_HUB_NOTRAM_STOP", { name = name }) end
+	if r.why == "noparam" or r.why == "nostation" then return T("BHP_HUB_NOTRAM", { name = name }) end
+	local why = (r.why == "refused" or r.why == "proposal") and T("BHP_HUB_TRACK_WHY_" .. r.why:upper()) or tostring(r.why)
+	return T("BHP_HUB_TRACK_FAILED", { name = name, why = why })
+end
+
+-- Whether the last try at the hub's track failed (the list says trams
+-- cannot stop there, not that the build will lay it).
+function model.hubTrackFailed(m)
+	local run = m.hubTrackRun
+	return run ~= nil and run.ok == false and run.hub == model.hub(m).candId
+end
+
+-- Whether the hub's station keeps tram track without the catenary while
+-- the tram consist chosen needs it (spec 5.6, 11.12): it cannot be rebuilt
+-- (read.tramTrackConstruction found no Tram Track param), or the rebuild
+-- of this hub failed and it still reads as without it (a run of another
+-- hub, or one the station got the catenary since, does not count). Its
+-- trams are not bought: the build's (model.wireBlock), + and 入れ替え's
+-- (model.tramPrep).
+function model.hubNoWire(m)
+	local hub = model.hub(m)
+	if hub.candId == nil or hub.busReady ~= true or hub.tramReady ~= true or hub.tramWired ~= false then return false end
+	if not model.consistWire(m) then return false end
+	if hub.tramUpgrade ~= true then return true end
+	local run = m.hubTrackRun
+	return run ~= nil and run.ok == false and run.upgrade == true and run.hub == hub.candId
+end
+
+------------------------------------------------------------------------
+-- the tram groups' track
+------------------------------------------------------------------------
+
+-- The track the planner lays where it lays any (spec 5.6, 11.12): with the
+-- catenary from 1910 (track.want), or before that when the tram consist
+-- chosen needs it (the user, 2026-12-03: the catenary is put up unasked where
+-- it is needed and missing). A line row's buttons put the catenary on track
+-- that has none only for such a consist (model.wireStreets), not by the year.
+function model.trackWanted(m)
+	if model.consistWire(m) then return "electric" end
+	return track.want(m.year)
+end
+
+-- The town's tram depots (read.tramDepots), read again. depotsRev goes up
+-- when the depots are not those read before (one built or pulled down), so
+-- the track worked out with them is worked out again. Main thread only.
+-- list: the depots already read (the snapshot's), taken as they are.
+-- Returns whether they changed; when they did, the streets are to be read
+-- again (model.reloadStreets) so a depot past the town's read has its own.
+function model.refreshDepots(m, list)
+	if type(list) ~= "table" then
+		list = read.tramDepots and read.tramDepots(m.snap and m.snap.shape) or {}
+	end
+	local parts = {}
+	for _, d in ipairs(list) do parts[#parts + 1] = tostring(d.id) end
+	local key = table.concat(parts, ",")
+	local changed = m.depotsKey ~= nil and m.depotsKey ~= key
+	m.depots, m.depotsKey = list, key
+	if changed then m.depotsRev = (m.depotsRev or 0) + 1 end
+	return changed
+end
+
+-- The area whose streets were all read (read.streets reaches
+-- STREET_EXTRA beyond the town's radius, and read.townStreets HUB_READ
+-- around a hub off it and DEPOT_READ around a tram depot past it:
+-- snap.streetAreas): at its rim a street seems to end
+-- where the read stopped, so no end there is a place to turn back.
+local function insideRead(m)
+	local areas = m.snap and m.snap.streetAreas
+	if type(areas) == "table" and #areas > 0 then
+		return function(x, y) return roads.inAreas(areas, x, y) end
+	end
+	local sh = m.snap and m.snap.shape
+	if type(sh) ~= "table" or type(sh.radius) ~= "number" then return nil end
+	local R = sh.radius + (read.STREET_EXTRA or 200)
+	return function(x, y) return (x - sh.x) ^ 2 + (y - sh.y) ^ 2 < R * R end
+end
+
+-- metres around a depot to find its way out on the streets when its own
+-- streets do not say (roads.entryNodes)
+model.DEPOT_SNAP = 80
+
+-- Why a leg has no way of BHP's though nothing was found out of the streets
+-- (model.searchBhp's missWhy): the lane graph or the costs not made.
+model.UNREAD_WAY = { noGraph = true, noCosts = true }
+
+-- The track a tram group needs besides its lines' streets (the user's
+-- decisions: track to the tram depot, and where an out-and-back turns back):
+--   r: the tram router (roads.router); at: the hub's point { x, y, snap,
+--     name, turn = false for a station the buses stop at, whose own streets
+--     are where the trams turn [推測] }; order: the stops after the hub
+--     (an out-and-back's way out); lineWays: the street id lists of its
+--     lines' legs
+--   legs: the first line's legs (model.routeInfo's) of a group whose ways
+--     are BHP's own (model.ownWays, spec 5.6 11.44): where it turns back is
+--     in its way already, on the streets its lines get track on, so no
+--     place to turn back is looked for and no track laid for one; an end
+--     is in missingTurns when the trams' graph had no way out of it. nil:
+--     the search for a place, as before 11.44
+-- Returns { ways = street id lists to lay, depot = { id, d, edges } (the
+-- nearest depot by the streets to the lines' streets; edges empty when it
+-- reaches them already), noDepot (no tram depot in town), depotNoWay (none
+-- reaches them), turns = { hub = , far = roads.turnaround's answer; for a
+-- group that does not stop at the hub (noHub) "hub" is its first stop },
+-- missingTurns = { {key, name, why} } (an end with no place to turn back
+-- within roads.TURN_REACH; why "nosnap": the end is on no street of the
+-- tram's graph, "noturn": no dead end or ring within the reach, or with
+-- legs no way of BHP's own out of it), turnsUnread (with legs: why the way
+-- out of an end could not be looked for, UNREAD_WAY's: no missing turn),
+-- depotTried = { {id, entries, all} } (each depot looked at, the nodes it
+-- was searched from, all = true when its own streets gave none and the
+-- entries were looked for among all its nodes near it) }. A loop of either kind runs through the hub and does
+-- not turn back. An end at a terminal (a stop with terminal = true, read
+-- from the game as a bus station; the hub with turn = false) is not
+-- looked at: the trams turn inside it, on its own streets (the user's
+-- play, 2026-12-09: an out-and-back to a terminal with one way in ran with
+-- no warning from the game, spec 5.6, 11.33), so it gets no turn track
+-- and no warning.
+function model.extras(m, g, r, at, order, lineWays, legs)
+	local out = { ways = {}, turns = {}, missingTurns = {}, noDepot = false, depotNoWay = false, depotTried = {} }
+	if planMod.mode(g) ~= "tram" or not r or not r.graph then return out end
+	local G = r.graph
+	if g.kind == "p2p" and type(order) == "table" and #order > 0 then
+		local ends = {}
+		-- (leg: the leg that leaves the end, route.lineStops)
+		if g.noHub then
+			-- a group that does not stop at the hub turns at its first stop
+			-- (route.lineStops)
+			local near = order[1]
+			if near.terminal ~= true then
+				ends[#ends + 1] = { key = "hub", leg = 1, p = { x = near.x, y = near.y, snap = roads.SNAP_STOP }, name = near.name }
+			end
+		elseif at and at.turn ~= false then
+			ends[#ends + 1] = { key = "hub", leg = 1, p = { x = at.x, y = at.y, snap = at.snap or roads.SNAP_HUB }, name = at.name }
+		end
+		local far = order[#order]
+		if far.terminal ~= true then
+			ends[#ends + 1] = { key = "far", leg = #order + (g.noHub and 0 or 1), p = { x = far.x, y = far.y, snap = roads.SNAP_STOP }, name = far.name }
+		end
+		local inside = insideRead(m)
+		-- no way out of a stop: the trams' graph was asked and had none (not
+		-- a stop with no vehicle node yet: nothing was asked; nor where the
+		-- lanes or the costs could not be read: a failure of the planner's,
+		-- told in the log and the state, says nothing of the streets)
+		local function noWay(lg)
+			return type(lg) == "table" and lg.bhpMiss == true and lg.source == "none" and lg.missWhy ~= "noNode"
+				and not model.UNREAD_WAY[lg.missWhy]
+		end
+		if legs then
+			for _, e in ipairs(ends) do
+				local miss = noWay(legs[e.leg])
+				local why = type(legs[e.leg]) == "table" and legs[e.leg].missWhy or nil
+				if why ~= nil and model.UNREAD_WAY[why] then out.turnsUnread = why end
+				-- (the round could not be closed at its first stop: the leg
+				-- into it found no way to the platform the next one leaves
+				-- from, so the tram cannot turn there either) [補った点]
+				local last = legs[#legs]
+				if e.key == "hub" and type(last) == "table" and last.missWhy == "settle" then miss = true end
+				if miss then out.missingTurns[#out.missingTurns + 1] = { key = e.key, name = e.name, why = "noturn" } end
+			end
+			ends = {}
+		end
+		for _, e in ipairs(ends) do
+			local sp = r.snapOf(e.p)
+			local t = sp and roads.turnaround(G, sp, roads.TURN_REACH, inside) or nil
+			if t then
+				out.turns[e.key] = t
+				out.ways[#out.ways + 1] = t.edges
+			else
+				-- why (the warning's record, model.noteWarnings)
+				out.missingTurns[#out.missingTurns + 1] = { key = e.key, name = e.name, why = sp and "noturn" or "nosnap" }
+			end
+		end
+	end
+	local targets = {}
+	for _, w in ipairs(lineWays or {}) do
+		for _, id in ipairs(w) do targets[id] = true end
+	end
+	local depots = m.depots or {}
+	if #depots == 0 then
+		out.noDepot = true
+	elseif next(targets) ~= nil then
+		local best = nil
+		for _, d in ipairs(depots) do
+			local nodes = roads.entryNodes(G, d.nodes)
+			local all = nil
+			if #nodes == 0 then
+				nodes = roads.entryNodes(G, d.all, d.x, d.y, model.DEPOT_SNAP)
+				all = true
+			end
+			out.depotTried[#out.depotTried + 1] = { id = d.id, entries = #nodes, all = all }
+			local w = roads.reachLine(G, nodes, targets)
+			if w and (not best or w.d < best.d) then best = { id = d.id, d = w.d, edges = w.edges } end
+		end
+		if best then
+			out.depot = best
+			if #best.edges > 0 then out.ways[#out.ways + 1] = best.edges end
+		else
+			out.depotNoWay = true
+		end
+	end
+	return out
+end
+
+-- The hub's point for the extras as the window knows it (model.hub): the
+-- trams turn back at a stop hub or at the bus stop of a station buses do
+-- not stop at, not at a bus station or a terminal stop (its own streets,
+-- spec 5.6, 11.33).
+local function hubAt(m, g)
+	local hub = model.groupHub(m, g)
+	return { x = hub.x, y = hub.y, snap = roads.SNAP_HUB, name = hub.name,
+		turn = not ((hub.candId ~= nil and hub.busReady == true) or hub.terminal == true) }
+end
+
+-- The track the tram groups need (the reservation): the streets their
+-- lines run along (model.routeInfo's ways), once each, split into those to
+-- lay and those that have the track wanted. Worked out again when a tram
+-- group's ways, the year's track or the streets change; a redraw gets the
+-- kept answer. Pure Lua on what the window read: the recipes may call it.
+--   { want, lay = streets, laid = streets, noWay = legs without a way,
+--     groups = { [gid] = { lay, laid, noWay, streets = the streets to lay,
+--     bare = those of them without any track, extra = the streets to lay
+--     to the depot and to turn back (not the lines'), extraLaid, extraPlain
+--     (a built group's extras with track but not the catenary wanted), depot,
+--     turns, missingTurns, noDepot, depotNoWay (model.extras) } },
+--     failed = { [pair key] = why } }
+-- The lay and laid lists hold the extra streets too.
+function model.track(m)
+	local want = model.trackWanted(m)
+	local parts = { want, tostring(m.streetsRev or 0), tostring(m.depotsRev or 0), tostring(roads.TURN_REACH),
+		tostring(m.vrev or 0) }
+	local list = {}
+	for _, g in ipairs(m.state.groups) do
+		if planMod.mode(g) == "tram" then
+			local info = model.routeInfo(m, g)
+			list[#list + 1] = { g = g, info = info }
+			-- (built or not and its mark: whose ways its streets are, below)
+			parts[#parts + 1] = g.id .. "=" .. ((m.routes[g.id] and m.routes[g.id].key) or "")
+				.. (planMod.status(m.state, g) == "built" and (g.routeMark and "|mark" or "|built") or "|plan")
+				.. (standardTram(g) and "|std" or "")
+		end
+	end
+	local key = table.concat(parts, "#")
+	if m.track and m.track.key == key then return m.track end
+	local ways, groups, noWay = {}, {}, 0
+	for _, it in ipairs(list) do
+		local at = hubAt(m, it.g)
+		-- its lines' ways for the way to the depot: the ways drawn, but for a
+		-- line BHP made by its own way (markedLine) the game's way: the one
+		-- drawn is worked out again and may run on other streets than the
+		-- line by now (spec 3.3 【補った点 31】), and track to a street no
+		-- tram of it uses is of no use (spec 5.6 【補った点 32】)
+		local lineWays = it.info.ways
+		if markedLine(m, it.g) and m.vanillaOn then
+			lineWays = {}
+			for k = 1, #(it.info.legs or {}) do
+				for _, lg in ipairs(model.lineTramLegs(m, it.g, k)) do
+					if lg.w and lg.w.edges then lineWays[#lineWays + 1] = lg.w.edges end
+				end
+			end
+		end
+		-- (a group on 標準 to build: its ways are the game's TRAM way, on
+		-- track already, so only the catenary wanted on them counts, as
+		-- trackJobs lays it, spec 6.1 11.51 補った点 13)
+		local std = standardBuild(m, it.g)
+		local r = track.reserve(it.info.ways, m.streetById, want)
+		-- bare: the streets to lay with no track at all. From 1910 a street
+		-- laid before has plain track and is "to lay" (the catenary), but a
+		-- built group is not built again: such a street is not one that
+		-- could not be laid (model.builtTram tells what lacks the catenary)
+		local bare = {}
+		for _, e in ipairs(r.lay) do
+			if not track.satisfies(e.track or "none", "plain") then bare[#bare + 1] = e end
+		end
+		-- to the depot and to turn back: the streets that are not the lines'
+		local first = it.info.orders[1]
+		local legs = (model.ownWays(m, it.g) or std) and m.vanillaOn and (it.info.legs or {})[1] or nil
+		local ex = model.extras(m, it.g, m.routers and m.routers.tram, at, first, lineWays, legs)
+		local rx = track.reserve(ex.ways, m.streetById, want)
+		local mine = {}
+		for _, e in ipairs(r.lay) do mine[e] = true end
+		for _, e in ipairs(r.laid) do mine[e] = true end
+		local extra, extraLaid, extraPlain = {}, 0, {}
+		-- a built group is not built again: + lays its extras that have no
+		-- track at all, as it counts its lines' streets (bare); those with
+		-- track but not the catenary wanted get it from + only for a
+		-- consist that needs it (extraPlain, model.wireStreets)
+		local built = planMod.status(m.state, it.g) == "built"
+		for _, e in ipairs(rx.lay) do
+			if not mine[e] then
+				if built and track.satisfies(e.track or "none", "plain") then
+					extraLaid = extraLaid + 1
+					extraPlain[#extraPlain + 1] = e
+				else
+					extra[#extra + 1] = e
+				end
+			end
+		end
+		for _, e in ipairs(rx.laid) do if not mine[e] then extraLaid = extraLaid + 1 end end
+		groups[it.g.id] = { lay = #r.lay, laid = #r.laid, noWay = it.info.noWayLegs or 0, streets = r.lay, bare = bare,
+			extra = extra, extraLaid = extraLaid, extraPlain = extraPlain, depot = ex.depot, turns = ex.turns, missingTurns = ex.missingTurns,
+			turnsUnread = ex.turnsUnread,
+			noDepot = ex.noDepot, depotNoWay = ex.depotNoWay, depotTried = ex.depotTried }
+		noWay = noWay + (it.info.noWayLegs or 0)
+		for _, w in ipairs(it.info.ways or {}) do ways[#ways + 1] = w end
+		for _, w in ipairs(ex.ways) do ways[#ways + 1] = w end
+	end
+	local r = track.reserve(ways, m.streetById, want)
+	m.track = { key = key, want = want, lay = r.lay, laid = r.laid, noWay = noWay, groups = groups }
+	return m.track
+end
+
+-- The streets that failed at the last build and still lack track
+-- (pair key -> why), for the map and the list.
+-- gid: only the streets of that group.
+function model.trackFailed(m, gid)
+	local out = {}
+	local failed = m.trackRun and m.trackRun.failedBy or {}
+	local t = model.track(m)
+	local list = t.lay
+	if gid ~= nil then
+		local tg = t.groups[gid]
+		list = {}
+		for _, e in ipairs(tg and tg.streets or {}) do list[#list + 1] = e end
+		for _, e in ipairs(tg and tg.extra or {}) do list[#list + 1] = e end
+	end
+	for _, e in ipairs(list) do
+		local why = failed[track.pairKey(e.node0, e.node1)]
+		if why then out[#out + 1] = { street = e, why = why } end
+	end
+	return out
+end
+
+-- The legs of line k of a tram group as its track is told by ({ [leg] = {
+-- source, w } }): the ways drawn (model.routeInfo), but for a line BHP made
+-- by its own way (markedLine) the game's TRAM way of the line, which
+-- model.prepareWays asks beside it; none while not asked.
+function model.lineTramLegs(m, g, k)
+	local info = model.routeInfo(m, g)
+	if not (markedLine(m, g) and m.vanillaOn) then return (info.legs or {})[k] or {} end
+	local out = {}
+	local order = info.orders and info.orders[k]
+	if type(order) ~= "table" then return out end
+	local hub = model.groupHub(m, g)
+	local seq = route.lineStops(g.kind, hub, order, g.noHub)
+	local vl = m.vlines and m.vlines[model.gameKey(m, g, k, seq, hub)]
+	for i, v in ipairs(vl and vl.legs or {}) do
+		out[i] = { source = v.source,
+			w = v.source == "vanilla" and roads.stepsWay(m.streetById, v.steps, seq[i], seq[i % #seq + 1]) or false }
+	end
+	return out
+end
+
+-- What a built tram group's section and the map tell of its track while
+-- nobody has touched it (the user, 2026-11-30: a group just opened is a line
+-- already built, so "streets without track" told nothing, and the "could not
+-- be laid" row was to be put right). The planner does not build a built group
+-- again, so no street of it is one it failed to lay unless a build in this
+-- window failed (failed); the rest is the state of its lines as the base
+-- game's search finds them:
+--   noRoute: a leg of its lines the TRAM search found no way for (source
+--     "none"; a line BHP made by its own way: the game's way of the line,
+--     model.lineTramLegs, not the way drawn, spec 6.1 11.44). A leg of
+--     the planner's own search ("self") or not asked yet says nothing
+--   noWire: the streets with track but no catenary on the legs the TRAM
+--     search found (wireLeg: the legs model.noWireOf wires) and on its ways to the depot and to turn back
+--     (extraPlain), while the tram consist chosen needs the catenary
+--     (model.consistWire, spec 5.6, 11.12): + and 入れ替え put it up there
+--     before they buy (spec 3.7; the section's "架線を張る道 n"). Empty when
+--     the consist chosen runs without it or none is chosen. Streets, once
+--     each
+--   failed: model.trackFailed's streets of the group (a build or + in this
+--     window), streets once each; not in noWire
+-- nil for a group that is no tram group or not built.
+-- Whether a leg of model.lineTramLegs runs on its streets as drawn: the
+-- game's search's (vanilla), BHP's own (bhp) and a built BHP line's leg as
+-- the game's line runs it (line, spec 11.47 R7). The section's count of
+-- streets to put the catenary on (model.builtTram's noWire) and what "1
+-- 編成増やす" and "入れ替え" put it on (model.noWireOf) both take these, so
+-- the count is the streets the button wires (the review of 1e3cdc1: line
+-- was taken by noWireOf only). For a built group lineTramLegs gives the
+-- game's search's legs when it can ask it; bhp and line come when it
+-- cannot (m.vanillaOn false).
+local function wireLeg(lg)
+	return (lg.source == "vanilla" or lg.source == "bhp" or lg.source == "line" or lg.source == "lineBhp")
+		and lg.w and lg.w.edges ~= nil
+end
+
+function model.builtTram(m, g)
+	if type(g) ~= "table" or planMod.mode(g) ~= "tram" or planMod.status(m.state, g) ~= "built" then return nil end
+	local out = { noRoute = false, noWire = {}, failed = {} }
+	-- the streets that failed here first: such a street is told (and red)
+	-- as that, not also as one without catenary
+	local fs = {}
+	for _, f in ipairs(model.trackFailed(m, g.id)) do
+		if not fs[f.street] then
+			fs[f.street] = true
+			out.failed[#out.failed + 1] = f.street
+		end
+	end
+	local info = model.routeInfo(m, g)
+	local wire = model.consistWire(m)
+	local seen = {}
+	for k = 1, #(info.legs or {}) do
+		for _, lg in ipairs(model.lineTramLegs(m, g, k)) do
+			if lg.source == "none" then out.noRoute = true end
+			if wire and wireLeg(lg) then
+				for _, id in ipairs(lg.w.edges) do
+					local e = m.streetById and m.streetById[id]
+					-- (a construction's own street: not one it lays, model.noWireOf)
+					if e and not seen[e] and not fs[e] and e.con ~= true and track.satisfies(e.track or "none", "plain")
+						and not track.satisfies(e.track or "none", "electric") then
+						seen[e] = true
+						out.noWire[#out.noWire + 1] = e
+					end
+				end
+			end
+		end
+	end
+	if wire then
+		local tg = model.track(m).groups[g.id]
+		for _, e in ipairs(tg and tg.extraPlain or {}) do
+			if not seen[e] and not fs[e] then
+				seen[e] = true
+				out.noWire[#out.noWire + 1] = e
+			end
+		end
+	end
+	return out
+end
+
+-- The renamed street an old id is now (renamed: game_build's build.renamed,
+-- old -> { to, n, earlier }; a street laid twice, its stop then its track,
+-- goes on). id is one read when the records went up to since (nil: from
+-- before the build; renamedLast). A step goes on only by a
+-- record laid after the one it came by: the game gives a freed id to a
+-- street it lays later (BHP-97, measured: 19800 -> 43095, then 19437 ->
+-- 19800), and 19437's street is 19800 now, not 43095. Of an id's records
+-- the first one laid after that is taken (the id's own street went then;
+-- a later one is the street that got the id since). A record without n
+-- (one kept before n was) is taken as it comes, as before.
+local function renamedTo(renamed, id, since)
+	if type(renamed) ~= "table" then return id end
+	local cur = id
+	if type(since) ~= "number" then since = nil end
+	for _ = 1, 8 do
+		local pick, r = nil, renamed[cur]
+		for _ = 1, 8 do
+			if type(r) ~= "table" then break end
+			if since ~= nil and type(r.n) == "number" and r.n <= since then break end
+			pick, r = r, r.earlier
+		end
+		if pick == nil or pick.to == nil then break end
+		cur, since = pick.to, type(pick.n) == "number" and pick.n or since
+	end
+	return cur
+end
+model.renamedTo = renamedTo
+
+-- The order the last of renamed's records was laid in (nil: none, or none
+-- with an order), for an id read now: renamedTo goes on from it only by
+-- the records laid after. An id read while the build goes on may be one
+-- the game gave again already (the hub's step and the stops lay streets
+-- before the tram plan is worked out, BHP-97), and its earlier record is
+-- the street that had the id before, not the one read. (The newest of an
+-- id's records is the one kept at the top: its earlier ones are older.)
+local function renamedLast(renamed)
+	if type(renamed) ~= "table" then return nil end
+	local last = nil
+	for _, r in pairs(renamed) do
+		if type(r) == "table" and type(r.n) == "number" and (last == nil or r.n > last) then last = r.n end
+	end
+	return last
+end
+model.renamedLast = renamedLast
+
+-- The ways a tram group's lines are made on, worked out on the streets as
+-- they are now (spec 4.5 の順, 11.44): {
+--   orders (model.orders' form, the order planned with), lines = { [k] = {
+--   vl (model.searchBhp's ways), seq (the stops), ents } },
+--   nodes = { [node key] = { ent, station, terminal, street (true: the node
+--   is a street's, not a bus terminal's own) } } (the platforms its ways
+--   stop at, to find them again once the track is laid),
+--   streets(leg) = the streets of a "bhp" leg in order under their ids of
+--   now }.
+-- hubGroup: the hub's stop this build placed, as model.trackJobs has it.
+-- While a build runs (m.tramPlans, model.build) it is worked out once, on
+-- the first call: the streets the build lays lose what W4 adds, so a
+-- search after that could pick another way than the one just laid (spec 4.5
+-- 【補った点 31】); the streets laid since are only read under their new ids
+-- (build.renamed). Main thread.
+function model.tramPlan(m, g, hubGroup)
+	local run = type(m.tramPlans) == "table" and m.tramPlans or nil
+	if run and run.groups[g.id] then return run.groups[g.id] end
+	if model.lanesStale(m) then model.readLanes(m, "build") end
+	local okC, ctx = pcall(model.bhpContext, m, g)
+	if not okC then
+		read.log("model:bhpcontext", "the costs of a BHP group failed: " .. tostring(ctx), "warn",
+			{ what = "bhpContext (its legs get no way)", group = g.id, got = tostring(ctx), at = "build" })
+		ctx = { route = planMod.routeUsed(g), failed = true }
+	end
+	-- (its automatic order by the costs of now, as the window's)
+	pcall(model.bhpOrderCosts, m, g, function() return ctx end)
+	local hub = model.groupHub(m, g)
+	local first = hub.group
+	if g.start == nil and hubGroup and not hub.busReady then first = hubGroup end
+	local plan = { orders = model.orders(m, g), lines = {}, nodes = {} }
+	local streets = m.streetById or {}
+	for k, order in ipairs(plan.orders) do
+		local seq = route.lineStops(g.kind, hub, order, g.noHub)
+		local ents = {}
+		for i, s in ipairs(seq) do if s == hub then ents[i] = first else ents[i] = s.entity end end
+		for i = 1, #seq do
+			local okP, list = pcall(read.stopPlatforms or function() return nil end, ents[i])
+			for _, p in ipairs(okP and type(list) == "table" and list or {}) do
+				local key = type(p) == "table" and lanesMod.keyOf(p.node) or nil
+				if key ~= nil then
+					plan.nodes[key] = { ent = ents[i], station = p.station, terminal = p.terminal,
+						street = streets[lanesMod.nodeOf(key)] ~= nil or nil }
+				end
+			end
+		end
+		-- a built group rewritten for its cut track (spec 4.5, 11.50: the
+		-- platforms are the game line's as they are now, so that the route it has
+		-- can be run): each leg between the platforms its line has now
+		local lctx = ctx
+		if run and type(run.relay) == "table" and run.relay[g.id] then
+			local fixedNodes, why = model.lineFixed(g.lines and g.lines[k] or nil, ents, g.noHub)
+			if fixedNodes then
+				lctx = {}
+				for key, v in pairs(ctx) do lctx[key] = v end
+				lctx.fixed = fixedNodes
+			end
+			pcall(trace.add, "build.relay", { group = g.id, k = k, line = g.lines and g.lines[k] or nil,
+				fixed = fixedNodes ~= nil, why = why }, { level = "info" })
+			if not fixedNodes then
+				read.log("relay:" .. tostring(g.id) .. ":" .. tostring(k), string.format("tram group %s line %s rewritten "
+					.. "for its cut track: its platforms not read from the line (%s), the planned ones searched",
+					tostring(g.id), tostring(k), tostring(why)), "warn", { what = "model.lineFixed (the plan's platforms)",
+					group = g.id, k = k, got = tostring(why) })
+			end
+		end
+		plan.lines[k] = { seq = seq, ents = ents, vl = model.searchBhp(m, g, seq, ents, nil, lctx) }
+	end
+	function plan.streets(leg)
+		local out = {}
+		for _, e in ipairs(leg.bhpEdges or {}) do out[#out + 1] = plan.renamed(e.id) end
+		return out
+	end
+	-- the streets' ids are those of now: the build's records so far are
+	-- not followed again (renamedLast; BHP-97)
+	plan.since = renamedLast(run and run.renamed and run.renamed())
+	function plan.renamed(id) return renamedTo(run and run.renamed and run.renamed(), id, plan.since) end
+	if run then run.groups[g.id] = plan end
+	return plan
+end
+
+-- The platform each stop of a game line has now, as BHP's search takes it
+-- (ctx.fixed of model.searchBhp; spec 4.5, 11.50: a cut group's rewrite):
+-- { [i] = node } for line's stops i, when the line's stops are ents (the
+-- station groups the build sends, in order; the first, the hub's, may be
+-- another group: the line's own is taken) and each has one node
+-- (read.lineNodes). nil and why ("noLine", "notSame", "noNode") else.
+-- Main thread.
+function model.lineFixed(line, ents, noHub)
+	if line == nil or type(ents) ~= "table" then return nil, "noLine" end
+	local stops = read.lineStops and read.lineStops(line) or nil
+	local nodes = read.lineNodes and read.lineNodes(line) or nil
+	if type(stops) ~= "table" or type(nodes) ~= "table" then return nil, "noLine" end
+	if #stops ~= #ents or #nodes ~= #ents then return nil, "notSame" end
+	local out = {}
+	for i = 1, #ents do
+		local st = stops[i]
+		local hubAt = i == 1 and not noHub
+		if type(st) ~= "table" or (st.group ~= ents[i] and not hubAt) then return nil, "notSame" end
+		if type(nodes[i]) ~= "table" or #nodes[i] ~= 1 or lanesMod.keyOf(nodes[i][1]) == nil then return nil, "noNode" end
+		out[i] = nodes[i][1]
+	end
+	return out
+end
+
+-- The build's reservation, made again from the streets as they are now
+-- (model.reloadStreets) for the tram groups the build makes or rewrites
+-- (model.inBuild: new, changed, or with their track cut): their lines'
+-- streets and the extras (model.extras: to the depot, to turn back). A
+-- built group nothing changed on gets neither track nor catenary from
+-- another group's build: the button tells none and it would be paid
+-- (spec 5.6, 11.60, BUG.md BHP-120). The lines start at the hub's bus stop
+-- (hubGroup, placed by then): the ways start there, not at the station the
+-- map shows. The stops keep the order the lines get (model.orders). Main
+-- thread only.
+--   only: { gid, extrasOnly } for one group (+ on a built group lays its
+--     extras alone: its lines' streets are not built again); { noHubOnly }
+--     for the groups that do not stop at the hub (the hub refused trams:
+--     the others are not built, BHP-28); with extrasOnly, wireLine = k
+--     also puts the catenary on that line's streets the TRAM search runs
+--     along and on the extras that have track without it (+ and 入れ替え
+--     for a consist that needs it, spec 3.7, 11.12; model.wireStreets)
+--   { want, lay, laid, noWay, extras = { [gid] = model.extras' answer },
+--     wireGap (with wireLine: the line's legs with no way the base game's
+--     TRAM search found) }
+function model.trackJobs(m, hubGroup, only)
+	-- the changed tram groups on 標準 the build leaves out (model.buildBlock;
+	-- a build's own set while it runs, m.buildSkip): judged before the
+	-- streets are read again below, which drops the ways asked
+	local skip = m.buildSkip
+	if skip == nil then
+		skip = {}
+		for gid in pairs(model.buildBlocks(m)) do skip[gid] = true end
+	end
+	-- the groups the build takes (model.inBuild), judged here for the same
+	-- reason; the cut ones by the press's own set (the run's relay): their
+	-- track once laid, model.trackCut no longer tells them, and layAll asks
+	-- again for what is left. Not for + and 入れ替え, whose group is built
+	local relay = type(m.tramPlans) == "table" and type(m.tramPlans.relay) == "table" and m.tramPlans.relay or nil
+	local extrasOnly = only and only.extrasOnly
+	local taken = {}
+	for _, g in ipairs(m.state.groups) do
+		taken[g.id] = extrasOnly or planMod.mode(g) == "tram" and model.inBuild(m, g, relay)
+	end
+	-- the depots first: the streets are read around them too (spec 11.22)
+	model.refreshDepots(m)
+	model.reloadStreets(m)
+	m.year = read.year()
+	local want = model.trackWanted(m)
+	local hub = model.hub(m)
+	-- the plan's hub: its bus stop (hubGroup) when buses do not stop at the
+	-- station; a group with its own first stop starts there (model.groupHub)
+	local function atOf(g)
+		local at = hubAt(m, g)
+		if g.start == nil and hubGroup and not hub.busReady then
+			local x, y = read.groupPosition(hubGroup)
+			if x then at.x, at.y, at.snap = x, y, roads.SNAP_STOP end
+		end
+		return at
+	end
+	m.routers = m.routers or {}
+	if not m.routers.tram then
+		m.routers.tram = roads.router(roads.graph(m.snap.streets, model.MODES.tram, model.GRAPH.tram))
+	end
+	local r = m.routers.tram
+	local ways, noWay, extras = {}, 0, {}
+	-- the streets that may get the catenary alone (wireLine): that line's
+	-- TRAM ways and the extras' streets
+	local wireIds = {}
+	local wireGap = 0
+	for _, g in ipairs(m.state.groups) do
+		local wanted = not only or (only.noHubOnly and g.noHub == true) or (only.gid ~= nil and only.gid == g.id)
+		-- (a changed tram group on 標準 the build leaves out, model.buildBlock,
+		-- gets no track, catenary nor way to the depot from another group's
+		-- build, spec 4.5 6.1 11.51)
+		if planMod.mode(g) == "tram" and planMod.buildable(m.state, g) and wanted and taken[g.id] and not skip[g.id] then
+			local at = atOf(g)
+			local lineWays = {}
+			-- a group to make or rewrite: its ways are planned here, once a
+			-- build (model.tramPlan), before its streets get track. A built
+			-- one: the game's way of its line
+			-- (a built group rewritten for its cut track too, spec 4.5, 11.50:
+			-- the run's relay)
+			local relayed = relay and relay[g.id]
+			-- (a group on 標準 to build: the game's TRAM way, no plan of BHP's
+			-- and no track on it, spec 4.5 11.51)
+			local std = standardBuild(m, g)
+			local plan = not standardTram(g) and (planMod.status(m.state, g) ~= "built" or relayed) and m.vanillaOn
+				and model.tramPlan(m, g, hubGroup) or nil
+			local marked = markedLine(m, g)
+			local orders = plan and plan.orders or model.orders(m, g)
+			for k, order in ipairs(orders) do
+				-- the line's stops as it runs them (route.lineStops; a group
+				-- that does not stop at the hub leaves it out)
+				local pts, ents = {}, {}
+				local seq = route.lineStops(g.kind, at, order, g.noHub)
+				for i, s in ipairs(seq) do
+					if s == at then
+						pts[#pts + 1] = { x = at.x, y = at.y, snap = at.snap }
+						-- the hub's bus stop placed by the build, or the
+						-- group's own first stop
+						ents[i] = (g.start == nil and hubGroup and not hub.busReady) and hubGroup
+							or model.groupHub(m, g).group
+					else
+						pts[#pts + 1] = { x = s.x, y = s.y, snap = roads.SNAP_STOP }
+						ents[i] = s.entity
+					end
+				end
+				-- the planner's own search only where the base game cannot be
+				-- asked (or, for the plan, a stop has no vehicle node)
+				local vl = plan and plan.lines[k] and plan.lines[k].vl or nil
+				if not plan and m.vanillaOn and #seq > 0 then
+					-- (a 標準 one to build: from its line's terminals only while its
+					-- stops and order are the line's, model.builtLine)
+					local line = g.lines and g.lines[k] or nil
+					if std then line = model.builtLine(m, g, k) end
+					vl = model.searchLine("tram", ents, #seq, line)
+				end
+				r.prepare(pts)
+				-- the line's legs the trams run (as model.noWireOf counts
+				-- them): those get the catenary
+				local wireThis = only and only.wireLine == k
+				for i = 1, #pts do
+					local v = vl and vl.legs[i]
+					local w
+					if v and v.source == "bhp" then
+						w = { edges = plan.streets(v) }
+					elseif v and v.source == "vanilla" then
+						w = roads.stepsWay(m.streetById, v.steps, pts[i], pts[i % #pts + 1])
+					elseif (marked or std) and m.vanillaOn or (v and v.source == "none") then
+						w = false
+					else
+						w = r.way(pts[i], pts[i % #pts + 1])
+					end
+					if w and w.edges then lineWays[#lineWays + 1] = w.edges else noWay = noWay + 1 end
+					if wireThis and v and (v.source == "vanilla" or v.source == "bhp") and w and w.edges then
+						ways[#ways + 1] = w.edges
+						for _, id in ipairs(w.edges) do wireIds[id] = true end
+					elseif wireThis then
+						-- a leg the TRAM search gave no way for (or not
+						-- asked: pending, the planner's own): its streets
+						-- are not known, so the catenary cannot be told put
+						-- up there (tramPrep buys nothing)
+						wireGap = wireGap + 1
+					end
+				end
+			end
+			if not (only and only.extrasOnly) then
+				for _, w in ipairs(lineWays) do ways[#ways + 1] = w end
+			end
+			local ex = model.extras(m, g, r, at, orders[1], lineWays, plan and plan.lines[1] and plan.lines[1].vl.legs
+				or (marked or std) and m.vanillaOn and {} or nil)
+			extras[g.id] = ex
+			-- + lays the extras alone: not the lines' streets, which a turn
+			-- starts on (the stop's street)
+			local lineSet = {}
+			if only and only.extrasOnly then
+				for _, w in ipairs(lineWays) do
+					for _, id in ipairs(w) do lineSet[id] = true end
+				end
+			end
+			for _, w in ipairs(ex.ways) do
+				local kept = {}
+				for _, id in ipairs(w) do
+					if not lineSet[id] then
+						kept[#kept + 1] = id
+						wireIds[id] = true
+					end
+				end
+				ways[#ways + 1] = kept
+			end
+		end
+	end
+	local res = track.reserve(ways, m.streetById, want)
+	local lay = res.lay
+	if only and only.extrasOnly then
+		-- a built group is not built again: only the streets with no track,
+		-- and with wireLine those of its ways with track but no catenary
+		lay = {}
+		for _, e in ipairs(res.lay) do
+			local bare = not track.satisfies(e.track or "none", "plain")
+			if bare or (only.wireLine and wireIds[e.id]) then lay[#lay + 1] = e end
+		end
+	end
+	return { want = want, lay = lay, laid = res.laid, noWay = noWay, extras = extras, wireGap = wireGap }
+end
+
+-- The planner's own search of the streets for g's kind of vehicle.
+local function groupRouter(m, g)
+	-- one graph per kind of vehicle (g.mode, nil = bus): a tram group would
+	-- take the streets with track (model.MODES)
+	local mode = g.mode or "bus"
+	m.routers = m.routers or {}
+	if mode == "bus" and m.router then m.routers.bus = m.router end
+	if not m.routers[mode] then
+		m.routers[mode] = roads.router(roads.graph(m.snap and m.snap.streets or {}, model.MODES[mode], model.GRAPH[mode]))
+		if mode == "bus" then m.router = m.routers.bus end
+	end
+	return m.routers[mode]
+end
+
+-- How the order of g's stops weighs a pair of them (compute's automatic
+-- order, and insertPlace): { both(a, b) (the mean of the two ways; a
+-- second value true when it is guessed), way(a, b) (the planner's own way
+-- on the streets), pt(s) (its point there), r (the router), hubPt, byStop
+-- (the points) }.
+-- stops: those asked of; ot: the table of BHP's costs, nil: the streets'
+-- metres. Pure Lua.
+function model.orderDist(m, g, hub, stops, ot)
+	local r = groupRouter(m, g)
+	local hubPt = { id = false, x = hub.x, y = hub.y, snap = hub.snap or roads.SNAP_HUB }
+	local pts, byStop = { hubPt }, {}
+	for _, s in ipairs(stops) do
+		local p = { id = s.id, x = s.x, y = s.y, snap = roads.SNAP_STOP }
+		pts[#pts + 1] = p
+		byStop[s] = p
+	end
+	byStop[hub] = hubPt
+	r.prepare(pts)
+	local function pt(s) return byStop[s] or { x = s.x, y = s.y } end
+	local function way(a, b) return r.way(pt(a), pt(b)) end
+	-- the order: the same both ways (a loop runs both directions), so the
+	-- mean of the two ways where a street is one-way. The second value: no
+	-- way either way, the straight line guessed (the order's record, BUG.md
+	-- BHP-112)
+	local function metres(a, b)
+		local w1, w2 = way(a, b), way(b, a)
+		if w1 and w2 then return (w1.d + w2.d) / 2 end
+		if w1 then return w1.d end
+		if w2 then return w2.d end
+		return straight(a, b) * route.DETOUR, true
+	end
+	-- a BHP group with no fixed order (spec 5.7 5): BHP's cost of the two
+	-- ways (seconds, model.bhpOrderCosts' table); a pair the lane graph
+	-- does not join either way: its metres as seconds at the lanes'
+	-- FALLBACK_SPEED [補った点: the 2-opt sets the pairs against each other,
+	-- so one unit for all]
+	local function both(a, b)
+		if ot then
+			local ka, kb = a == hub and "hub" or a.id, b == hub and "hub" or b.id
+			local ab, ba = ot.cost[ka] and ot.cost[ka][kb], ot.cost[kb] and ot.cost[kb][ka]
+			if ab and ba then return (ab + ba) / 2 end
+			if ab then return ab end
+			if ba then return ba end
+			-- (not in the table: guessed, whatever the metres are)
+			local v = metres(a, b)
+			return v / lanesMod.FALLBACK_SPEED, true
+		end
+		return metres(a, b)
+	end
+	return { both = both, way = way, pt = pt, r = r, hubPt = hubPt, byStop = byStop }
+end
+
+compute = function(m, g, hub, stops, key)
+	-- (made with no stops too: the e2e's paths count its searches)
+	groupRouter(m, g)
+	local info = { key = key, orders = {}, orderIds = {}, lengths = {}, draw = {}, noRoad = {}, hubNoRoad = false,
+		hubOff = false, hand = g.order ~= nil, ways = {}, noWayLegs = 0, noTrackLegs = 0 }
+	if #stops == 0 then
+		-- (no order: a press of the button has nothing to record, as below)
+		if m.orderForce and g.order == nil then m.orderForce[g.id] = nil end
+		return info
+	end
+	-- what the order weighs the stops apart by (model.orderDist; "bhp": the
+	-- table of BHP's costs)
+	local ot = model.bhpOrderTable(m, g, hub, stops)
+	info.orderBy = ot and "bhp" or nil
+	local od = model.orderDist(m, g, hub, stops, ot)
+	local r, byStop, pt, way, both = od.r, od.byStop, od.pt, od.way, od.both
+	-- the hub on no street: its legs say nothing of the stops (BHP-22). A
+	-- group that does not stop at the hub has no legs to it
+	info.hubOff = not g.noHub and not r.snapOf(od.hubPt)
+	local hand = planMod.handOrder(m.state, g)
+	local built = builtOrder(m, g)
+	if not hand and built then hand = planMod.handOrder(m.state, { id = g.id, order = built }) end
+	-- the hand order of the stops given (the placed ones, routeInfo)
+	if hand then
+		local kept = {}
+		for _, s in ipairs(hand) do
+			if byStop[s] then kept[#kept + 1] = s end
+		end
+		hand = kept
+	end
+	if hand then
+		if planMod.lineCount(g.kind) < 2 then
+			info.orders = { hand }
+		else
+			local back = {}
+			for i = #hand, 1, -1 do back[#back + 1] = hand[i] end
+			info.orders = { hand, back }
+		end
+	else
+		local ev
+		-- (the count's real time, BUG.md BHP-113: getApplicationTime does
+		-- not move within a frame [計測 E-20261216-bhp-order])
+		local watch = read.stopwatch and read.stopwatch() or function() return nil end
+		info.orders, ev = route.orders(g.kind, hub, stops, both)
+		local orderMs = watch()
+		-- how a loop's order was chosen (BUG.md BHP-112): paths' orderEval,
+		-- and the record when it changed
+		info.orderEval = route.evalRecord(ev)
+		if info.orderEval then
+			info.orderEval.ms = type(orderMs) == "number" and math.floor(orderMs * 10 + 0.5) / 10 or nil
+			-- a BHP group whose costs are still to be worked out for these
+			-- stops is ordered by the streets' metres for now, and again in
+			-- the same frame once model.bhpOrderCosts has the table: only
+			-- that one is recorded (BUG.md BHP-113: each join wrote two)
+			if not (info.orderBy == nil and model.bhpOrderPending(m, g, hub, stops)) then
+				model.noteOrder(m, g, info.orderEval, info.orderBy)
+			end
+		end
+	end
+	-- (a press of 「おすすめの順に並べ直す」 that left nothing to record,
+	-- model.autoOrder: the group on its built order, or an out-and-back;
+	-- kept, it would mark a later, unrelated loop's order as the press's)
+	if m.orderForce and g.order == nil and not info.orderEval then m.orderForce[g.id] = nil end
+	-- every leg of each line as it runs (route.lineStops, back to its
+	-- start): its way from the base game's path search, as
+	-- model.prepareWays asked it on the main thread (m.vlines; the list of
+	-- 2026-11-30, 1: the planner's own search drew U-turns at stops). The
+	-- planner's own search only where the base game could not be asked;
+	-- the order above still weighs the stops with it
+	local function idOf(s) return s == hub and "hub" or s.id end
+	info.legs, info.vrev = {}, m.vrev or 0
+	local stdTram = standardTram(g)
+	for k, order in ipairs(info.orders) do
+		local ids = {}
+		for i, s in ipairs(order) do ids[i] = s.id end
+		info.orderIds[k] = ids
+		local seq = route.lineStops(g.kind, hub, order, g.noHub)
+		local vl = nil
+		if m.vanillaOn then
+			vl = m.vlines and m.vlines[model.lineKey(m, g, k, seq, hub)]
+			if not vl then info.pending = true end
+		end
+		-- (how its platforms were picked: paths' platformChoice, spec 5.8, 8)
+		info.platformChoice = info.platformChoice or {}
+		info.platformChoice[k] = vl and vl.platformChoice or nil
+		local legs, L = {}, 0
+		for i = 1, #seq do
+			local a, b = seq[i], seq[i % #seq + 1]
+			local lg = { from = idOf(a), to = idOf(b) }
+			if m.vanillaOn and not vl then
+				lg.source, lg.w = "pending", false
+			else
+				local v = vl and vl.legs[i]
+				lg.source = v and v.source or "self"
+				lg.ms = v and v.ms
+				-- a BHP group's leg (model.searchBhp): its cost and the hub;
+				-- bhpMiss on a leg the lane graph did not reach (its way is
+				-- the search above's, source theirs)
+				-- a tram group's: graph "tram", newTrack (the streets of the leg
+				-- that get track), turnBack (the dead ends it turns back at),
+				-- hubPredicted
+				if v then
+					lg.graph, lg.newTrack, lg.turnBack, lg.hubPredicted = v.graph, v.newTrack, v.turnBack, v.hubPredicted
+					lg.cost, lg.hubTerminal, lg.hubLoops, lg.hubLoopUnknown = v.cost, v.hubTerminal, v.hubLoops, v.hubLoopUnknown
+					lg.bhpMiss, lg.missWhy = v.bhpMiss, v.missWhy
+					-- (where it left and arrived: paths' depart and arrive, 5b)
+					lg.departAt, lg.arriveAt = v.departAt, v.arriveAt
+					-- (a "line" leg: the waypoints it runs through and the BHP
+					-- leg's ends it replaced, spec 11.47 R7)
+					if v.source == "line" or v.source == "lineBhp" then
+						lg.lineWaypoints, lg.planDepart, lg.planArrive = v.waypoints, v.planDepart, v.planArrive
+					end
+				end
+				-- ("line": a built BHP leg as the game's line runs it,
+				-- model.gameLineLegs, its length too)
+				if lg.source == "vanilla" or lg.source == "bhp" or lg.source == "line" or lg.source == "lineBhp" then
+					lg.w = roads.stepsWay(m.streetById, v.steps, a, b) or false
+				elseif lg.source == "none" then
+					lg.w = false
+				else
+					lg.w = way(a, b)
+				end
+			end
+			legs[i] = lg
+			local w = lg.w
+			L = L + (w and w.d or straight(a, b) * route.DETOUR)
+			-- a stop with a leg that has no way; the streets of the legs
+			-- that have one (a tram group's track). A leg not asked yet
+			-- says nothing
+			if not w and lg.source == "none" and stdTram then
+				-- a tram group on 標準: a leg the TRAM search finds no track
+				-- for is no stop off the roads (spec 6.1, 11.52 6: its own
+				-- row, BHP_NOTRACK_STD; neither noRoad nor hubNoRoad)
+				info.noWayLegs = info.noWayLegs + 1
+				info.noTrackLegs = info.noTrackLegs + 1
+			elseif not w and lg.source ~= "pending" then
+				info.noWayLegs = info.noWayLegs + 1
+				local viaHub = a == hub or b == hub
+				for _, s in ipairs({ a, b }) do
+					if s == hub then
+						info.hubNoRoad = true
+					elseif not (viaHub and info.hubOff) or not r.snapOf(pt(s)) then
+						-- a leg to a hub on no street marks the stop only
+						-- when it is on no street too
+						info.noRoad[s.id] = true
+					end
+				end
+			elseif w and w.edges then
+				info.ways[#info.ways + 1] = w.edges
+			end
+		end
+		info.legs[k] = legs
+		-- one round: the legs' metres (route.roundLength's sum, a leg with
+		-- no way as the straight line times route.DETOUR)
+		info.lengths[k] = L
+	end
+	-- what the map draws of the first line: every leg of its round, as the
+	-- loop always was, the out-and-back's way back too (spec 11.7, BUG.md
+	-- BHP-37: drawing it only to its far end, as when the way back was the
+	-- way out reversed, hid a tram's turn round a block, and a bus's way
+	-- back on the other side of the street); a group that does not stop at
+	-- the hub from its first stop.
+	-- Each leg ends where the map draws the mark (geometry.markAt: a
+	-- station hub's middle, the user's choice A, 2026-11-30), so the line meets
+	-- its mark; the ways and lengths above are worked out from x, y
+	local function markPoint(p)
+		local x, y = geometry.markAt(p)
+		return { x = x, y = y }
+	end
+	local line1 = route.lineStops(g.kind, hub, info.orders[1], g.noHub)
+	local seq = {}
+	if #line1 >= 2 then
+		for _, s in ipairs(line1) do seq[#seq + 1] = s end
+		seq[#seq + 1] = line1[1]
+	end
+	for i = 1, #seq - 1 do
+		local lg = info.legs[1] and info.legs[1][i]
+		local w = lg and lg.w
+		if w and #w.points >= 2 then
+			-- from the mark to its street and from the street to the next
+			-- mark: a stop may be 80 m, the hub 200 m off its street
+			local p = { markPoint(seq[i]) }
+			for _, q in ipairs(w.points) do p[#p + 1] = q end
+			p[#p + 1] = markPoint(seq[i + 1])
+			-- the side of the street's middle each piece's lane is on
+			-- (roads.stepsWay; geometry.sideOffset): the pieces from and to
+			-- the marks are on no street, nil
+			local sides = {}
+			for j = 1, #w.points - 1 do sides[j + 1] = w.sides and w.sides[j] end
+			-- edges: the streets it runs on, for the e2e's series (spec 11.7:
+			-- the same as paths' leg)
+			info.draw[#info.draw + 1] = { points = p, road = true, source = lg.source, sides = sides, edges = w.edges }
+		else
+			info.draw[#info.draw + 1] = { points = { markPoint(seq[i]), markPoint(seq[i + 1]) }, road = false,
+				pending = lg and lg.source == "pending" or nil, source = lg and lg.source }
+		end
+	end
+	info.orders = nil
+	return info
+end
+
+------------------------------------------------------------------------
+-- the base game's ways (the list of 2026-11-30, 1)
+------------------------------------------------------------------------
+
+-- The station group each stop of a line's seq is (route.lineStops; the
+-- hub: its group, nil for a station hub whose bus stop is not placed).
+local function seqEntities(seq, hub)
+	local ents = {}
+	for i, s in ipairs(seq) do
+		if s == hub then ents[i] = hub.group else ents[i] = s.entity end
+	end
+	return ents
+end
+
+-- The game line k of a built group whose ways are read from its own
+-- nodes (model.searchLine), nil: by the stops. Not while the open's turn
+-- of the loops runs (model.rotateLoops): the plan has the line turned,
+-- the game not yet, so its nodes would be a leg off.
+function model.builtLine(m, g, k)
+	-- (waypoints removed only: the line runs that way still)
+	if m.rotating or not planMod.routeBuilt(m.state, g) then return nil end
+	return g.lines and g.lines[k] or nil
+end
+
+-- What a line's ways from the base game's search are kept by (m.vlines):
+-- the group's kind of vehicle, its game line when the group is built (the
+-- ways start at the terminals the line gives its stops) or "plan", and the
+-- station groups of its stops in order. Pure Lua: the recipes ask it.
+-- gameKey: the game's way of the line, whatever way is drawn (a tram line
+-- BHP made by its own way: model.lineTramLegs); lineKey: the way drawn, a
+-- BHP group's also by its weights, its vehicle and the lane graph.
+-- A built line's part of the key also has the station and terminal of each
+-- of its stops as the game has them now (m.lineTerms, model.readLineTerms;
+-- spec 11.47 R3): a terminal changed in the line manager ("Select
+-- Terminals") makes another key, so its ways are asked again from the new
+-- terminals, as a line read anew. Nothing while not read (the key as
+-- before).
+function model.gameKey(m, g, k, seq, hub)
+	local ents = seqEntities(seq, hub)
+	local parts = {}
+	for i = 1, #seq do parts[i] = tostring(ents[i]) end
+	local line = model.builtLine(m, g, k)
+	local key = table.concat({ planMod.mode(g), line and ("line" .. tostring(line)) or "plan", table.concat(parts, ",") }, "|")
+	local t = line ~= nil and type(m) == "table" and type(m.lineTerms) == "table" and m.lineTerms[line] or nil
+	if type(t) == "table" and t.terms then key = key .. "|t" .. t.terms end
+	return key
+end
+
+-- Whether a built line's stops read (m.lineTerms, model.readLineTerms) are
+-- not as many as seq: model.searchLine then does not read its ways from
+-- the line (read.lineNodes, fromLine) but picks the platforms (spec 5.8),
+-- so its key takes the choice. False when not read (as before).
+function model.lineStopsOff(m, g, k, seq)
+	local line = model.builtLine(m, g, k)
+	local t = line ~= nil and type(m) == "table" and type(m.lineTerms) == "table" and m.lineTerms[line] or nil
+	if type(t) ~= "table" or type(t.terms) ~= "string" or type(seq) ~= "table" then return false end
+	local count = t.terms == "" and 0 or select(2, t.terms:gsub(";", ";")) + 1
+	return count ~= #seq
+end
+
+-- lineKey: a group of BHP's own ways built and unchanged also by the game
+-- line's waypoints (its legs off the plan's terminals are drawn through
+-- them, model.gameLineLegs); every line's also by how its platforms are
+-- picked (platforms.choice, spec 5.8).
+function model.lineKey(m, g, k, seq, hub)
+	local key = model.gameKey(m, g, k, seq, hub)
+	-- (the platforms' choice, spec 5.8: switched, the ways are asked again;
+	-- greedy's key as before 11.49. A standard group's built line is read
+	-- from the game's line, not picked: no part)
+	if platformsMod.choice() == "round" and (model.ownWays(m, g) or model.builtLine(m, g, k) == nil
+		or model.lineStopsOff(m, g, k, seq)) then
+		key = key .. "|pc:round"
+	end
+	local bhp = model.bhpToken(m, g)
+	if bhp then
+		key = key .. "|" .. bhp
+		local line = model.builtLine(m, g, k)
+		local t = line ~= nil and type(m.lineTerms) == "table" and m.lineTerms[line] or nil
+		if type(t) == "table" and t.wps and planMod.status(m.state, g) == "built" then key = key .. "|w" .. t.wps end
+	end
+	return key
+end
+
+-- The keys' part of a line's stops as read.lineTerminals reads them: {
+-- terms = "station:terminal" of each stop, ";" between; wps = the
+-- waypoints after each stop ("entity:index", "/" between), ";" between };
+-- nil for junk. Pure Lua.
+function model.lineTermsText(stops)
+	if type(stops) ~= "table" then return nil end
+	local terms, wps = {}, {}
+	for i, st in ipairs(stops) do
+		st = type(st) == "table" and st or {}
+		terms[i] = tostring(st.station) .. ":" .. tostring(st.terminal)
+		local w = {}
+		for j, x in ipairs(type(st.wps) == "table" and st.wps or {}) do w[j] = tostring(x) end
+		wps[i] = table.concat(w, "/")
+	end
+	return { terms = table.concat(terms, ";"), wps = table.concat(wps, ";") }
+end
+
+-- Reads the stops of every built group's lines for the keys (m.lineTerms[line]
+-- = model.lineTermsText's; read.lineTerminals), each working out of the
+-- ways: a line not read has none (its key as before). Main thread.
+function model.readLineTerms(m)
+	local out = {}
+	if read.lineTerminals then
+		for _, g in ipairs(type(m.state) == "table" and m.state.groups or {}) do
+			if g.built then
+				for _, line in ipairs(g.lines or {}) do
+					if out[line] == nil then
+						local ok, stops = pcall(read.lineTerminals, line)
+						out[line] = ok and model.lineTermsText(stops) or nil
+					end
+				end
+			end
+		end
+	end
+	m.lineTerms = out
+end
+
+-- A vehicle node (a NodeId: entity, index) as the record writes it,
+-- "entity:index" (the stop's or the terminal's entity and its node's
+-- index); nil when it is none or cannot be read.
+function model.nodeText(n)
+	if n == nil then return nil end
+	local ok, s = pcall(function()
+		if n.entity == nil or n.index == nil then return nil end
+		return tostring(n.entity) .. ":" .. tostring(n.index)
+	end)
+	if ok then return s end
+	return nil
+end
+
+-- The edges a way of the base game's path search runs on (read.findPath's
+-- steps), in order, each once in a row: the entity of each step's lane
+-- (a street's edge id; a station's or a depot's entity inside one). A
+-- street split by a stop's node, or its lanes one after another, comes as
+-- several steps on the same entity. For the record (trace.lua: the way
+-- planned and the way the made line takes, street by street). {} when
+-- steps is no list.
+function model.stepEdges(steps)
+	local out = {}
+	if type(steps) ~= "table" then return out end
+	for _, st in ipairs(steps) do
+		local e = type(st) == "table" and st.entity or nil
+		if e ~= nil and out[#out] ~= e then out[#out + 1] = e end
+	end
+	return out
+end
+
+-- Puts a way's edges on a leg of the record: edges (trace.ids: at most
+-- trace.IDS_MAX, the first and the last kept), edgeN (how many there
+-- were), truncated (true when some in the middle were left out).
+local function traceEdges(rec, list)
+	if type(list) ~= "table" then return end
+	local ids, n, cut = trace.ids(list)
+	rec.edges, rec.edgeN, rec.truncated = ids, n, cut or nil
+end
+
+-- The ways of one line from the base game's path search, leg by leg (n
+-- stops in ents, the station groups; the round goes back to the first).
+-- A built line (line): each leg from the vehicle node of the terminal the
+-- line gives its stop to the next one's (read.lineNodes), when the line
+-- has as many stops as the plan. Else from the vehicle nodes of every
+-- terminal of the stop (read.stopNodes), and each next leg from the node
+-- the leg before arrived at (a vehicle leaves a stop the way it came in).
+-- A tram's is asked with TRAM alone (spec 5.5, 11.44, D-20261210-04: the base
+-- game's point to point search is of no use for a tram line): BUS answered
+-- with streets the trams were not to take and U-turns no tram makes. A leg of
+-- a line with a gap in its track is "none".
+-- opts.round (a standard bus group's line, model.prepareWays): with the
+-- choice "round" the platforms over the whole round (model.vanillaRound,
+-- spec 5.8) in place of the legs leg by leg.
+-- Returns { legs = { { source = "vanilla" | "none" | "self", steps, ms } },
+-- fromLine, platformChoice (opts.round only: platforms.lua's record) }.
+-- Main thread (the engine's path search).
+function model.searchLine(mode, ents, n, line, opts)
+	local per, fromLine = {}, false
+	if line ~= nil and read.lineNodes then
+		local ln = read.lineNodes(line)
+		if type(ln) == "table" and #ln == n then per, fromLine = ln, true end
+	end
+	if not fromLine then
+		for i = 1, n do
+			per[i] = ents[i] ~= nil and read.stopNodes and read.stopNodes(ents[i]) or {}
+		end
+	end
+	local ask = mode == "tram" and "TRAM" or "BUS"
+	local function nodeKey(x)
+		if read.nodeKey then return read.nodeKey(x) end
+		return x
+	end
+	-- one leg: { source, steps, ms }, and the node it arrived at (asks: the
+	-- game's searches, the record's greedySearches)
+	local asks = 0
+	local function searchLeg(from, to)
+		if n < 2 or type(from) ~= "table" or #from == 0 or type(to) ~= "table" or #to == 0 then
+			-- a stop without a vehicle node to search from (a station hub
+			-- whose bus stop is not placed): the planner's own search
+			return { source = "self" }, nil
+		end
+		local res = read.findPath(from, to, ask)
+		asks = asks + 1
+		local ms = type(res) == "table" and type(res.ms) == "number" and res.ms or 0
+		if res == nil then return { source = "self" }, nil end
+		-- fromN, toN: how many vehicle nodes the search was given each end
+		-- (the record, trace.lua: a leg with no way says where it looked)
+		if res == false then return { source = "none", ms = ms, fromN = #from, toN = #to }, nil end
+		-- (departKey, arriveKey: the nodes as lane graph keys, for departAt
+		-- and arriveAt below)
+		return { source = "vanilla", steps = res.steps, ms = ms, depart = model.nodeText(res.depart),
+			arrive = model.nodeText(res.arrive), fromN = #from, toN = #to,
+			departKey = lanesMod.keyOf(res.depart), arriveKey = lanesMod.keyOf(res.arrive) },
+			(not fromLine) and res.arrive or nil
+	end
+	local legs, arrived, carry = {}, {}, nil
+	for i = 1, n do
+		legs[i], arrived[i] = searchLeg(carry and { carry } or per[i], per[i % n + 1])
+		carry = arrived[i]
+	end
+	-- the round goes on: its first leg leaves where the last arrived, and
+	-- each next one where that one arrived, until a leg arrives where it
+	-- did before (one more round at most)
+	if carry ~= nil and not fromLine then
+		for i = 1, n do
+			local before = arrived[i]
+			legs[i], arrived[i] = searchLeg({ carry }, per[i % n + 1])
+			carry = arrived[i]
+			if carry == nil or (before ~= nil and nodeKey(before) == nodeKey(carry)) then break end
+		end
+	end
+	-- the platforms over the whole round (spec 5.8, 11.49): asked by a
+	-- standard bus group's line not read from the game's line (opts.round,
+	-- model.prepareWays); the legs above are greedy's
+	local pf = nil
+	if type(opts) == "table" and opts.round and not fromLine then
+		pf = { mode = platformsMod.choice() }
+		if pf.mode == "round" and n >= 2 and read.findPath then
+			pf.greedySearches = asks
+			local okR, errR = pcall(model.vanillaRound, ents, n, per, legs, ask, pf, opts.budget)
+			if not okR then
+				pf.why = "error"
+				read.log("bhpplatform:vanilla", "a standard line's platforms over the round not worked out: "
+					.. tostring(errR), "warn", { what = "vanillaRound (the legs as picked leg by leg)", got = tostring(errR) })
+			end
+		end
+	end
+	model.legPlaces(legs, ents, n)
+	return { legs = legs, fromLine = fromLine, platformChoice = pf }
+end
+
+-- The round of a standard bus line (spec 5.8, 11.49 §3, model.searchLine's
+-- legs leg by leg = greedy's): each stop's platforms buses stop at
+-- (read.kindPlatforms; read.stopNodes' when it is not there) are the
+-- candidates (platforms.prepare, "pairs": the game's search answers one
+-- end of many, so one search a pair), each pair asked once of the game
+-- (read.findPath from one platform to one, mode ask), the cost the way's
+-- metres (its lanes' EdgeGeometry.length, read.findPath's length; the
+-- game's way is not BHP's to weigh: bhp's choice 1 of the plan, as the
+-- user spoke of distance), the one platform a stop with the least round
+-- (platforms.solve). When a pick is not greedy's every leg is put in
+-- place by the game's way between the picks (a leg with no way for any
+-- pair keeps greedy's). Fills pf (searches, ms, dpMs, round, greedy (m),
+-- roundM, greedyM,
+-- changed, capped, dead, why; greedySearches is searchLine's own count).
+-- Main thread (the game's search).
+-- A game's way's metres for the round (model.vanillaRound; read.findPath's
+-- answer): its length when every step read one; when only some did, their
+-- sum with each step not read as long as the mean of those read (guessed
+-- true: a lane not read is not 0 m, which would make that way the
+-- shortest); nil when no step read one (an empty way: 0). Pure Lua.
+function model.wayMetres(res)
+	if type(res) ~= "table" or type(res.steps) ~= "table" then return nil end
+	local steps = #res.steps
+	if steps == 0 then return type(res.length) == "number" and res.length or 0, false end
+	local sum, read = 0, 0
+	for _, st in ipairs(res.steps) do
+		if type(st) == "table" and type(st.len) == "number" then sum, read = sum + st.len, read + 1 end
+	end
+	if read == steps then return sum, false end
+	if read == 0 then
+		-- (findPath's length without its steps' own: taken as it is)
+		if type(res.length) == "number" and type(res.lenN) ~= "number" then return res.length, false end
+		return nil
+	end
+	return sum + (sum / read) * (steps - read), true
+end
+
+-- The pairs one recalculation of the ways may ask the game for the
+-- standard bus groups' rounds (model.prepareWays' budget; spec 5.8, plan
+-- §4): the plan's 200 ms for opening (model.ROUTE_SEARCH_SLOW_MS) at the
+-- measured median 0.10 ms a search (E-20261213-bhp-relaid3, Q3) is 2000;
+-- half of it is left for the BHP groups' walks and the slow searches
+-- (1.76 ms the slowest measured): 1000. The lines past it keep greedy's
+-- platforms (why tooManyAll).
+model.ROUND_PAIRS_ALL = 1000
+
+function model.vanillaRound(ents, n, per, legs, ask, pf, budget)
+	local watch = read.stopwatch and read.stopwatch() or function() return nil end
+	local cands, nodeOf = {}, {}
+	for i = 1, n do
+		local src = nil
+		if read.kindPlatforms and ents[i] ~= nil then
+			local okK, pl = pcall(read.kindPlatforms, ents[i], "bus")
+			-- (none of the kind read: read.stopNodes' as before 11.49, not a
+			-- stop with no candidate that sends the whole line to greedy)
+			if okK and type(pl) == "table" and #pl > 0 then
+				src = {}
+				for _, p in ipairs(pl) do if type(p) == "table" then src[#src + 1] = p.node end end
+			end
+		end
+		local list = {}
+		for _, x in ipairs(src or per[i] or {}) do
+			local k = lanesMod.keyOf(x)
+			if k ~= nil then
+				list[#list + 1] = k
+				if nodeOf[k] == nil then nodeOf[k] = x end
+			end
+		end
+		cands[i] = list
+	end
+	local function isVanilla(lg) return lg.source == "vanilla" end
+	local greedy = {}
+	for i = 1, n do greedy[i] = model.pickedAt(legs, i, n, nil, isVanilla) end
+	local prep = platformsMod.prepare(cands, greedy, n, "pairs")
+	pf.capped = prep.capped
+	if prep.why == nil and type(budget) == "table" then
+		-- (the recalculation's pairs all told: past them, greedy's)
+		if type(prep.searches) == "number" and prep.searches > (budget.left or 0) then
+			prep.why = "tooManyAll"
+			-- (the pairs it wanted: asked again when a recalculation has room)
+			pf.wanted = prep.searches
+			budget.over = (budget.over or 0) + 1
+		else
+			budget.left = (budget.left or 0) - (prep.searches or 0)
+		end
+	end
+	if prep.why then
+		pf.why = prep.why
+		pf.ms = watch()
+		return
+	end
+	local raw, cost = {}, {}
+	local searches = 0
+	for i = 1, n do
+		local A, B = prep.cands[i], prep.cands[i % n + 1]
+		raw[i], cost[i] = {}, {}
+		for a = 1, #A do
+			raw[i][a], cost[i][a] = {}, {}
+			for b = 1, #B do
+				if A[a] ~= B[b] then
+					local res = read.findPath({ nodeOf[A[a]] }, { nodeOf[B[b]] }, ask)
+					searches = searches + 1
+					if type(res) == "table" and type(res.steps) == "table" then
+						local len, guessed = model.wayMetres(res)
+						if guessed then pf.lenGuessed = (pf.lenGuessed or 0) + 1 end
+						if len == nil then
+							-- (no step's metres read: the pair left out, not a way of 0 m
+							-- that would win the round)
+							pf.lenUnread = (pf.lenUnread or 0) + 1
+						else
+							raw[i][a][b], cost[i][a][b] = res, len
+						end
+					end
+				end
+			end
+		end
+	end
+	pf.searches = searches
+	local searchMs = watch()
+	local r = platformsMod.solve(prep, cost, greedy)
+	local dead = {}
+	for _, i in ipairs(r.dead) do dead[i] = true end
+	pf.round, pf.greedy, pf.changed, pf.why = r.round, r.greedy, r.changed, r.why
+	pf.dead = #r.dead > 0 and #r.dead or nil
+	pf.roundM, pf.greedyM = r.round, r.greedy
+	if r.why == nil and r.changed > 0 then
+		for i = 1, n do
+			local a, b = r.at[i], r.at[i % n + 1]
+			local res = not dead[i] and raw[i][a] and raw[i][a][b] or nil
+			if res then
+				local from, to = nodeOf[prep.cands[i][a]], nodeOf[prep.cands[i % n + 1][b]]
+				legs[i] = { source = "vanilla", steps = res.steps, ms = type(res.ms) == "number" and res.ms or 0,
+					depart = model.nodeText(from), arrive = model.nodeText(to), fromN = 1, toN = 1,
+					departKey = prep.cands[i][a], arriveKey = prep.cands[i % n + 1][b], length = res.length }
+			end
+		end
+	end
+	local total = watch()
+	pf.ms = total
+	pf.dpMs = (type(total) == "number" and type(searchMs) == "number") and total - searchMs or nil
+end
+
+-- Puts on each leg found where it left and arrived: departAt, arriveAt = {
+-- node ("entity:index"), station, terminal (0-based, Line.Stop's; nil when
+-- the node is no platform of the stops read) } (paths' depart and arrive,
+-- spec 4.5 5b, 8; a standard group's legs too, spec 11.47: the platform
+-- the game's line uses now), from its departKey and arriveKey (lane graph
+-- keys) and the platforms of the line's stops (read.stopPlatforms of ents,
+-- the station groups). A leg with no node text gets none.
+-- Main thread (the stops' platforms are read).
+function model.legPlaces(legs, ents, n)
+	local where = {}
+	if read.stopPlatforms and type(ents) == "table" then
+		for i = 1, n do
+			if ents[i] ~= nil then
+				local okP, list = pcall(read.stopPlatforms, ents[i])
+				for _, p in ipairs(okP and type(list) == "table" and list or {}) do
+					local k = type(p) == "table" and lanesMod.keyOf(p.node) or nil
+					if k ~= nil and where[k] == nil then where[k] = { station = p.station, terminal = p.terminal } end
+				end
+			end
+		end
+	end
+	local function at(key, text)
+		if text == nil then return nil end
+		local w = key ~= nil and where[key] or nil
+		return { node = text, station = w and w.station, terminal = w and w.terminal }
+	end
+	for i = 1, n do
+		local lg = legs[i]
+		if type(lg) == "table" then
+			lg.departAt = at(lg.departKey, lg.depart)
+			lg.arriveAt = at(lg.arriveKey, lg.arrive)
+		end
+	end
+end
+
+------------------------------------------------------------------------
+-- a built BHP group's legs off the plan's terminals (spec 11.47 R7, 5.3 of
+-- the plan bhp_terminal_button_plan_20261213): drawn as the game's line
+-- runs them, through its waypoints
+------------------------------------------------------------------------
+
+-- The legs of a built, unchanged group of BHP's own ways (model.searchBhp's
+-- vl) whose game terminal is not the plan's: where the line's terminal at
+-- either end of a leg (nodes: read.lineNodes, one node a stop) is not
+-- the node the BHP leg left or arrived at (departKey, arriveKey), the leg
+-- becomes the game's way of the line: from that terminal through the
+-- waypoints after the stop (stops: read.lineStops; each waypoint's lane
+-- from its from-node to its to-node, the lane itself a step) to the next
+-- stop's terminal, each piece the base game's search (read.findPath,
+-- mode "BUS" or "TRAM") [推測: a vehicle runs terminal -> waypoint's lane
+-- -> next terminal; E-20261213-bhp-termspike T7 recorded such ways]. The
+-- user (2026-12-13): a terminal changed is a change of the line as it is, so
+-- BHP only reads it again (goal 3: the line as it runs now, a detour shown as
+-- it is). The other legs stay BHP's.
+-- Such a leg: { source = "line", steps, ms, depart, arrive (node text),
+-- departKey, arriveKey, departAt, arriveAt ({ node, station, terminal }:
+-- the line's stops'), waypoints (how many it runs through), fromN = 1,
+-- toN = 1, planDepart, planArrive (the BHP leg's node texts) }.
+-- Not when the line is not the plan's (its stops' station groups are not
+-- ents, in order, or not as many) or a stop's terminal is not one node:
+-- why "notSame" / "noNode", nothing changed. A leg whose way does not read
+-- (a waypoint's lane ends not read, the search finds none or cannot be
+-- asked) stays BHP's and is listed in missed.
+-- Returns { changed = the legs made "line" (their i), missed = { {i, why} },
+-- why }. Main thread (the game's search).
+function model.gameLineLegs(vl, stops, nodes, ents, mode)
+	local out = { changed = {}, missed = {} }
+	local legs = type(vl) == "table" and type(vl.legs) == "table" and vl.legs or nil
+	if legs == nil or type(stops) ~= "table" or type(nodes) ~= "table" then
+		out.why = "notRead"
+		return out
+	end
+	local n = #legs
+	if n < 2 or #stops ~= n or #nodes ~= n then
+		out.why = "notSame"
+		return out
+	end
+	for i = 1, n do
+		local st = stops[i]
+		if type(st) ~= "table" or type(ents) ~= "table" or ents[i] == nil or st.group ~= ents[i] then
+			out.why = "notSame"
+			return out
+		end
+		if type(nodes[i]) ~= "table" or #nodes[i] ~= 1 or lanesMod.keyOf(nodes[i][1]) == nil then
+			out.why = "noNode"
+			return out
+		end
+	end
+	local function nodeAt(e, x)
+		if type(e) ~= "number" or type(x) ~= "number" then return nil end
+		local id = read.nodeId and read.nodeId(e, x) or nil
+		if id ~= nil then return id end
+		return { entity = e, index = x }
+	end
+	for i = 1, n do
+		local lg = legs[i]
+		local j = i % n + 1
+		local a, b = nodes[i][1], nodes[j][1]
+		local ka, kb = lanesMod.keyOf(a), lanesMod.keyOf(b)
+		if type(lg) == "table" and lg.source == "bhp" and not lg.bhpMiss
+			and (ka ~= lg.departKey or kb ~= lg.arriveKey) then
+			-- the pieces: terminal -> each waypoint's lane -> next terminal
+			local steps, ms, why = {}, 0, nil
+			local cur = a
+			local function piece(to)
+				-- already there (a waypoint's lane starting at the stop's
+				-- node, two waypoints' lanes end to start, the last lane
+				-- ending at the next stop's node): nothing to search. The
+				-- game's search from a node to itself finds no path (false),
+				-- which would leave the leg BHP's (noWay) for a line the
+				-- buses run (the review of 1e3cdc1)
+				if lanesMod.keyOf(cur) ~= nil and lanesMod.keyOf(cur) == lanesMod.keyOf(to) then return nil end
+				if not read.findPath then return "notAsked" end
+				local res = read.findPath({ cur }, { to }, mode)
+				if res == nil then return "notAsked" end
+				if type(res) ~= "table" or type(res.steps) ~= "table" then return "noWay" end
+				for _, x in ipairs(res.steps) do steps[#steps + 1] = x end
+				ms = ms + (type(res.ms) == "number" and res.ms or 0)
+				return nil
+			end
+			local wps = type(stops[i].wps) == "table" and stops[i].wps or {}
+			-- the lane the last waypoint was on: a second waypoint on the
+			-- same lane ahead of the first is run on that lane already
+			-- (searching from its end back to its start would draw a loop
+			-- round the block the buses do not run). One behind it (its
+			-- param back along the lane's way: the lane runs from the
+			-- street's node0 when its from is node0, the param then grows
+			-- along it) is reached round the block, so the lane again (the
+			-- review of dbe0187). Its way along not read: ahead, as before.
+			-- [推測] that edgePos.param grows from the street's node0 to
+			-- node1 whichever way the lane runs: not measured; the e2e
+			-- (docs/e2e.md, "コードのコメントが「ゲームで未確認」としていること")
+			-- reads paths and MOVE_PATH for two waypoints on a lane from node1 to
+			-- node0
+			local lastLane, lastParam = nil, nil
+			local function ahead(w)
+				if type(w.param) ~= "number" or type(lastParam) ~= "number" then return true end
+				local sign = nil
+				if w.from ~= nil and w.from == w.node0 then sign = 1
+				elseif w.from ~= nil and w.from == w.node1 then sign = -1 end
+				if sign == nil then return true end
+				return (w.param - lastParam) * sign >= 0
+			end
+			for _, w in ipairs(wps) do
+				if why == nil then
+					local from = type(w) == "table" and nodeAt(w.from, w.fromI) or nil
+					local to = type(w) == "table" and nodeAt(w.to, w.toI) or nil
+					if from == nil or to == nil or type(w.entity) ~= "number" or type(w.index) ~= "number" then
+						why = "waypointNotRead"
+					elseif lastLane == w.entity .. ":" .. w.index and ahead(w) then
+						lastParam = w.param
+					else
+						why = piece(from)
+						if why == nil then
+							-- the lane as read.findPath gives its steps: off the
+							-- street's middle by its offset (read.laneOf), so the
+							-- map draws it on its side, as the pieces round it
+							local st = { entity = w.entity, index = w.index, dir = true }
+							if read.laneOf then pcall(read.laneOf, st) end
+							steps[#steps + 1] = st
+							cur = to
+							lastLane, lastParam = w.entity .. ":" .. w.index, w.param
+						end
+					end
+				end
+			end
+			if why == nil then why = piece(b) end
+			if why ~= nil then
+				out.missed[#out.missed + 1] = { i = i, why = why }
+			else
+				local function at(st, text)
+					return { node = text, station = st.station, terminal = st.terminal }
+				end
+				local da, aa = model.nodeText(a), model.nodeText(b)
+				legs[i] = { source = "line", steps = steps, ms = ms, depart = da, arrive = aa, departKey = ka,
+					arriveKey = kb, departAt = at(stops[i], da), arriveAt = at(stops[j], aa), waypoints = #wps,
+					fromN = 1, toN = 1, planDepart = lg.depart, planArrive = lg.arrive }
+				out.changed[#out.changed + 1] = i
+			end
+		end
+	end
+	return out
+end
+
+-- Puts the game line's way on the legs of line k of a built, unchanged
+-- group of BHP's own ways whose terminals are not the plan's
+-- (model.gameLineLegs), after model.searchBhp. The record: one entry
+-- "ways.line" when a leg changed or missed; one warn line a key for a leg
+-- that could not be drawn so (it stays BHP's). Main thread.
+function model.useGameLine(m, g, k, line, vl, ents, ctx)
+	if line == nil or type(vl) ~= "table" or not model.ownWays(m, g) or planMod.status(m.state, g) ~= "built" then
+		return nil
+	end
+	local stops = read.lineStops and read.lineStops(line) or nil
+	local nodes = read.lineNodes and read.lineNodes(line) or nil
+	local mode = planMod.mode(g) == "tram" and "TRAM" or "BUS"
+	local r = model.gameLineLegs(vl, stops, nodes, ents, mode)
+	-- a tram leg whose game way does not read: BHP's own way between the
+	-- game's terminals (spec 3.3, 11.50 補った点 18: its streets without
+	-- track are the red and the rewrite lays them, so they meet the
+	-- platforms the line keeps); none found, it is drawn as it was but is
+	-- bhpMiss (missWhy "lineNoWay"): its plan's way does not meet the
+	-- game's platforms, so it is no cut leg, a 経路なし row only
+	r.lineBhp, r.lineMiss = {}, {}
+	if mode == "TRAM" and #r.missed > 0 and type(ctx) == "table" and ctx.graph ~= nil and ctx.costs ~= nil then
+		local n = #vl.legs
+		for _, x in ipairs(r.missed) do
+			local i = x.i
+			local j = i % n + 1
+			local a, b = nodes[i] and nodes[i][1], nodes[j] and nodes[j][1]
+			local res = (a ~= nil and b ~= nil) and lanesMod.search(ctx.graph, ctx.costs, { a }, { b }) or nil
+			if res then
+				local lg = model.bhpLeg(m, ctx.graph, ctx, res, nil, 1, 1)
+				lg.source = "lineBhp"
+				-- (bhpLeg's depart and arrive: the node keys as text)
+				local function at(st, node)
+					return { node = node, station = type(st) == "table" and st.station or nil,
+						terminal = type(st) == "table" and st.terminal or nil }
+				end
+				lg.departAt, lg.arriveAt = at(stops[i], lg.depart), at(stops[j], lg.arrive)
+				lg.planDepart, lg.planArrive = vl.legs[i].depart, vl.legs[i].arrive
+				vl.legs[i] = lg
+				r.lineBhp[#r.lineBhp + 1] = i
+			elseif type(vl.legs[i]) == "table" then
+				vl.legs[i].bhpMiss, vl.legs[i].missWhy = true, "lineNoWay"
+				r.lineMiss[#r.lineMiss + 1] = i
+			end
+		end
+	end
+	if #r.changed > 0 or #r.missed > 0 then
+		trace.add("ways.line", { group = g.id, k = k, line = line, mode = mode, changed = r.changed, missed = r.missed,
+			lineBhp = #r.lineBhp > 0 and r.lineBhp or nil, lineMiss = #r.lineMiss > 0 and r.lineMiss or nil })
+	end
+	if #r.missed > 0 then
+		local whys = {}
+		for _, x in ipairs(r.missed) do whys[#whys + 1] = tostring(x.i) .. ":" .. tostring(x.why) end
+		read.log("ways:line", "a built line's leg off the plan's terminal not drawn from the game's line: "
+			.. table.concat(whys, ","), "warn", { what = "gameLineLegs (the leg stays BHP's)", group = g.id, k = k,
+			line = line, got = table.concat(whys, ",") })
+	end
+	return r
+end
+
+------------------------------------------------------------------------
+-- the ways of a "BHP" bus group on the lane graph (spec 5.5, 5.7 3・4・6,
+-- 11.36, D-20261208-08): its legs are BHP's own search (lanes.lua) with
+-- the group's weights, built or not; a leg the graph does not reach is the
+-- search above's (bhpMiss)
+------------------------------------------------------------------------
+
+-- The search of the ways of one recalculation (model.prepareWays) this
+-- slow (ms, every BHP group's together) or slower is one info line (the
+-- task of stage 6: 200 ms [仮]).
+model.ROUTE_SEARCH_SLOW_MS = 200
+-- At most this many missed legs a group's record lists (the rest counted)
+model.ROUTE_MISS_LIST = 20
+
+-- The top speed (m/s) of the consist chosen in the lines tab's foot for the
+-- kind (mode: "tram", else the bus's; spec 3.5 6, 5.7 2: the cap of every
+-- lane's speed); nil with the list empty (no cap).
+function model.bhpMaxSpeed(m, mode)
+	local ok, row = pcall(model.chosen, m, mode == "tram" and "tram" or "bus")
+	if not ok or type(row) ~= "table" then return nil end
+	local v = row.topSpeed
+	if type(v) ~= "number" or v ~= v or v <= 0 then return nil end
+	return v
+end
+
+-- What a BHP group's ways hang on besides its stops: "bhp:" its weights
+-- (weights.encodeFull: a tram group's four), its consist's top speed, and
+-- how many times the lane graph was read (m.lanesStat.reads); a tram
+-- group's also whether the hub is to get its track (model.tramGraph). nil
+-- for a group whose ways are not BHP's now (model.ownWays): its keys stay
+-- as they were. Pure Lua.
+function model.bhpToken(m, g)
+	if not model.ownWays(m, g) then return nil end
+	local mode = planMod.mode(g)
+	local speed = model.bhpMaxSpeed(m, mode)
+	local reads = type(m) == "table" and type(m.lanesStat) == "table" and m.lanesStat.reads or 0
+	local hub = mode == "tram" and hubPredicted(m) or nil
+	return "bhp:" .. weights.encodeFull(planMod.routeUsed(g)) .. ":" .. (speed and string.format("%.2f", speed) or "-")
+		.. ":" .. tostring(reads) .. (hub ~= nil and (":hub" .. tostring(hub)) or "")
+end
+
+-- The residents of each street (lanes.homes), once a reading of the
+-- streets: { rev, homes, stats }.
+local function lanesHomes(m)
+	local rev = m.streetsRev or 0
+	if not (m.lanesHomes and m.lanesHomes.rev == rev) then
+		local homes, stats = lanesMod.homes(m.snap and m.snap.streets or {}, m.buildings or {})
+		m.lanesHomes = { rev = rev, homes = homes, stats = stats }
+	end
+	return m.lanesHomes
+end
+
+-- A lane graph key (lanes.nodeKey) as the record writes a node, "entity:
+-- index" (model.nodeText's form); nil when it is none.
+local function keyText(k)
+	local e, i = lanesMod.nodeOf(k)
+	if e == nil then return nil end
+	return string.format("%d:%d", e, i)
+end
+
+-- The hub's platforms for lanes.hub, from its vehicle nodes (read.stopNodes,
+-- the STATION.terminals of each station in order): terminal = the place of
+-- the node among its station's [推測: a terminal with no vehicleNodeId
+-- would shift the ones after it; none seen].
+local function hubPlatforms(nodes)
+	local out, per = {}, {}
+	for _, x in ipairs(type(nodes) == "table" and nodes or {}) do
+		local k = lanesMod.keyOf(x)
+		if k ~= nil then
+			local e = lanesMod.nodeOf(k)
+			local t = per[e] or 0
+			per[e] = t + 1
+			out[#out + 1] = { terminal = t, node = k }
+		end
+	end
+	return out
+end
+
+-- Puts on step (a lane of a BHP leg, the game's EdgeId: entity, index)
+-- the side of its street the lane is on, as read.findPath's steps carry
+-- it (game_read laneOf: off, ax, ay; roads.laneSide reads them, and the
+-- map moves the line 5 px to that side, spec 3.3): off = the lane's
+-- geometry.params.offset (metres left of its own direction), ax, ay =
+-- its own direction along the street, conns[1] -> conns[2] told by the
+-- street's ends (node0 -> node1 is x0, y0 -> x1, y1) [推測: a lane's
+-- geometry runs from conns[1] to conns[2], as laneOf's pos[1] -> pos[2];
+-- the e2e reads paths' sides of a BHP leg]. lane: the graph's edge
+-- (lanes.build's). Nothing for a lane of no street read, one on the
+-- middle, or one whose ends are neither of its street's (both inside it:
+-- a street cut at two stops; the street's other lanes tell its side).
+local function laneSideOf(step, lane, byId)
+	if type(lane) ~= "table" or lane.kind ~= "street" or type(byId) ~= "table" then return end
+	local s = byId[lane.entity]
+	local off = lanesMod.num(lane.offset)
+	if type(s) ~= "table" or off == nil or math.abs(off) < roads.LANE_SIDE_MIN then return end
+	local fromE, toE = lanesMod.nodeOf(lane.from), lanesMod.nodeOf(lane.to)
+	local d = nil
+	if fromE == s.node0 or toE == s.node1 then
+		d = 1
+	elseif fromE == s.node1 or toE == s.node0 then
+		d = -1
+	end
+	if d == nil or type(s.x0) ~= "number" or type(s.y0) ~= "number" or type(s.x1) ~= "number"
+		or type(s.y1) ~= "number" then return end
+	step.off, step.ax, step.ay = off, (s.x1 - s.x0) * d, (s.y1 - s.y0) * d
+end
+
+-- A way on the lane graph (lanes.search's answer) as read.findPath's steps,
+-- each with its lane's side of the street.
+local function laneSteps(m, G, res)
+	local steps = {}
+	for _, l in ipairs(res.lanes or {}) do
+		local st = { entity = l.entity, index = l.index, dir = true }
+		laneSideOf(st, G and G.edges and l.edge and G.edges[l.edge], m.streetById)
+		steps[#steps + 1] = st
+	end
+	return steps
+end
+
+-- What a BHP group's legs are searched with, made once a group a search of
+-- the ways (the carry-over of stage 5: hubCosts copies every lane): {
+-- graph (m.lanes, a tram group's model.tramGraph; nil when it is not of
+-- the streets read now), tram (it is the trams'), route
+-- (plan.routeUsed), hub (lanes.hub of the group's hub, model.groupHub),
+-- costs (lanes.costs with the group's weights and bus, then lanes.hubCosts:
+-- W3 at a terminal hub, the hub's inside left out for a group that does
+-- not stop at it), homes (lanes.homes' stats) }. Main thread (the hub's
+-- vehicle nodes are read).
+function model.bhpContext(m, g)
+	local mode = planMod.mode(g)
+	local ctx = { route = planMod.routeUsed(g), tram = mode == "tram" or nil }
+	local G = m.lanes
+	if ctx.tram then G = model.tramGraph(m) end
+	if G == nil or m.lanesRev ~= m.streetsRev then return ctx end
+	ctx.graph = G
+	local hm = lanesHomes(m)
+	ctx.homes = hm.stats
+	local c = lanesMod.costs(G, { route = ctx.route, maxSpeed = model.bhpMaxSpeed(m, mode), homes = hm.homes,
+		streets = m.snap and m.snap.streets or {} })
+	local hub = model.groupHub(m, g)
+	local nodes = hub.group ~= nil and read.stopNodes and read.stopNodes(hub.group) or {}
+	local terminal = (hub.candId ~= nil and hub.busReady == true) or hub.terminal == true
+	ctx.hub = lanesMod.hub(G, { terminal = terminal, platforms = hubPlatforms(nodes) })
+	ctx.costs = lanesMod.hubCosts(c, ctx.hub, { route = ctx.route, skip = g.noHub == true })
+	return ctx
+end
+
+-- The automatic order of a BHP group (spec 5.7 5, 11.36 補った点 17): the
+-- 2-opt of a loop and the nearest-first of an out-and-back count the
+-- stops apart by the same cost as its legs (seconds, the mean of the two
+-- ways), worked out once on the main thread (model.prepareWays: the
+-- stops' vehicle nodes are read) into m.bhpOrder[g.id] and read by
+-- compute (a recipe may draw the map: no game read there).
+
+-- Whether g's automatic order is BHP's to weigh: a group of BHP's own ways
+-- with no fixed order, neither a hand order nor the one it was built with
+-- (those are not changed, spec 5.7 5).
+local function bhpOrdered(m, g)
+	return model.ownWays(m, g) and g.order == nil and builtOrder(m, g) == nil
+end
+
+-- What an order table is of: the group's weights, bus and lane graph
+-- (model.bhpToken), its hub's station group, and its stops with theirs.
+local function orderToken(m, g, hub, stops)
+	local parts = { model.bhpToken(m, g) or "-", tostring(hub and hub.group), g.noHub and "nohub" or "hub" }
+	for _, s in ipairs(stops or {}) do parts[#parts + 1] = tostring(s.id) .. "@" .. tostring(s.entity) end
+	return table.concat(parts, "|")
+end
+
+-- The order table compute weighs g's automatic order by: m.bhpOrder[g.id]
+-- when it is of g, its hub and stops now (orderToken) and has costs; nil
+-- else (the order by the streets' metres, as a Vanilla group's). Pure Lua.
+function model.bhpOrderTable(m, g, hub, stops)
+	if type(m) ~= "table" or type(m.bhpOrder) ~= "table" or not bhpOrdered(m, g) then return nil end
+	local t = m.bhpOrder[g.id]
+	if type(t) ~= "table" or type(t.cost) ~= "table" or t.token ~= orderToken(m, g, hub, stops) then return nil end
+	return t
+end
+
+-- Whether g's automatic order is to be weighed by BHP's costs that are
+-- not worked out yet for its hub and stops now (model.bhpOrderCosts has
+-- not run for them): its order by the streets' metres is for now. Once it
+-- ran (also with no costs: no lane graph) it is not pending. Pure Lua.
+-- With the base game's search off (m.vanillaOn false) model.prepareWays
+-- works no costs out, so the order by the metres is the last: not pending
+-- (the review of 4956453).
+function model.bhpOrderPending(m, g, hub, stops)
+	if type(m) ~= "table" or type(g) ~= "table" or not m.vanillaOn or not bhpOrdered(m, g) then return false end
+	return model.bhpOrderTried(m, g, hub, stops) == nil
+end
+
+-- g's order table when model.bhpOrderCosts has run for its hub and stops
+-- now (with costs or not: no lane graph), else nil. Pure Lua.
+function model.bhpOrderTried(m, g, hub, stops)
+	if type(m) ~= "table" or type(g) ~= "table" or type(m.bhpOrder) ~= "table" or not bhpOrdered(m, g) then return nil end
+	local t = m.bhpOrder[g.id]
+	if type(t) == "table" and t.token == orderToken(m, g, hub, stops) then return t end
+	return nil
+end
+
+-- Works out g's order table (above) when it is not there for its hub and
+-- stops now: from each stop (and the hub) one walk of the lane graph to
+-- every other's platforms (lanes.searchAll; from all its own platforms:
+-- the first leg's start, spec 5.7 3), the cheapest platform of each other
+-- taken. ctxOf(g): the group's context (model.bhpContext, made once a
+-- search of the ways). Returns the table when one was worked out now
+-- (also one with no costs: no lane graph, why), nil when none was to be.
+-- { token, serial, cost = { [from id] = { [to id] = s } } (the hub's id
+-- "hub"; a pair the graph does not join is missing), pairs (joined, of
+-- from -> to), missing, searches (walks), points, ms (the walks'), why
+-- ("noGraph", "noCosts") }.
+-- Main thread (read.stopNodes).
+function model.bhpOrderCosts(m, g, ctxOf)
+	if type(m) ~= "table" or type(m.state) ~= "table" or not bhpOrdered(m, g) then return nil end
+	local hub = model.groupHub(m, g)
+	local stops = planMod.placedGroupStops(m.state, g.id)
+	if #stops == 0 then return nil end
+	local token = orderToken(m, g, hub, stops)
+	m.bhpOrder = m.bhpOrder or {}
+	local old = m.bhpOrder[g.id]
+	-- worked out (or tried with no graph) for these already
+	if type(old) == "table" and old.token == token then return nil end
+	m.bhpOrderSerial = (m.bhpOrderSerial or 0) + 1
+	local t = { token = token, serial = m.bhpOrderSerial }
+	m.bhpOrder[g.id] = t
+	return model.fillOrderCosts(t, g, hub, stops, ctxOf)
+end
+
+-- Works BHP's costs between the hub and the stops out into t (above, also
+-- what it returns), t.cost nil with no lane graph (t.why). Main thread.
+function model.fillOrderCosts(t, g, hub, stops, ctxOf)
+	t.pairs, t.missing, t.searches, t.points = 0, 0, 0, #stops + 1
+	local ctx = type(ctxOf) == "function" and ctxOf(g) or {}
+	-- the walks' own ms (the costs' are ctxMs): the e2e weighs them apart
+	local watch = read.stopwatch and read.stopwatch() or function() return nil end
+	local G, c = ctx.graph, ctx.costs
+	if G == nil or c == nil then
+		-- (as route.search's why: the costs failed, or no graph)
+		t.why = ctx.failed and "noCosts" or "noGraph"
+		return t
+	end
+	local pts = { { id = "hub", ent = hub.group } }
+	for _, s in ipairs(stops) do pts[#pts + 1] = { id = s.id, ent = s.entity } end
+	for _, p in ipairs(pts) do
+		p.nodes = {}
+		local list = p.ent ~= nil and read.stopNodes and read.stopNodes(p.ent) or {}
+		for _, x in ipairs(type(list) == "table" and list or {}) do
+			local k = lanesMod.keyOf(x)
+			if k ~= nil then p.nodes[#p.nodes + 1] = k end
+		end
+	end
+	local cost = {}
+	for _, a in ipairs(pts) do
+		cost[a.id] = {}
+		local to = {}
+		for _, b in ipairs(pts) do
+			if b ~= a then
+				for _, k in ipairs(b.nodes) do to[#to + 1] = k end
+			end
+		end
+		local res = nil
+		if #a.nodes > 0 and #to > 0 then
+			res = lanesMod.searchAll(G, c, a.nodes, to)
+			t.searches = t.searches + 1
+		end
+		for _, b in ipairs(pts) do
+			if b ~= a then
+				local best = nil
+				for _, k in ipairs(b.nodes) do
+					local r = res and res[k]
+					local v = r and r.cost and r.cost.total
+					if type(v) == "number" and v == v and (best == nil or v < best) then best = v end
+				end
+				cost[a.id][b.id] = best
+				if best then t.pairs = t.pairs + 1 else t.missing = t.missing + 1 end
+			end
+		end
+	end
+	t.cost = cost
+	local ms = watch()
+	t.ms = type(ms) == "number" and math.floor(ms * 10 + 0.5) / 10 or nil
+	return t
+end
+
+-- One leg of BHP's own search (lanes.search's res) as model.searchBhp
+-- keeps it: { source = "bhp", steps, bhpEdges, cost, ms, noDir, graph,
+-- newTrack (a tram group's: the streets of it that get track), turnBack,
+-- hubPredicted, depart, arrive, fromN, toN, departKey, arriveKey,
+-- hubTerminal, hubLoops, hubLoopUnknown }. ctx: model.bhpContext's (tram).
+function model.bhpLeg(m, G, ctx, res, ms, fromN, toN)
+	local steps = laneSteps(m, G, res)
+	local cost = {}
+	for k, v in pairs(res.cost or {}) do cost[k] = v end
+	local noDir = 0
+	for _, e in ipairs(res.edges or {}) do if e.dir == nil then noDir = noDir + 1 end end
+	local newTrack, hubPred = nil, nil
+	if ctx.tram then
+		local had = {}
+		for _, l in ipairs(res.lanes or {}) do
+			local e = G.edges[l.edge]
+			if e and e.hub then hubPred = true end
+			if e and e.lay and e.kind == "street" and not had[e.entity] then
+				had[e.entity] = true
+				newTrack = newTrack or {}
+				newTrack[#newTrack + 1] = e.entity
+			end
+		end
+	end
+	return { source = "bhp", steps = steps, bhpEdges = res.edges, cost = cost, ms = ms, noDir = noDir,
+		graph = ctx.tram and "tram" or nil, newTrack = newTrack, turnBack = res.turnBack, hubPredicted = hubPred,
+		depart = keyText(res.from), arrive = keyText(res.to), fromN = fromN, toN = toN,
+		departKey = res.from, arriveKey = res.to,
+		hubTerminal = res.hubTerminal, hubLoops = res.hubLoops, hubLoopUnknown = res.hubLoopUnknown }
+end
+
+-- Each platform of a terminal hub with the mouths it is entered and left
+-- by without going round (lanes.hubWays' 0 loops), as one text for the
+-- record (route.search's hubs[].sides; three tables deep at most):
+-- "<terminal> in <mouth>,… out <mouth>,…; …", "-" for none; nil when the
+-- hub's ways are not told.
+local function hubSides(G, hub)
+	local ok, ways = pcall(lanesMod.hubWays, G, hub)
+	if not ok or type(ways) ~= "table" then return nil end
+	local parts = {}
+	for _, p in ipairs(type(hub.platforms) == "table" and hub.platforms or {}) do
+		local w = type(p) == "table" and ways[p.key] or nil
+		if w then
+			local side = {}
+			for _, name in ipairs({ "ins", "outs" }) do
+				local list = {}
+				for mth, l in pairs(w[name]) do if l == 0 then list[#list + 1] = keyText(mth) end end
+				table.sort(list)
+				side[#side + 1] = #list > 0 and table.concat(list, ",") or "-"
+			end
+			parts[#parts + 1] = string.format("%s in %s out %s", tostring(p.terminal), side[1], side[2])
+		end
+	end
+	return table.concat(parts, "; ")
+end
+
+-- The ways of one line of a BHP group (seq: route.lineStops; ents: their
+-- station groups, seqEntities), in model.searchLine's form: { legs = { {
+-- source = "bhp", steps (the lanes as the game's steps: entity, index; the
+-- record's edges and the map's way read them as the base game's),
+-- bhpEdges (lanes.search's edges: street id and dir), cost = { time,
+-- turn, homes, hub, total } (s), hubTerminal, hubLoops, hubLoopUnknown,
+-- ms, depart, arrive ("entity:index"), fromN, toN } }, fromLine = false,
+-- bhp = the record's counts, hub = the hub's platform the legs into and
+-- out of it picked together: { terminal, node (its key), same (the
+-- platforms of the same way: { {terminal, key} }, nil when not told),
+-- how (lanes.sameWay's how or why), mouthIn, mouthOut } or nil (no pair) }.
+-- Each leg from the platform the leg before arrived at (from every
+-- platform of its stop for the first, and after a leg that missed), to
+-- the cheaper platform of the next stop (spec 5.7 3), the round once more
+-- until a leg arrives where it did (as model.searchLine). With the hub in
+-- the line (not noHub), the leg into it and the leg out of it are picked
+-- together (lanes.hubLegs, spec 5.7 4; a hub by the street: the cheaper
+-- platform, as any stop).
+-- A leg the graph does not reach (no graph, a stop with no vehicle node,
+-- its platforms not in the graph, no way) is the leg of model.searchLine
+-- (the game's search, asked once for the line when one misses), with
+-- bhpMiss = true and missWhy ("noGraph", "noNode", "fromOff", "toOff",
+-- "noWay"); no waypoint is put on it (spec 5.7 6). A tram group's is not
+-- asked of the game (spec 5.7 6, 11.44): source "none", no way; "self" only
+-- where a stop has no vehicle node yet (the hub's stop still to place) or
+-- the line no second stop [補った点].
+-- A tram group's leg also has graph = "tram", newTrack (the streets it
+-- runs on that get track), turnBack (the dead ends it turns back at) and
+-- hubPredicted (it runs through the hub's station that is to get track).
+-- Main thread (the stops' vehicle nodes; the game's search for a miss).
+function model.searchBhp(m, g, seq, ents, line, ctx)
+	ctx = type(ctx) == "table" and ctx or {}
+	local n = #seq
+	local G, c = ctx.graph, ctx.costs
+	local stat = { legs = n, bhp = 0, miss = 0, cost = 0, ms = 0, misses = {}, noDir = 0, hubs = {} }
+	local per = {}
+	-- ctx.fixed ({ [i] = node }): stop i's one platform, the game line's
+	-- (a cut group's rewrite keeps every stop's, spec 4.5, 11.50): no hub
+	-- pair, no round over the platforms
+	local fixed = type(ctx.fixed) == "table" and ctx.fixed or nil
+	for i = 1, n do
+		if fixed and fixed[i] ~= nil then
+			per[i] = { fixed[i] }
+		else
+			per[i] = ents[i] ~= nil and read.stopNodes and read.stopNodes(ents[i]) or {}
+		end
+	end
+	local legs, arrivedAt, carry = {}, {}, nil
+	local function watch() return read.stopwatch and read.stopwatch() or function() return nil end end
+	local function inGraph(list)
+		for _, x in ipairs(list) do
+			local k = lanesMod.keyOf(x)
+			if k ~= nil and G.out[k] ~= nil then return true end
+		end
+		return false
+	end
+	local function missWhy(from, to)
+		if G == nil then return ctx.failed and "noCosts" or "noGraph" end
+		if #from == 0 or #to == 0 then return "noNode" end
+		if not inGraph(from) then return "fromOff" end
+		if not inGraph(to) then return "toOff" end
+		return "noWay"
+	end
+	local function found(res, ms, fromN, toN) return model.bhpLeg(m, G, ctx, res, ms, fromN, toN) end
+	-- leg i from where the last arrived (or its stop's platforms) to the
+	-- next stop's
+	local function plain(i)
+		local from = carry ~= nil and { carry } or per[i]
+		local to = per[i % n + 1]
+		local w = watch()
+		local res = (G ~= nil and n >= 2) and lanesMod.search(G, c, from, to) or nil
+		if res then
+			legs[i] = found(res, w(), #from, #to)
+			carry = res.to
+		else
+			legs[i] = { miss = n < 2 and "noNode" or missWhy(from, to) }
+			carry = nil
+		end
+		arrivedAt[i] = carry
+	end
+	-- the hub is the line's first stop (route.lineStops): its last leg in
+	-- and its first leg out, together
+	local hub = ctx.hub
+	-- the hub's platform the legs picked (nil: none paired)
+	local hubPick = nil
+	local pairAt = n >= 2 and not g.noHub and G ~= nil and type(hub) == "table" and type(hub.platforms) == "table"
+		and #hub.platforms > 0 and not fixed
+	local function pair()
+		local from, to = carry ~= nil and { carry } or per[n], per[2]
+		local w = watch()
+		local p = lanesMod.hubLegs(G, c, hub, from, to)
+		local ms = w()
+		local rec = { kind = hub.kind, platforms = #hub.platforms, loopLanes = hub.loops, entries = hub.entries,
+			mixed = hub.mixed, mouthsIn = hub.mouthsIn, mouthsOut = hub.mouthsOut, unknown = hub.unknown, why = hub.why,
+			tried = #hub.platforms, reached = 0 }
+		if p then
+			legs[n] = found(p.arrive, ms, #from, #hub.platforms)
+			legs[1] = found(p.depart, 0, #hub.platforms, #to)
+			carry = p.depart.to
+			arrivedAt[n], arrivedAt[1] = p.arrive.to, carry
+			rec.terminal, rec.loops, rec.together, rec.reached = p.hubTerminal, p.hubLoops, p.together, p.reached
+			-- the platform picked and those of the same way (the build's hub
+			-- stop, spec 4.5 5; stage 11), each platform's mouths in and out
+			-- without going round (the carry-over of stages 5 and 6)
+			hubPick = { terminal = p.hubTerminal, node = p.hubNode, same = p.same, how = p.sameHow,
+				mouthIn = p.mouthIn, mouthOut = p.mouthOut }
+			rec.same = type(p.same) == "table" and #p.same or nil
+			rec.sameHow, rec.mouthIn, rec.mouthOut = p.sameHow, keyText(p.mouthIn), keyText(p.mouthOut)
+			rec.sides = hubSides(G, hub)
+		else
+			-- no platform of the hub has both ways (the logging policy: what
+			-- was tried, the legs going on one by one): the leg in alone;
+			-- the leg out stays as first searched
+			plain(n)
+			hubPick = nil
+		end
+		stat.hubs[#stat.hubs + 1] = rec
+		return p ~= nil
+	end
+	if pairAt then
+		plain(1)
+		local first = arrivedAt[1]
+		for i = 2, n - 1 do plain(i) end
+		local paired = pair()
+		-- the leg out of the hub arrives elsewhere than first searched: the
+		-- legs after it again, until one arrives where it did, and the hub's
+		-- pair once more when none did. Not when no pair was made: the leg
+		-- out is the first search's still, and carry is where the leg in
+		-- arrived at the hub (the review of stage 6: the next leg would have
+		-- been searched from the hub)
+		if paired and carry ~= nil and carry ~= first then
+			local settled = false
+			for i = 2, n - 1 do
+				local before = arrivedAt[i]
+				plain(i)
+				if carry ~= nil and carry == before then
+					settled = true
+					break
+				end
+			end
+			if not settled then pair() end
+		end
+	else
+		for i = 1, n do plain(i) end
+		-- the round goes on (model.searchLine): the first leg from where the
+		-- last arrived, until a leg arrives where it did before
+		if carry ~= nil and n >= 2 then
+			for i = 1, n do
+				local before = arrivedAt[i]
+				plain(i)
+				if carry == nil or carry == before then break end
+			end
+		end
+	end
+	-- spec 4.5 5b (11.37): every stop's platform is where its leg in
+	-- arrived, so the leg out must leave from there. The rounds above can
+	-- leave a leg out of step with the one before it: the hub's pair made
+	-- again moves where leg 1 arrives (the legs after it were searched from
+	-- the old one), and a loop with no hub that does not settle in a round
+	-- ends with its last leg arriving elsewhere than leg 1 departs. One
+	-- pass from the front searches again each leg whose start is not where
+	-- the leg before arrived (from there), the leg closing the ring to the
+	-- one platform it must reach (the hub's picked platform, else the
+	-- platform leg 1 leaves from). Leg 1 and the hub's pair are never
+	-- searched again, so the pass is one round: at most n - 1 searches
+	-- (stat.again). A leg that cannot reach is bhpMiss (missWhy "settle").
+	stat.again = 0
+	if n >= 2 and G ~= nil then
+		local close = nil
+		if hubPick ~= nil and hubPick.node ~= nil then
+			close = hubPick.node
+		elseif legs[1] and legs[1].source == "bhp" then
+			close = legs[1].departKey
+		end
+		for i = 2, n do
+			local prev, lg = legs[i - 1], legs[i]
+			local want = (prev and prev.source == "bhp") and prev.arriveKey or nil
+			local last = i == n and close ~= nil
+			local off = false
+			if lg and lg.source == "bhp" then
+				if want ~= nil and lg.departKey ~= want then off = true end
+				if last and lg.arriveKey ~= close then off = true end
+			end
+			if off then
+				stat.again = stat.again + 1
+				local from = want ~= nil and { want } or per[i]
+				local to = last and { close } or per[i % n + 1]
+				local w = watch()
+				local res = lanesMod.search(G, c, from, to)
+				if res then
+					local keep = lg
+					legs[i] = found(res, w(), #from, #to)
+					-- (the hub's leg in: its platform as the pair picked it)
+					if last and hubPick ~= nil then
+						legs[i].hubTerminal, legs[i].hubLoopUnknown = keep.hubTerminal, keep.hubLoopUnknown
+					end
+				else
+					legs[i] = { miss = "settle" }
+				end
+			end
+		end
+	end
+	-- the platforms over the whole round (spec 5.8, 11.49): the legs above
+	-- are greedy's (the commit before 11.49, also its record); round puts
+	-- in their place the legs between the platforms whose round is least
+	local pf = { mode = platformsMod.choice() }
+	if fixed then pf.why = "fixed" end
+	if pf.mode == "round" and n >= 2 and G ~= nil and not fixed then
+		local okR, errR = pcall(model.bhpRound, m, g, seq, ents, ctx, legs, hubPick, per, found, pf)
+		if not okR then
+			-- (greedy's legs stay: the logging policy's "switched to another way")
+			pf.why = "error"
+			read.log("bhpplatform:round", "the BHP round's platforms not worked out: " .. tostring(errR), "warn",
+				{ what = "bhpRound (the legs as picked leg by leg)", group = type(g) == "table" and g.id or nil,
+				got = tostring(errR) })
+		elseif pf.used then
+			hubPick = pf.hubPick
+			-- (every stop leaves where it arrived by the round itself; the
+			-- record keeps the settling greedy's pass ran: stat.again)
+			pf.greedyAgain = stat.again
+		end
+		pf.used, pf.hubPick = nil, nil
+	end
+	-- the legs missed: the search above's, the game's search asked once
+	local fallback = nil
+	for i = 1, n do
+		local lg = legs[i]
+		if lg.source == "bhp" then
+			stat.bhp = stat.bhp + 1
+			stat.cost = stat.cost + (lg.cost.total or 0)
+			stat.ms = stat.ms + (type(lg.ms) == "number" and lg.ms or 0)
+			stat.noDir = stat.noDir + (lg.noDir or 0)
+		else
+			local out = {}
+			if ctx.tram then
+				-- a tram group's does not go back to the game's search
+				local a, b = per[i], per[i % n + 1]
+				out.source = (n < 2 or #a == 0 or #b == 0) and "self" or "none"
+				out.graph, out.fromN, out.toN = "tram", #a, #b
+			else
+				if fallback == nil then fallback = model.searchLine(planMod.mode(g), ents, n, line) end
+				local v = fallback and fallback.legs and fallback.legs[i] or { source = "self" }
+				for k, x in pairs(v) do out[k] = x end
+			end
+			out.bhpMiss, out.missWhy = true, lg.miss
+			legs[i] = out
+			stat.miss = stat.miss + 1
+			local a, b = seq[i], seq[i % n + 1]
+			if #stat.misses < model.ROUTE_MISS_LIST then
+				stat.misses[#stat.misses + 1] = { i = i, from = a and a.name or "?", to = b and b.name or "?",
+					why = lg.miss, source = out.source }
+			end
+		end
+	end
+	-- where each leg left and arrived: the node and its station and
+	-- terminal (paths' depart and arrive, spec 4.5 5b, 8); a missed leg's
+	-- from the game's search's nodes
+	model.legPlaces(legs, ents, n)
+	return { legs = legs, fromLine = false, bhp = stat, hub = hubPick, platformChoice = pf }
+end
+
+-- The platform of stop i a line's legs leave from and arrive at, as the
+-- legs picked them (spec 4.5 5b): the hub's pick, else the leg in's
+-- arrive, else (the leg in missed) the leg out's depart; nil for none.
+-- legs: model.searchBhp's (source "bhp" with arriveKey, departKey, or a
+-- miss), or model.searchLine's. Pure Lua.
+local function pickedAt(legs, i, n, hubNode, ok)
+	if i == 1 and hubNode ~= nil then return hubNode end
+	local into, outOf = legs[(i - 2) % n + 1], legs[i]
+	if type(into) == "table" and ok(into) and into.arriveKey ~= nil then return into.arriveKey end
+	if type(outOf) == "table" and ok(outOf) and outOf.departKey ~= nil then return outOf.departKey end
+	return nil
+end
+model.pickedAt = pickedAt
+
+-- The metres of a way on the lane graph (lanes.search's answer): its lanes'
+-- lengths summed (nil when no lane reads one).
+local function lanesLength(G, res)
+	local s, any = 0, false
+	for _, l in ipairs(type(res) == "table" and res.lanes or {}) do
+		local e = G.edges[l.edge]
+		local v = e and lanesMod.num(e.length) or nil
+		if v then s, any = s + v, true end
+	end
+	if not any then return type(res) == "table" and #(res.lanes or {}) == 0 and 0 or nil end
+	return s
+end
+
+-- The round of a BHP line (spec 5.8, 11.49 §3): after model.searchBhp's
+-- legs leg by leg (greedy's), each stop's platforms of its kind (the hub's:
+-- ctx.hub's platforms; the others: read.kindPlatforms, those of the lane
+-- graph G) are the candidates (platforms.prepare, "starts": one
+-- lanes.searchAll from each to every platform of the next stop), the
+-- costs the lanes' (s, as the legs are picked by), and the one platform a
+-- stop with the least round (platforms.solve). When a stop's pick is not
+-- greedy's, every leg is put in place by the leg between the picks (a leg
+-- with no way for any pair keeps greedy's), and the hub's pick with its
+-- mouths and the platforms of the same way (lanes.hubMouths, lanes.sameWay;
+-- a hub by the street "street"). Fills pf (the record: searches,
+-- greedySearches (none counted: the legs above), ms, dpMs, round, greedy,
+-- roundM, greedyM, changed, capped, dead, why; used and hubPick when the
+-- legs were put in place). Main thread (the stops' platforms).
+function model.bhpRound(m, g, seq, ents, ctx, legs, hubPick, per, found, pf)
+	local G, c = ctx.graph, ctx.costs
+	local n = #seq
+	local watch = read.stopwatch and read.stopwatch() or function() return nil end
+	local hub = ctx.hub
+	local hubIn = not g.noHub and type(hub) == "table" and type(hub.platforms) == "table" and #hub.platforms > 0
+	local cands, termOf = {}, {}
+	for i = 1, n do
+		local list = {}
+		if i == 1 and hubIn then
+			for _, p in ipairs(hub.platforms) do
+				if type(p) == "table" and p.key ~= nil then
+					list[#list + 1] = p.key
+					termOf[p.key] = p.terminal
+				end
+			end
+		else
+			local src = nil
+			if read.kindPlatforms and ents[i] ~= nil then
+				local okK, pl = pcall(read.kindPlatforms, ents[i], ctx.tram and "tram" or "bus")
+				-- (none of the kind read, e.g. a street stop whose track is not
+				-- laid yet: read.stopNodes' as before 11.49)
+				if okK and type(pl) == "table" and #pl > 0 then
+					src = {}
+					for _, p in ipairs(pl) do if type(p) == "table" then src[#src + 1] = p.node end end
+				end
+			end
+			for _, x in ipairs(src or per[i] or {}) do
+				local k = lanesMod.keyOf(x)
+				if k ~= nil and G.out[k] ~= nil then list[#list + 1] = k end
+			end
+		end
+		cands[i] = list
+	end
+	local function isBhp(lg) return lg.source == "bhp" end
+	local greedy = {}
+	for i = 1, n do greedy[i] = pickedAt(legs, i, n, hubIn and hubPick and hubPick.node or nil, isBhp) end
+	local prep = platformsMod.prepare(cands, greedy, n, "starts")
+	pf.capped = prep.capped
+	if prep.why then
+		pf.why = prep.why
+		pf.ms = watch()
+		return
+	end
+	-- the costs: one walk from each candidate to the next stop's (walkMs:
+	-- a leg's walks' ms, the leg's own when it is made again)
+	local raw, cost, len, walkMs = {}, {}, {}, {}
+	local searches = 0
+	for i = 1, n do
+		local A, B = prep.cands[i], prep.cands[i % n + 1]
+		raw[i], cost[i], len[i] = {}, {}, {}
+		walkMs[i] = 0
+		for a = 1, #A do
+			local before = watch()
+			local res = lanesMod.searchAll(G, c, { A[a] }, B)
+			local after = watch()
+			if type(before) == "number" and type(after) == "number" then walkMs[i] = walkMs[i] + (after - before) end
+			searches = searches + 1
+			raw[i][a], cost[i][a], len[i][a] = {}, {}, {}
+			for b = 1, #B do
+				local r = type(res) == "table" and res[B[b]] or nil
+				if type(r) == "table" and type(r.cost) == "table" and type(r.cost.total) == "number" then
+					raw[i][a][b], cost[i][a][b], len[i][a][b] = r, r.cost.total, lanesLength(G, r)
+				end
+			end
+		end
+	end
+	pf.searches = searches
+	local searchMs = watch()
+	local r = platformsMod.solve(prep, cost, greedy)
+	local dead = {}
+	for _, i in ipairs(r.dead) do dead[i] = true end
+	pf.round, pf.greedy, pf.changed, pf.why = r.round, r.greedy, r.changed, r.why
+	pf.dead = #r.dead > 0 and #r.dead or nil
+	local gAt = {}
+	for i = 1, n do
+		for j, k in ipairs(prep.cands[i]) do if greedy[i] ~= nil and k == greedy[i] then gAt[i] = j end end
+	end
+	pf.roundM = platformsMod.sum(len, r.at, n, dead)
+	pf.greedyM = platformsMod.sum(len, gAt, n, dead)
+	if r.why == nil and r.changed > 0 then
+		for i = 1, n do
+			local x = not dead[i] and raw[i][r.at[i]] and raw[i][r.at[i]][r.at[i % n + 1]] or nil
+			if x then legs[i] = found(x, walkMs[i] or 0, 1, 1) end
+		end
+		pf.used = true
+		if hubIn then
+			local key = r.pick[1]
+			local arrive = raw[n][r.at[n]] and raw[n][r.at[n]][r.at[1]] or nil
+			local depart = raw[1][r.at[1]] and raw[1][r.at[1]][r.at[2]] or nil
+			local unknown = (hub.kind == "terminal" and hub.unknown) and true or nil
+			local h = { terminal = termOf[key], node = key }
+			if hub.kind == "terminal" then
+				h.mouthIn, h.mouthOut = lanesMod.hubMouths(G, hub, arrive, depart)
+				h.same, h.how = lanesMod.sameWay(G, hub, key, h.mouthIn, h.mouthOut)
+			else
+				h.how = "street"
+			end
+			for _, i in ipairs({ n, 1 }) do
+				local lg = legs[i]
+				if type(lg) == "table" and lg.source == "bhp" then
+					lg.hubTerminal, lg.hubLoopUnknown = termOf[key], unknown
+					lg.hubLoops = lg.hubLoops or 0
+				end
+			end
+			pf.hubPick = h
+		end
+	end
+	local total = watch()
+	pf.ms = total
+	pf.dpMs = (type(total) == "number" and type(searchMs) == "number") and total - searchMs or nil
+end
+
+-- The platform each stop of a BHP line takes (spec 4.5 5・5b, 11.37,
+-- D-20261210-07 and 追記 1): vl = model.searchBhp's ways of the line, stops
+-- = its stops in order (route.lineStops: the hub first unless noHub; a
+-- stop with terminal = true is a bus terminal). Returns { [i] = { node
+-- (the platform's vehicle node key), from ("arrive": the leg in's;
+-- "depart": the leg out's, when the leg in is bhpMiss), alts ("station":
+-- the other passenger bus platforms of its own station; "none": a bus
+-- terminal that is not the hub, D-20261210-07 追記 1) } or { why =
+-- "noLeg" (neither leg is BHP's way: the game's platform) } }. The hub
+-- stop is left out when its legs were paired (vl.hub: 4.5 5, the build's
+-- hub); a hub with no pair is as any stop (4.5 5 の末尾), its alternatives
+-- its station's (as a hub whose way is not known) [補った点].
+-- Pure Lua.
+function model.stopPlatforms(vl, stops, noHub)
+	local out = {}
+	local legs = type(vl) == "table" and type(vl.legs) == "table" and vl.legs or {}
+	local n = #legs
+	if type(stops) ~= "table" then stops = {} end
+	local paired = not noHub and type(vl) == "table" and type(vl.hub) == "table" and vl.hub.node ~= nil
+	local function bhp(lg) return type(lg) == "table" and lg.source == "bhp" and not lg.bhpMiss end
+	for i = 1, n do
+		if not (paired and i == 1) then
+			local into, outOf = legs[(i - 2) % n + 1], legs[i]
+			local s = stops[i]
+			local hubHere = not noHub and i == 1
+			local alts = (type(s) == "table" and s.terminal == true and not hubHere) and "none" or "station"
+			if bhp(into) and lanesMod.num(into.arriveKey) ~= nil then
+				out[i] = { node = into.arriveKey, from = "arrive", alts = alts }
+			elseif bhp(outOf) and lanesMod.num(outOf.departKey) ~= nil then
+				out[i] = { node = outOf.departKey, from = "depart", alts = alts }
+			else
+				out[i] = { why = "noLeg" }
+			end
+		end
+	end
+	return out
+end
+
+------------------------------------------------------------------------
+-- the made ways against the plan (BUG.md BHP-71)
+------------------------------------------------------------------------
+
+-- What an id in a way's edges is (model.stepEdges gives the entities of
+-- the search's steps): "node" (a street node: the lane through a junction,
+-- BASE_NODE), "edge" (a street, BASE_EDGE; also an id that is no more: a
+-- street laid again is gone under its old id), "other" (a station's or a
+-- depot's entity, neither), "gone" (no entity now: a street laid again
+-- whose new id the build did not keep, e.g. inside a station rebuilt
+-- for its track; or the old id of one it did, before the rename is
+-- applied). Main thread (the game's components).
+function model.entityKind(id)
+	if read.comp(id, "BASE_NODE") then return "node" end
+	if read.comp(id, "BASE_EDGE") then return "edge" end
+	if read.exists and read.exists(id) then return "other" end
+	return "gone"
+end
+
+local function entityOf(text)
+	return type(text) == "string" and tonumber(text:match("^(%-?%d+):")) or nil
+end
+
+-- How far apart the lists the compare names may run (missed, extra).
+model.COMPARE_LIST = 10
+
+-- One leg, planned against made (both { edges, depart, arrive, source }),
+-- street by street. Only the streets are set against each other ("edge":
+-- kindOf, model.entityKind); the nodes and the stations' entities in the
+-- lists are landmarks only (the game's search may go through a junction or
+-- a station another way in and out of the same streets). The plan's
+-- streets laid again since are taken under their new ids (renamed).
+-- Returns { result = "same" |
+-- "renamed" (the same streets, some under a new id) | "off" | "none"
+-- (nothing to compare: why), planN, madeN (the streets), at = { i (the
+-- street's place in both lists), planned, made (the street each list has
+-- there; nil past its end), after (the last street both had), node (the
+-- last node passed before it on the made way, else the plan's) }, missed,
+-- missedN (streets planned and not taken), extra, extraN (taken and not
+-- planned), renamed ("old>new" used), depart / arrive (the made way's
+-- stop, "entity:index"), planDepart / planArrive (the plan's, when the
+-- text differs), departMatch / arriveMatch ("same" / "renamed" / "moved")
+-- }. Pure Lua with kindOf given.
+function model.compareWay(plan, made, renamed, kindOf)
+	local out = { planSource = plan and plan.source, madeSource = made and made.source }
+	local pe = type(plan) == "table" and type(plan.edges) == "table" and #plan.edges > 0 and plan.edges or nil
+	local me = type(made) == "table" and type(made.edges) == "table" and #made.edges > 0 and made.edges or nil
+	if not pe or not me then
+		out.result = "none"
+		out.why = (not pe and not me) and "noWays" or (not pe and "noPlan" or "noWay")
+		-- a made leg with a way but no list of streets (the planner's own)
+		if pe and not me and type(made) == "table" and made.source == "self" then out.why = "noEdges" end
+		return out
+	end
+	-- the plan's ids are of before the build (model.traceLegs' plans are
+	-- kept before it starts): followed from the first record; a plan read
+	-- while it went on says how far the records went then (since, as
+	-- model.tramPlan's; BHP-97)
+	local since = plan.since
+	local used, usedSeen = {}, {}
+	-- the streets in order (each once in a row), each with the last node
+	-- passed before it
+	local function streets(list, rename)
+		local res, node = {}, nil
+		for _, id in ipairs(list) do
+			local cur = id
+			if rename then
+				cur = renamedTo(renamed, id, since)
+				if cur ~= id and not usedSeen[id] then
+					usedSeen[id] = true
+					out.renamedN = (out.renamedN or 0) + 1
+					if #used < model.COMPARE_LIST then used[#used + 1] = tostring(id) .. ">" .. tostring(cur) end
+				end
+			end
+			local kind = kindOf(cur)
+			if kind == "node" then
+				node = cur
+			elseif kind == "edge" or kind == "gone" then
+				if #res == 0 or res[#res].id ~= cur then res[#res + 1] = { id = cur, node = node, gone = kind == "gone" or nil } end
+			end
+		end
+		return res
+	end
+	local P, M = streets(pe, true), streets(me, false)
+	out.planN, out.madeN = #P, #M
+	if #used > 0 then out.renamed = used end
+	-- the stops the ways left and reached
+	local function match(planText, madeText)
+		local a, b = entityOf(planText), entityOf(madeText)
+		if a == nil or b == nil then return nil end
+		if a == b then return "same" end
+		if renamedTo(renamed, a, since) == b then return "renamed" end
+		return "moved"
+	end
+	out.depart, out.arrive = made.depart, made.arrive
+	if plan.depart ~= made.depart then out.planDepart = plan.depart end
+	if plan.arrive ~= made.arrive then out.planArrive = plan.arrive end
+	out.departMatch, out.arriveMatch = match(plan.depart, made.depart), match(plan.arrive, made.arrive)
+	local first = nil
+	for i = 1, math.max(#P, #M) do
+		if P[i] == nil or M[i] == nil or P[i].id ~= M[i].id then
+			first = i
+			break
+		end
+	end
+	if not first then
+		out.result = (out.renamedN or 0) > 0 and "renamed" or "same"
+		return out
+	end
+	out.result = "off"
+	local landmark = (M[first] and M[first].node) or (P[first] and P[first].node)
+	out.at = { i = first, planned = P[first] and P[first].id, made = M[first] and M[first].id,
+		after = first > 1 and P[first - 1].id or nil, node = landmark }
+	local inP, inM = {}, {}
+	for _, x in ipairs(P) do inP[x.id] = true end
+	for _, x in ipairs(M) do inM[x.id] = true end
+	local missed, extra = {}, {}
+	out.missedN, out.extraN = 0, 0
+	local goneN, missedLive = 0, 0
+	for _, x in ipairs(P) do
+		if not inM[x.id] then
+			out.missedN = out.missedN + 1
+			if x.gone then goneN = goneN + 1 else missedLive = missedLive + 1 end
+			if #missed < model.COMPARE_LIST then missed[#missed + 1] = x.id end
+			inM[x.id] = true
+		end
+	end
+	for _, x in ipairs(M) do
+		if not inP[x.id] then
+			out.extraN = out.extraN + 1
+			if #extra < model.COMPARE_LIST then extra[#extra + 1] = x.id end
+			inP[x.id] = true
+		end
+	end
+	out.missed, out.extra = missed, extra
+	-- planned streets that are no more and whose new id is not known: the
+	-- made way may run on their new ids; off only when it also missed a
+	-- street that is still there
+	if goneN > 0 then
+		out.goneN = goneN
+		if missedLive == 0 then out.result, out.why = "none", "goneIds" end
+	end
+	return out
+end
+
+-- A check an earlier build left (no search of the ways came between it and
+-- this build): dropped when the next build starts (model.build) and again
+-- at its end (startWayCheck, also for a build with no plan), so no search
+-- sets this build's lines against that build's plan; one info entry says
+-- so (left: the lines not set against their plan yet; off: the legs found
+-- off it and not warned of yet; when: "start" or "end" of the build). In
+-- the game only "start" is seen: builds do not overlap (model.isBusy), so
+-- the end's drop is a second guard for a check set some other way.
+function model.dropWayCheck(m, when)
+	local old = type(m) == "table" and m.wayCheck or nil
+	if not old then return end
+	m.wayCheck = nil
+	-- only for the record: an odd table here must not stop the build
+	pcall(function()
+		local groups, left = {}, 0
+		for gid, lines in pairs(type(old.plans) == "table" and old.plans or {}) do
+			groups[#groups + 1] = gid
+			for k in pairs(type(lines) == "table" and lines or {}) do
+				if not (type(old.done) == "table" and old.done[tostring(gid) .. "/" .. tostring(k)]) then left = left + 1 end
+			end
+		end
+		table.sort(groups, function(a, b) return tostring(a) < tostring(b) end)
+		trace.add("ways.checkDropped", { groups = groups, left = left,
+			off = type(old.off) == "table" and #old.off or 0, when = when,
+			why = "a new build before the search of the ways" }, { level = "info" })
+	end)
+end
+
+-- After a build (model.build's end): the plan of each line it made or
+-- rewrote (plans: model.traceLegs' second answer by group id), and the
+-- streets it laid again (renamed), until the next search of the ways
+-- (model.prepareWays) sets the made lines against them.
+function model.startWayCheck(m, plans, renamed)
+	if type(m) ~= "table" then return end
+	model.dropWayCheck(m, "end")
+	if type(plans) ~= "table" or next(plans) == nil then return end
+	m.wayCheck = { plans = plans, renamed = type(renamed) == "table" and renamed or {}, done = {}, off = {} }
+	-- the made lines' ways may have been searched while the build went on
+	-- (the window's 2 seconds after a group's step), or kept from before (a
+	-- line rewritten with the same stops): searched again once, so the
+	-- check sees them (the review of BHP-71)
+	if type(m.vlines) ~= "table" or type(m.state) ~= "table" then return end
+	local marks = {}
+	for gid in pairs(plans) do
+		local g = planMod.group(m.state, gid)
+		for _, l in ipairs(g and g.lines or {}) do marks[#marks + 1] = "|line" .. tostring(l) .. "|" end
+	end
+	if #marks == 0 then return end
+	local drop = {}
+	for key in pairs(m.vlines) do
+		for _, mk in ipairs(marks) do
+			if tostring(key):find(mk, 1, true) then drop[#drop + 1] = key break end
+		end
+	end
+	for _, key in ipairs(drop) do m.vlines[key] = nil end
+end
+
+-- One entry ways.compare (info) a leg of line k of group g, made line
+-- `line`, its ways as just searched (vl: model.searchLine's answer; seq:
+-- the stops, for the names). Once a line a build (m.wayCheck.done).
+function model.compareWays(m, g, k, line, seq, vl)
+	local check = m.wayCheck
+	local plan = check and check.plans[g.id] and check.plans[g.id][k]
+	if type(plan) ~= "table" then return end
+	local key = tostring(g.id) .. "/" .. tostring(k)
+	if check.done[key] then return end
+	check.done[key] = true
+	local legs = type(vl) == "table" and vl.legs or {}
+	for i = 1, math.max(#plan, #legs) do
+		local p, l = plan[i], legs[i]
+		local a, b = seq[i], seq[i % #seq + 1]
+		local made = nil
+		if type(l) == "table" then
+			made = { source = l.source, depart = l.depart, arrive = l.arrive,
+				edges = type(l.steps) == "table" and model.stepEdges(l.steps) or nil }
+		end
+		local r
+		local madeFrom, madeTo = a and a.name or nil, b and b.name or nil
+		if made and made.source == "bhp" then
+			-- a BHP group's way is BHP's own search again, not the game's:
+			-- set against the plan it would always be the same (spec 11.36;
+			-- the made line's own way is read at the build's waypoints)
+			r = { result = "none", why = "bhp", planSource = p and p.source, madeSource = made.source }
+		elseif p == nil or made == nil or p.from ~= madeFrom or p.to ~= madeTo then
+			-- the line's legs are not the plan's (another number of stops,
+			-- another order)
+			r = { result = "none", why = "otherLegs", planSource = p and p.source, madeSource = made and made.source }
+		else
+			r = model.compareWay(p, made, check.renamed, model.entityKind)
+		end
+		r.group, r.k, r.line, r.i = g.id, k, line, i
+		r.from, r.to = p and p.from or madeFrom, p and p.to or madeTo
+		r.fromLine = vl and vl.fromLine or nil
+		-- a plan on the planner's own streets lacks the streets inside a
+		-- station: off near the hub may be that alone, so no warn for it
+		if p and p.edgesFrom == "roads" then r.planFrom = "roads" end
+		trace.add("ways.compare", r, { level = "info" })
+		if r.result == "off" and r.planFrom ~= "roads" then check.off[#check.off + 1] = r end
+	end
+end
+
+-- The end of a build's check (the search of the ways after it): the lines
+-- planned and not searched get one ways.compare each (result none, why:
+-- "noLine" when the group has no line k, else why), then one warn line for
+-- the legs off the plan (the logging policy: a build's one line, also with
+-- the setting off). m.wayCheck goes.
+function model.finishWayCheck(m, why)
+	local check = m.wayCheck
+	if not check then return end
+	m.wayCheck = nil
+	for gid, lines in pairs(check.plans) do
+		local g = planMod.group(m.state, gid)
+		for k in pairs(lines) do
+			if not check.done[tostring(gid) .. "/" .. tostring(k)] then
+				local line = g and model.builtLine(m, g, k) or nil
+				pcall(trace.add, "ways.compare", { group = gid, k = k, line = line, result = "none",
+					why = line == nil and "noLine" or why }, { level = "info" })
+			end
+		end
+	end
+	local off = check.off
+	if #off == 0 then return end
+	local f = off[1]
+	local at = f.at or {}
+	local list = {}
+	for _, r in ipairs(off) do
+		if #list < model.COMPARE_LIST then
+			list[#list + 1] = string.format("%s/%s/%s:%s>%s@%s", tostring(r.group), tostring(r.k), tostring(r.i),
+				tostring(r.from), tostring(r.to), tostring(r.at and r.at.i))
+		end
+	end
+	read.log("waysoff:" .. tostring(f.line) .. ":" .. tostring(f.i) .. ":" .. tostring(at.planned) .. ":" .. tostring(at.made),
+		string.format("made ways off the plan on %d legs (first: line %s of group %s, leg %s %s -> %s, street %s of the plan: "
+		.. "planned %s, took %s, after %s)", #off, tostring(f.line), tostring(f.group), tostring(f.i), tostring(f.from),
+		tostring(f.to), tostring(at.i), tostring(at.planned), tostring(at.made), tostring(at.after)), "warn",
+		{ what = "the made lines' ways against the plan, street by street (ways.compare)", n = #off, line = f.line,
+		group = f.group, k = f.k, leg = f.i, at = at.i, planned = at.planned, made = at.made, after = at.after,
+		node = at.node, legs = list })
+end
+
+-- The record of one recalculation's search of the BHP groups' ways
+-- (model.prepareWays; groups: those searched, in order; ctx, stat: by
+-- group id): one entry route.search (info) a group: lines, legs, bhp (the
+-- legs on the lane graph), miss (those that went to the game's search)
+-- and misses (k, i, from, to, why, source), cost (the bhp legs' total, s),
+-- ms (their searches'), noDir (street edges whose way along them is not
+-- told: stages 8's waypoints compare by it), hubs (the pair at the hub per
+-- line: kind, platforms, loopLanes, entries, mixed, mouthsIn, mouthsOut,
+-- unknown, why, tried, reached, terminal, loops, together), graph (false:
+-- no lane graph), route (its weights), homes (lanes.homes' placed and
+-- missed). One warn line for the missed legs of every group (the logging
+-- policy: "switched to another way"), one info line when the groups' ms
+-- are model.ROUTE_SEARCH_SLOW_MS or more. m.bhpSearch keeps the last
+-- totals (the e2e). A tram group's missed legs have no way at all (spec
+-- 5.7 6, 11.44); its entry says tram = true.
+-- Adds line k's platforms' record (a search's platformChoice: platforms.lua,
+-- spec 5.8) to a group's (st.platforms, route.search's and ways.platforms'
+-- platforms = { mode, lines, searches, greedySearches, ms, dpMs, round,
+-- greedy, roundM, greedyM (summed over the lines; nil when a line has
+-- none), changed, capped, dead, why ("<k>:<why>" of the lines that kept
+-- greedy's, "," between) }). Pure Lua.
+function model.notePlatforms(st, k, pc)
+	if type(st) ~= "table" or type(pc) ~= "table" then return end
+	local p = st.platforms
+	if p == nil then
+		p = { mode = pc.mode, lines = 0, changed = 0, capped = 0 }
+		for _, f in ipairs({ "round", "greedy", "roundM", "greedyM" }) do p[f] = 0 end
+		st.platforms = p
+	end
+	p.lines = p.lines + 1
+	for _, f in ipairs({ "searches", "greedySearches", "ms", "dpMs", "dead", "lenGuessed", "lenUnread" }) do
+		if type(pc[f]) == "number" then p[f] = platformsMod.r1((p[f] or 0) + pc[f]) end
+	end
+	for _, f in ipairs({ "changed", "capped" }) do p[f] = p[f] + (type(pc[f]) == "number" and pc[f] or 0) end
+	for _, f in ipairs({ "round", "greedy", "roundM", "greedyM" }) do
+		if p[f] ~= nil then p[f] = type(pc[f]) == "number" and platformsMod.r1(p[f] + pc[f]) or nil end
+	end
+	if pc.why ~= nil then p.why = (p.why and (p.why .. ",") or "") .. tostring(k) .. ":" .. tostring(pc.why) end
+end
+
+-- The record of one recalculation's standard bus groups' platforms (spec
+-- 5.8, 8.1; model.prepareWays: groups in order, stat by group id with
+-- model.notePlatforms' platforms): one entry ways.platforms (info) a
+-- group (group, platforms). Their ms with bhp (noteBhpSearch's totals,
+-- nil: none) are model.ROUTE_SEARCH_SLOW_MS or more and the BHP groups'
+-- alone were not: the info line routesearchslow (the same key; not a new
+-- line of its own). Returns the groups' ms.
+function model.noteVanillaPlatforms(m, groups, stat, bhp)
+	local ms = 0
+	for _, g in ipairs(type(groups) == "table" and groups or {}) do
+		local st = type(stat) == "table" and stat[g.id] or nil
+		local p = type(st) == "table" and st.platforms or nil
+		if p then
+			trace.add("ways.platforms", { group = g.id, platforms = p }, { level = "info" })
+			ms = ms + (type(p.ms) == "number" and p.ms or 0)
+		end
+	end
+	local bhpMs = type(bhp) == "table" and type(bhp.ms) == "number" and bhp.ms or 0
+	if bhpMs < model.ROUTE_SEARCH_SLOW_MS and bhpMs + ms >= model.ROUTE_SEARCH_SLOW_MS then
+		read.log("routesearchslow", string.format("BHP ways slow: %.1f ms (the standard groups' platforms %.1f ms)",
+			bhpMs + ms, ms), "info", { ms = bhpMs + ms, platformsMs = ms }, true)
+	end
+	return ms
+end
+
+function model.noteBhpSearch(m, groups, ctx, stat)
+	local total = { groups = 0, legs = 0, bhp = 0, miss = 0, ms = 0 }
+	local first = nil
+	for _, g in ipairs(groups) do
+		local st, cx = stat[g.id] or {}, ctx[g.id] or {}
+		local ms = math.floor((st.ms or 0) * 10 + 0.5) / 10
+		trace.add("route.search", { group = g.id, lines = st.lines, legs = st.legs, bhp = st.bhp, miss = st.miss,
+			missN = (st.missN or 0) > #(st.misses or {}) and st.missN or nil, misses = st.misses,
+			cost = math.floor((st.cost or 0) * 10 + 0.5) / 10, ms = ms,
+			ctxMs = math.floor((st.ctxMs or 0) * 10 + 0.5) / 10, noDir = st.noDir, hubs = st.hubs, order = st.order,
+			again = (st.again or 0) > 0 and st.again or nil, platforms = st.platforms,
+			graph = cx.graph ~= nil, route = weights.encodeFull(cx.route), tram = cx.tram, homes = cx.homes }, { level = "info" })
+		total.groups = total.groups + 1
+		for _, f in ipairs({ "legs", "bhp", "miss", "ms" }) do total[f] = total[f] + (st[f] or 0) end
+		if first == nil and (st.miss or 0) > 0 then first = { group = g.id, miss = st.misses and st.misses[1] or {}, tram = cx.tram } end
+	end
+	total.ms = math.floor(total.ms * 10 + 0.5) / 10
+	m.bhpSearch = total
+	if first then
+		local x = first.miss
+		read.log("bhpmiss:" .. tostring(first.group) .. ":" .. tostring(x.k) .. ":" .. tostring(x.i) .. ":" .. tostring(x.why),
+			string.format("BHP ways: %d of %d legs not on the lane graph, %s (first: group %s, "
+			.. "line %s, leg %s %s -> %s, %s)", total.miss, total.legs, first.tram
+			and (model.UNREAD_WAY[x.why] and "the trams' lanes or their costs not read" or "no way for the trams there")
+			or "the game's search instead", tostring(first.group), tostring(x.k), tostring(x.i),
+			tostring(x.from), tostring(x.to), tostring(x.why)), "warn",
+			{ what = "the BHP groups' ways (route.search)", n = total.miss, legs = total.legs, group = first.group,
+			k = x.k, leg = x.i, why = x.why, lanes = model.UNREAD_WAY[x.why] and type(m.lanesStat) == "table"
+			and (m.lanesStat.tramWhy or m.lanesStat.readWhy or m.lanesStat.skipped) or nil })
+	end
+	if total.ms >= model.ROUTE_SEARCH_SLOW_MS then
+		read.log("routesearchslow", string.format("BHP ways slow: %d groups, %d legs in %.1f ms", total.groups, total.legs,
+			total.ms), "info", { groups = total.groups, legs = total.legs, ms = total.ms }, true)
+	end
+	return total
+end
+
+------------------------------------------------------------------------
+-- a BHP group's waypoints (spec 4.5 1・2・3・6・10, 11.36; stage 8)
+------------------------------------------------------------------------
+local waypointsMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/waypoints.lua"
+
+-- The record's lists of a group's legs are cut at this many (the rest
+-- counted)
+model.WAYPOINT_LIST = 20
+
+-- The ends of the streets read now, { [id] = { node0, node1 } } (the
+-- direction of a way along a street, waypoints.runs), once a reading.
+local function streetEnds(m)
+	local rev = m.streetsRev or 0
+	if not (type(m.streetEnds) == "table" and m.streetEnds.rev == rev) then
+		local ends = {}
+		for _, s in ipairs(m.snap and m.snap.streets or {}) do
+			if type(s) == "table" and lanesMod.num(s.id) ~= nil then ends[s.id] = { s.node0, s.node1 } end
+		end
+		m.streetEnds = { rev = rev, ends = ends }
+	end
+	return m.streetEnds.ends
+end
+
+-- A leg's platform as model.searchBhp writes it ("entity:index") as a
+-- lane graph key, nil when it does not read.
+local function keyOfText(t)
+	if type(t) ~= "string" then return nil end
+	local e, i = t:match("^(%d+):(%d+)$")
+	if e == nil then return nil end
+	return lanesMod.nodeKey(tonumber(e), tonumber(i))
+end
+
+-- The game's way between two lane graph keys (read.findPath; mode "BUS" or
+-- "TRAM") as its steps; false: no way; nil: the game not asked
+-- (waypoints.leg's ask). Main thread.
+local function askGame(a, b, mode)
+	local function node(k)
+		local e, i = lanesMod.nodeOf(k)
+		if e == nil then return nil end
+		local n = read.nodeId and read.nodeId(e, i) or nil
+		if n ~= nil then return n end
+		return { entity = e, index = i }
+	end
+	local from, to = node(a), node(b)
+	if from == nil or to == nil then return nil end
+	local r = read.findPath({ from }, { to }, mode)
+	if r == nil then return nil end
+	if type(r) ~= "table" then return false end
+	return type(r.steps) == "table" and r.steps or false
+end
+
+-- What a group's lines' ways are kept by (m.vlines, as model.prepareWays
+-- asks them): { [k] = { key, ents (the station groups of its stops) } }.
+local function lineKeys(m, g)
+	local out = {}
+	local hub = model.groupHub(m, g)
+	for k, order in ipairs(model.routeInfo(m, g).orders or {}) do
+		local seq = route.lineStops(g.kind, hub, order, g.noHub)
+		if #seq > 0 then out[k] = { key = model.lineKey(m, g, k, seq, hub), ents = seqEntities(seq, hub) } end
+	end
+	return out
+end
+
+-- Whether the group's waypoints are BHP's planned ones: a BHP group
+-- that is "new" or "changed" (spec 4.5 10, the answer A to 11.36's question
+-- 2: a built one shows and counts the game line's own).
+function model.bhpPlanned(m, g)
+	return model.bhpRoute(g) and planMod.status(m.state, g) ~= "built"
+end
+
+-- The waypoints of a line's legs (vl: model.searchBhp's ways) worked out
+-- on the lane graph now: { legs = waypoints.leg's answers by leg, count,
+-- asks, ms }; the record's route.waypoints (at: "preview" or "build"; k:
+-- the line, so a loop's two lines' ms stand side by side, spec 11.37) and
+-- the warn as model.planWaypoints says. A tram group's: the trams' graph,
+-- the game asked with TRAM; a leg that needs new track has none while it
+-- lies not (why "newTrack": the game has no way there to set BHP's against
+-- yet, D-20261212-22 の 1 = A), and one the game has no TRAM way for is why
+-- "noEngineWay" (spec 4.5 2). At the build the track lies: every leg of
+-- BHP's is asked. Main thread.
+local function workOutWaypoints(m, g, vl, at, k)
+	local tram = planMod.mode(g) == "tram"
+	local G = m.lanes
+	if tram then G = model.tramGraph(m) end
+	local mode = tram and "TRAM" or "BUS"
+	local function ask(a, b) return askGame(a, b, mode) end
+	local ends = streetEnds(m)
+	local watch = read.stopwatch and read.stopwatch() or function() return nil end
+	local plan = { legs = {}, count = 0, asks = 0 }
+	local rec = { group = g.id, k = k, legs = #vl.legs, waypoints = 0, capped = 0, splits = {}, why = {}, asks = 0, at = at }
+	local bad = nil
+	for i, lg in ipairs(vl.legs) do
+		local res
+		if tram and type(lg) == "table" and lg.source == "bhp" and at == "build" and type(lg.steps) ~= "table" then
+			-- the lanes of its streets not found after the track was laid
+			-- (model.relaidWays): no way for the trams there
+			res = { waypoints = {}, splits = 0, asks = 0, why = "noEngineWay" }
+		elseif tram and type(lg) == "table" and lg.source == "bhp" and at ~= "build" and (lg.newTrack ~= nil or lg.hubPredicted) then
+			res = { waypoints = {}, splits = 0, asks = 0, why = "newTrack" }
+		elseif type(lg) == "table" and lg.source == "bhp" and type(lg.steps) == "table" then
+			res = waypointsMod.leg(G, ends, { steps = lg.steps, from = keyOfText(lg.depart), to = keyOfText(lg.arrive) },
+				ask)
+			if tram and res.why == "noPath" then res.why = "noEngineWay" end
+		else
+			-- a leg the lane graph did not reach: the game's way, none on it
+			-- (spec 5.7 6)
+			res = { waypoints = {}, same = false, splits = 0, asks = 0, why = "miss" }
+		end
+		plan.legs[i] = res
+		plan.count = plan.count + #res.waypoints
+		plan.asks = plan.asks + res.asks
+		if i <= model.WAYPOINT_LIST then
+			rec.splits[i] = res.splits
+			rec.why[i] = res.why or (res.same and "same" or "placed")
+		end
+		if res.capped then rec.capped = rec.capped + 1 end
+		if bad == nil and (res.why == "noEngine" or res.why == "noPath" or res.why == "noEngineWay"
+			or res.why == "asks") then bad = { i = i, why = res.why } end
+	end
+	plan.ms = watch()
+	rec.waypoints, rec.asks = plan.count, plan.asks
+	rec.ms = type(plan.ms) == "number" and math.floor(plan.ms * 10 + 0.5) / 10 or nil
+	pcall(trace.add, "route.waypoints", rec, { level = "info" })
+	if bad then
+		-- (the line in the key: a second line's warn is not the first's)
+		read.log("bhpwp:" .. tostring(bad.why) .. ":" .. tostring(k), string.format("BHP waypoints: leg %d of group %s's line %s left with none "
+			.. "(%s), the game's way there", bad.i, tostring(g.id), tostring(k), tostring(bad.why)), "warn",
+			{ what = "the waypoints of a BHP group (route.waypoints)", group = g.id, k = k, leg = bad.i, why = bad.why, at = at })
+	end
+	return plan
+end
+
+-- The lines of a group BHP works waypoints out for (spec 4.5 1・6): the
+-- first, and a loop both ways' second (its own BHP way, 11.37)
+local function plannedLine(g, k)
+	return k == 1 or (k == 2 and g.kind == "loop")
+end
+
+-- Works out the waypoints of a BHP group's lines (spec 4.5 1・2・3; a loop
+-- both ways' second line from its own BHP way as the first, 4.5 6, 11.37)
+-- when their ways are known and they are not yet: kept on each line's
+-- ways (m.vlines[key].wp = { legs = waypoints.leg's answers by leg,
+-- count, ms, asks }), so they go with them (a new way, a new graph, new
+-- weights: a new key). Only for model.bhpPlanned (a built group's are the
+-- game's) and with the lane graph of the streets now. One record entry
+-- route.waypoints (info) a line a working out: its k, the waypoints, the
+-- legs capped, each leg's splits, the asks of the game and the ms. One
+-- warn line when the game could not be asked or had no way for a piece
+-- (the legs left with none: the logging policy, "switched to another
+-- way"). Returns whether any were worked out now. Main thread (the
+-- game's search).
+function model.planWaypoints(m, g)
+	if type(m) ~= "table" or type(g) ~= "table" then return false end
+	-- (the build side: a built group whose track is cut is built too, spec
+	-- 4.5, 11.50; the list side stays model.bhpPlanned)
+	if not model.bhpPlanned(m, g) then
+		local okC, cut = pcall(model.trackCut, m, g)
+		if not (okC and cut and cut.inBuild) then return false end
+	end
+	local G = m.lanes
+	if planMod.mode(g) == "tram" then G = model.tramGraph(m) end
+	if G == nil or m.lanesRev ~= m.streetsRev or type(m.vlines) ~= "table" then return false end
+	local did = false
+	local keys = lineKeys(m, g)
+	-- (the first line first: the record's entries in line order)
+	for k = 1, 2 do
+		local one = keys[k]
+		local vl = one and plannedLine(g, k) and m.vlines[one.key] or nil
+		if type(vl) == "table" and type(vl.legs) == "table" and vl.wp == nil then
+			-- (marked before the asks: a failure on the way leaves a plan of
+			-- none for this way, not one worked out again every refresh, the
+			-- review of stage 8)
+			vl.wp = { legs = {}, count = 0, asks = 0, failed = true }
+			vl.wp = workOutWaypoints(m, g, vl, "preview", k)
+			did = true
+		end
+	end
+	return did
+end
+
+-- The waypoints BHP plans for a group's lines (model.planWaypoints): {
+-- lines = { [1] = the first line's legs (waypoints.leg's answers), [2] =
+-- a loop both ways' second line's, from its own BHP way (spec 4.5 6,
+-- 11.37; none while not worked out) }, count (every line's), ms, asks };
+-- nil when the first line's are not worked out (not a BHP group, or not
+-- yet). first: the first line's only (the stop list's numbers, 3.6: the
+-- second line's are no rows and count for no number). Pure Lua: the
+-- recipes ask it.
+function model.bhpWaypoints(m, g, first)
+	if type(m) ~= "table" or type(g) ~= "table" or not model.bhpRoute(g) or type(m.vlines) ~= "table" then return nil end
+	local keys = lineKeys(m, g)
+	local vl = keys[1] and m.vlines[keys[1].key]
+	local plan = type(vl) == "table" and vl.wp or nil
+	if type(plan) ~= "table" then return nil end
+	local out = { lines = { plan.legs }, count = plan.count, ms = plan.ms, asks = plan.asks }
+	if keys[2] and plannedLine(g, 2) and not first then
+		local vl2 = m.vlines[keys[2].key]
+		local plan2 = type(vl2) == "table" and vl2.wp or nil
+		if type(plan2) == "table" and type(plan2.legs) == "table" then
+			out.lines[2] = plan2.legs
+			out.count = out.count + (plan2.count or 0)
+			out.asks = (out.asks or 0) + (plan2.asks or 0)
+			if type(plan2.ms) == "number" then out.ms = (out.ms or 0) + plan2.ms end
+		end
+	end
+	return out
+end
+
+------------------------------------------------------------------------
+-- a BHP group's waypoints in the build (spec 4.5 1・4・8・9, 5.6, 11.36;
+-- stage 10)
+------------------------------------------------------------------------
+
+-- The reasons a leg's waypoints leave the game's way other than BHP's
+-- (waypoints.leg's why; "miss" is a leg BHP has no way of its own for,
+-- "noWay" one it could not compare): the build's mismatchLegs.
+local OFF_WAY = { capped = true, noEngine = true, noPath = true, noEngineWay = true, noPlace = true, asks = true }
+
+-- What the build puts on line k of group g (game_build.run's
+-- ctx.waypointsFor; a = { order (the build's order of that line), hub (the
+-- stop it starts at, model.groupHub's), seq (the station groups it sends),
+-- touched (the build laid a street or a station again since the last
+-- call: the streets are read again first) }):
+--   a BHP group's first line (model.bhpRoute: a bus group's on "BHP", any
+--     tram group's), and a loop both ways'
+--     second line from its own BHP way (the reverse order searched by
+--     5.7, every leg set against the engine, spec 4.5 6, 11.37, BUG.md
+--     BHP-76): { mode = "replace",
+--     legs (waypoints.leg's answers by leg: each stop gets its leg's in
+--     place of all it had), count, asks, ms }, worked out again now on
+--     the streets as they are (spec 4.5 1: "作る直前にもう一度"), and kept
+--     with its ways (the stop list's numbers and paths then say what was
+--     sent);
+--   a bus group back from BHP, or from a tram group's own ways, to
+--     Vanilla (plan.routeBackToVanilla), every line: { mode = "clear", why
+--     = "vanilla" } (4.5 8); a group made a tram is of the first kind: BHP's
+--     replace them (11.44);
+--   nil for the rest: a Vanilla group's waypoints as before (4.5 the
+--     2026-12-09 fate).
+-- A tram group's ways are not worked out again: those its track was laid by
+-- (model.tramPlan), under the new ids of the streets laid (model.
+-- relaidWays); its answer has plan ({ [leg] = { edges, turnBack } }, what
+-- built.lines[].plan shows) and relaid (the streets with a new id).
+-- With the hub in the line (not noHub) and its legs paired, a BHP line's
+-- answer has hub = { stop = 1 (the line's first stop), node (the platform
+-- picked: its vehicle node's key, lanes.nodeKey), terminal, same (the
+-- keys of the platforms of the same way; nil: not told), how } (spec 4.5
+-- 5, 5.7 4, D-20261208-08 追記 4: the build's hub stop; the second line's
+-- picked on its own ways, the other way round). A BHP line's answer has
+-- platforms = model.stopPlatforms' (every other stop on the platform its
+-- BHP way arrives at, spec 4.5 5b, 11.37; the second line's by its own
+-- ways).
+-- Main thread (the game's search, the lanes read).
+function model.buildWaypoints(m, g, k, a)
+	local tram = type(g) == "table" and planMod.mode(g) == "tram"
+	if type(m) ~= "table" or type(g) ~= "table" then return nil end
+	if not model.bhpRoute(g) then
+		if planMod.routeBackToVanilla(g) then
+			return { mode = "clear", why = "vanilla" }
+		end
+		return nil
+	end
+	if not plannedLine(g, k) then return nil end
+	a = type(a) == "table" and a or {}
+	local seq = type(a.seq) == "table" and a.seq or {}
+	local okS, stops = pcall(route.lineStops, g.kind, a.hub, a.order, g.noHub)
+	if not okS or type(stops) ~= "table" or #stops == 0 or #stops ~= #seq then
+		-- (the stops the build sends are not the order's: none put, the
+		-- game's way, rather than BHP's of other stops)
+		read.log("bhpwp:seq", string.format("BHP waypoints of group %s not worked out for the build: %s stops "
+			.. "against %d sent", tostring(g.id), okS and type(stops) == "table" and tostring(#stops) or "no", #seq), "warn",
+			{ what = "the build's BHP waypoints (none sent: the game's way)", group = g.id, k = k,
+			got = okS and (type(stops) == "table" and #stops or "none") or tostring(stops), sent = #seq })
+		return { mode = "replace", legs = {}, count = 0, why = "seq" }
+	end
+	-- the streets as the build left them: read again when it laid one
+	-- again (a new edge, a station's new entities); else the lane graph
+	-- once more when it is not of them
+	if a.touched then
+		model.reloadStreets(m)
+	elseif model.lanesStale(m) then
+		model.readLanes(m, "build")
+	end
+	local vl, trams = nil, nil
+	if tram then
+		trams = model.tramPlan(m, g)
+		vl = model.relaidWays(m, trams, k)
+		if vl == nil or #vl.legs ~= #stops then
+			read.log("bhpwp:tramplan", string.format("the ways of tram group %s line %s are not those of its %d stops: "
+				.. "none of BHP's waypoints", tostring(g.id), tostring(k), #stops), "warn",
+				{ what = "model.tramPlan (the line is made by the game's way)", group = g.id, k = k,
+				got = vl and #vl.legs or "none", sent = #stops })
+			return { mode = "replace", legs = {}, count = 0, why = "seq" }
+		end
+	else
+		local okC, ctx = pcall(model.bhpContext, m, g)
+		if not okC then
+			read.log("model:bhpcontext", "the costs of a BHP group failed: " .. tostring(ctx), "warn",
+				{ what = "bhpContext (its legs by the game's search)", group = g.id, got = tostring(ctx), at = "build" })
+			ctx = { route = planMod.routeUsed(g), failed = true }
+		end
+		vl = model.searchBhp(m, g, stops, seq, model.builtLine(m, g, k), ctx)
+	end
+	local hub = nil
+	if not g.noHub and type(vl.hub) == "table" and vl.hub.node ~= nil then
+		local same = nil
+		if type(vl.hub.same) == "table" then
+			same = {}
+			for _, p in ipairs(vl.hub.same) do if type(p) == "table" and p.key ~= nil then same[#same + 1] = p.key end end
+		end
+		hub = { stop = 1, node = vl.hub.node, terminal = vl.hub.terminal, same = same, how = vl.hub.how }
+	elseif not g.noHub then
+		-- (no platform of the hub with both legs: the game's, said in the
+		-- record's built.lines[].hub, the review of stage 11)
+		hub = { stop = 1, why = "noPair" }
+	end
+	-- every other stop's platform: where its BHP way arrives (spec 4.5 5b,
+	-- 11.37), the second line's by its own ways (4.5 6)
+	local okP, platforms = pcall(model.stopPlatforms, vl, stops, g.noHub)
+	if not okP then
+		read.log("bhpwp:platforms", "the stops' platforms of a BHP line not worked out: " .. tostring(platforms), "warn",
+			{ what = "model.stopPlatforms (the game's platforms there)", group = g.id, k = k, got = tostring(platforms) })
+		platforms = nil
+	end
+	local plan = workOutWaypoints(m, g, vl, "build", k)
+	-- the e2e's build '{"skipFirst":true}' (spec 8): none of them sent, so
+	-- the rewrite after the line is made (spec 4.5 9b) has them to put
+	if tram and m.tramPlans and m.tramPlans.skipFirst then
+		for _, l in ipairs(plan.legs) do l.waypoints = {} end
+		plan.count = 0
+	end
+	-- kept with its ways under the key the window reads them by: the
+	-- stop list's numbers and paths say what the build sent (the
+	-- carry-over of stage 8), also when the build stops after this
+	m.vlines = m.vlines or {}
+	local okK, key = pcall(model.lineKey, m, g, k, stops, a.hub)
+	if okK and type(key) == "string" then
+		vl.wp = plan
+		m.vlines[key] = vl
+		m.vrev = (m.vrev or 0) + 1
+		m.wpPlanRev = (m.wpPlanRev or 0) + 1
+	end
+	local out = { mode = "replace", legs = plan.legs, count = plan.count, asks = plan.asks, ms = plan.ms, hub = hub,
+		platforms = platforms }
+	-- a built group rewritten for its cut track (spec 4.5, 11.50): every
+	-- stop keeps the game line's platform and alternatives (makeLine's
+	-- keepPlatforms, as build.rotateLine), BHP's picks not sent
+	if tram and type(m.tramPlans) == "table" and type(m.tramPlans.relay) == "table" and m.tramPlans.relay[g.id] then
+		out.hub, out.platforms, out.keepPlatforms = nil, nil, true
+	end
+	if tram then
+		out.plan, out.relaid = {}, vl.relaid
+		for i, lg in ipairs(vl.legs) do
+			local edges = {}
+			for _, e in ipairs(lg.source == "bhp" and lg.bhpEdges or {}) do edges[#edges + 1] = e.id end
+			out.plan[i] = { edges = edges, turnBack = lg.turnBack }
+		end
+		trams.made = trams.made or {}
+		trams.made[k] = { vl = vl, wp = out, ents = seq }
+	end
+	return out
+end
+
+-- The platforms of line k of a standard bus group for the build (spec 5.8,
+-- 11.49 §5.1; game_build.run's ctx.platformsFor): with the choice "round",
+-- its ways searched again now from its stops (a.seq: the station groups
+-- the build sends; model.searchLine with opts.round, not from the game's
+-- line: the build makes it anew), and a row a stop { node (the platform
+-- its leg in arrives at, else its leg out leaves from), alts = "station"
+-- (the hub too: its station's, D-20261129-12; a bus terminal not the hub
+-- too, as before) } or { why = "noLeg" }; makeLine puts them in place of
+-- getBestLineAssignment's, also on a line that keeps the line manager's
+-- waypoints (the user's answer A: no exception). nil with "greedy" (the
+-- game's as before 11.49), for a BHP group, a tram group, no stops or no
+-- leg the game's search answered.
+-- Main thread (the game's search).
+function model.vanillaPlatforms(m, g, k, a)
+	if type(g) ~= "table" or model.bhpRoute(g) then return nil end
+	if planMod.mode(g) == "tram" then return model.standardPlatforms(m, g, k, a) end
+	if platformsMod.choice() ~= "round" then return nil end
+	a = type(a) == "table" and a or {}
+	local seq = type(a.seq) == "table" and a.seq or {}
+	if #seq < 2 then return nil end
+	-- (a line the recalculation's budget left greedy, spec 5.8: its map is
+	-- greedy's, so is its build; model.prepareWays' capped)
+	local capped = type(m) == "table" and type(m.roundCapped) == "table" and m.roundCapped[tostring(g.id) .. ":" .. tostring(k)]
+	local vl = model.searchLine("bus", seq, #seq, nil, { round = not capped })
+	local out, any = {}, false
+	local function isVanilla(lg) return lg.source == "vanilla" end
+	for i = 1, #seq do
+		local node = model.pickedAt(vl.legs, i, #seq, nil, isVanilla)
+		out[i] = node ~= nil and { node = node, alts = "station" } or { why = "noLeg" }
+		if node ~= nil then any = true end
+	end
+	pcall(trace.add, "build.platforms", { group = g.id, k = k, platforms = vl.platformChoice, picked = any,
+		capped = capped and true or nil },
+		{ level = "info" })
+	-- (no leg of the game's way at all: the game's platforms, as before,
+	-- not a warn a line)
+	if not any then return nil end
+	return out
+end
+
+-- The platforms of line k of a tram group on 標準 for the build (spec 4.5
+-- 11.51 補った点 10; game_build.run's ctx.platformsFor): its stops and
+-- order as built (plan.routeBuilt: only the route switched) { keep = true }
+-- (every stop on the game line's platform and alternatives as they are,
+-- makeLine's keepPlatforms, as 11.47 and 11.50); else a row a stop {
+-- node (the platform its leg in arrives at by the game's TRAM search from
+-- the stops, as the gate and the map ask it, model.vanillaBlocked), alts =
+-- "station" } or { why = "noLeg" }, the 5.8 choice not looked at; nil
+-- with no stops or no leg found. Main thread (the game's search).
+function model.standardPlatforms(m, g, k, a)
+	if type(m) ~= "table" or type(g) ~= "table" or type(m.state) ~= "table" then return nil end
+	if planMod.routeBuilt(m.state, g) then return { keep = true } end
+	a = type(a) == "table" and a or {}
+	local seq = type(a.seq) == "table" and a.seq or {}
+	if #seq < 2 then return nil end
+	local vl = model.searchLine("tram", seq, #seq, nil)
+	local out, any = {}, false
+	local function isVanilla(lg) return lg.source == "vanilla" end
+	for i = 1, #seq do
+		local node = model.pickedAt(vl.legs, i, #seq, nil, isVanilla)
+		out[i] = node ~= nil and { node = node, alts = "station" } or { why = "noLeg" }
+		if node ~= nil then any = true end
+	end
+	pcall(trace.add, "build.platforms", { group = g.id, k = k, tram = true, picked = any }, { level = "info" })
+	if not any then return nil end
+	return out
+end
+
+-- The ways of line k of a tram group's plan (model.tramPlan) on the streets
+-- as the build left them, in model.searchBhp's form: the same streets the
+-- same way, each under its id of now (plan.renamed) and by the lanes it has
+-- now (lanes.along), the platforms by the same node of the street under its
+-- id of now: a street laid again keeps its nodes' indices and takes its
+-- stop's platforms with it, but the stop's two stations change places in
+-- their group [計測 2026-12-13: 8998:1 of station 1 -> 9177:1 of station 0,
+-- and so each of the stops read], so the station's number would name the
+-- platform across the street, where no lane goes the planned way (BUG.md
+-- BHP-95). No way is searched again (spec 4.5 【補った点 31】). A leg whose
+-- lanes are not found has no steps. relaid: how many of the line's streets
+-- have a new id. nil when the plan has no such line. Main thread.
+function model.relaidWays(m, plan, k)
+	local ln = type(plan) == "table" and plan.lines[k] or nil
+	if type(ln) ~= "table" or type(ln.vl) ~= "table" then return nil end
+	local G = model.tramGraph(m)
+	local ends = streetEnds(m)
+	-- the platforms a stop has now: at (by key: their station and terminal),
+	-- by (by "station:terminal": their key)
+	local nowOf = {}
+	local function platformsOf(ent)
+		local now = nowOf[ent]
+		if now == nil then
+			now = { at = {}, by = {} }
+			nowOf[ent] = now
+			local okP, list = pcall(read.stopPlatforms, ent)
+			for _, x in ipairs(okP and type(list) == "table" and list or {}) do
+				local k2 = type(x) == "table" and lanesMod.keyOf(x.node) or nil
+				if k2 ~= nil then
+					now.at[k2] = now.at[k2] or x
+					now.by[tostring(x.station) .. ":" .. tostring(x.terminal)] = k2
+				end
+			end
+		end
+		return now
+	end
+	-- a platform's key now, and its { station, terminal } now (nil: not read)
+	local function keyNow(key)
+		if key == nil then return nil end
+		local e, i = lanesMod.nodeOf(key)
+		local own = e ~= nil and lanesMod.nodeKey(plan.renamed(e), i) or key
+		local p = plan.nodes[key]
+		if not p then return own, nil end
+		local now = platformsOf(p.ent)
+		-- only a bus terminal's own platform whose node is gone (the station
+		-- built again) is looked up by its numbers: they stay there [計測
+		-- 2026-12-13, M3], a street stop's do not
+		if now.at[own] == nil and not p.street then
+			own = now.by[tostring(p.station) .. ":" .. tostring(p.terminal)] or own
+		end
+		return own, now.at[own]
+	end
+	local out = { legs = {}, fromLine = false, bhp = ln.vl.bhp, relaid = 0 }
+	local seen = {}
+	for i, lg in ipairs(ln.vl.legs) do
+		local n = {}
+		for key, v in pairs(lg) do n[key] = v end
+		if lg.source == "bhp" then
+			local seq, new = {}, nil
+			for j, e in ipairs(lg.bhpEdges or {}) do
+				seq[j] = { id = plan.renamed(e.id), dir = e.dir }
+				if seq[j].id ~= e.id and not seen[e.id] then
+					seen[e.id] = true
+					out.relaid = out.relaid + 1
+				end
+			end
+			for _, id in ipairs(lg.newTrack or {}) do
+				new = new or {}
+				new[#new + 1] = plan.renamed(id)
+			end
+			n.newTrack, n.bhpEdges = new, seq
+			for _, side in ipairs({ "depart", "arrive" }) do
+				local key, at = keyNow(lg[side .. "Key"])
+				n[side .. "Key"], n[side] = key, keyText(key)
+				if type(lg[side .. "At"]) == "table" then
+					n[side .. "At"] = { node = n[side], station = at and at.station, terminal = at and at.terminal }
+				end
+			end
+			local way = G and lanesMod.along(G, ends, seq, n.departKey, n.arriveKey) or nil
+			n.steps = nil
+			if way then
+				n.steps, n.turnBack = laneSteps(m, G, way), way.turnBack
+			end
+		end
+		out.legs[i] = n
+	end
+	local hub = ln.vl.hub
+	if type(hub) == "table" then
+		out.hub = {}
+		for key, v in pairs(hub) do out.hub[key] = v end
+		out.hub.node = keyNow(hub.node)
+		if type(hub.same) == "table" then
+			out.hub.same = {}
+			for _, p in ipairs(hub.same) do
+				local q = {}
+				for key, v in pairs(type(p) == "table" and p or {}) do q[key] = v end
+				q.key = keyNow(q.key)
+				out.hub.same[#out.hub.same + 1] = q
+			end
+		end
+	end
+	return out
+end
+
+-- The plain waypoints of a list ({ entity, lane, param }), for the record
+-- and the e2e
+local function plainList(list)
+	local out = {}
+	for _, w in ipairs(type(list) == "table" and list or {}) do
+		if type(w) == "table" then out[#out + 1] = { entity = w.entity, lane = w.lane, param = w.param } end
+	end
+	return out
+end
+
+-- Whether two lists of plain waypoints are the same: one by one, the same
+-- street edge's lane, the param within 0.001 (the game keeps a float)
+local function sameWaypoints(a, b)
+	if #a ~= #b then return false end
+	for i = 1, #a do
+		local x, y = a[i], b[i]
+		if x.entity ~= y.entity or x.lane ~= y.lane then return false end
+		if type(x.param) ~= "number" or type(y.param) ~= "number" or math.abs(x.param - y.param) > 0.001 then return false end
+	end
+	return true
+end
+
+-- Notes what a line of the build got (game_build.run's
+-- ctx.noteWaypoints): r = { line, wp (model.buildWaypoints' answer), sent
+-- (makeLine's: { [stop] = plain waypoints }), back (build.lineWaypoints:
+-- the line as read after the command, nil when not read), unread, ok (the
+-- game took the command), op }. Kept in m.wpBuilt[g.id].lines[k] (the
+-- e2e's built, paths after the build, routeValue.expectWaypoints) and
+-- m.wpRun (this build's lines, its record entry): { line, k, mode, op,
+-- ok, sent (per stop), sentTotal, capped (legs), mismatchLegs ({ leg,
+-- why }: why a leg's way is not BHP's ("capped", "noEngine", "noPath",
+-- "noPlace", "asks") or the line does not hold what was sent ("lost"),
+-- or { why = "unread" } when the line was not read; none for a refused
+-- command: nothing changed), back (per stop, as read), legs (paths'), hub
+-- (r.hub: the hub stop's platform as sent, makeLine's: { station,
+-- terminal, alternatives, how, why }), plan (a tram line's: per leg {
+-- edges, turnBack, waypoints = the ones sent }, spec 4.5 9b), relaid }.
+-- A line has one row a build: noted again (a tram line written once more,
+-- spec 4.5 9b), its row is put in place of the first, so nothing is
+-- counted twice; what the first had different is in refix.legs.
+function model.noteBuiltWaypoints(m, g, k, r)
+	if type(m) ~= "table" or type(g) ~= "table" or type(r) ~= "table" or type(r.wp) ~= "table" then return nil end
+	local wp = r.wp
+	-- a standard group's line given BHP's platforms (spec 5.8, wp.mode
+	-- "platforms"): its platforms, keptWaypoints, nothing of waypoints
+	-- (its hand waypoints are the line manager's, not sent)
+	local platformsOnly = wp.mode == "platforms"
+	local sent = type(r.sent) == "table" and r.sent or {}
+	local n = 0
+	for i in pairs(sent) do if type(i) == "number" and i > n then n = i end end
+	local per, total, legs = {}, 0, {}
+	for i = 1, n do
+		local list = plainList(sent[i])
+		per[i] = #list
+		total = total + #list
+		local src = type(wp.legs) == "table" and type(wp.legs[i]) == "table" and wp.legs[i] or {}
+		legs[i] = { waypoints = list, why = src.why, same = src.same, capped = src.capped, splits = src.splits }
+	end
+	local rec = { line = r.line, k = k, mode = wp.mode, why = wp.why, op = r.op, ok = r.ok == true, sent = per,
+		sentTotal = total, capped = 0, mismatchLegs = {}, legs = legs,
+		hub = type(r.hub) == "table" and r.hub or nil, relaid = wp.relaid }
+	if type(wp.plan) == "table" then
+		rec.plan = {}
+		for i, p in ipairs(wp.plan) do
+			rec.plan[i] = { edges = p.edges, turnBack = p.turnBack, waypoints = plainList(sent[i]) }
+		end
+	end
+	-- each stop's platform as sent and as the line holds it after (spec 4.5
+	-- 9, 11.37: built.platforms, platformMismatch = the stops whose station
+	-- or terminal read is not the one sent; not counted when not read)
+	if type(r.platformsSent) == "table" then
+		local plats, off, unreadN = {}, 0, 0
+		local back = rec.ok and type(r.platformsBack) == "table" and r.platformsBack or nil
+		for i, sentP in ipairs(r.platformsSent) do
+			local got = back and back[i] or nil
+			if type(got) ~= "table" then got = nil end
+			plats[i] = { sent = type(sentP) == "table" and sentP or nil, read = got }
+			if got and type(sentP) == "table" and (got.station ~= sentP.station or got.terminal ~= sentP.terminal) then
+				off = off + 1
+			end
+			if back and not got then unreadN = unreadN + 1 end
+		end
+		rec.platforms, rec.platformMismatch = plats, off
+		-- the line not read: true; some stops not read: their count (not in
+		-- platformMismatch, so a 0 there is not a pass by itself)
+		rec.platformsUnread = rec.ok and back == nil or (unreadN > 0 and unreadN) or nil
+	end
+	if type(r.platformFallback) == "table" and #r.platformFallback > 0 then rec.platformFallback = r.platformFallback end
+	if type(r.keptWaypoints) == "table" and platformsOnly then rec.keptWaypoints = r.keptWaypoints end
+	for i, l in ipairs(legs) do
+		if l.capped then rec.capped = rec.capped + 1 end
+		if OFF_WAY[l.why] then rec.mismatchLegs[#rec.mismatchLegs + 1] = { leg = i, why = l.why } end
+	end
+	if rec.ok and not platformsOnly then
+		if type(r.back) ~= "table" then
+			rec.mismatchLegs[#rec.mismatchLegs + 1] = { why = "unread" }
+		else
+			local back = {}
+			for j = 1, math.max(n, #r.back) do
+				local got = plainList(r.back[j])
+				back[j] = #got
+				if not sameWaypoints(legs[j] and legs[j].waypoints or {}, got) then
+					rec.mismatchLegs[#rec.mismatchLegs + 1] = { leg = j, why = "lost", sent = per[j] or 0, got = #got }
+				end
+			end
+			rec.back = back
+			rec.unread = (r.unread or 0) > 0 and r.unread or nil
+		end
+	end
+	m.wpRun = m.wpRun or { lines = {}, groups = {} }
+	m.wpRun.groups = m.wpRun.groups or {}
+	-- (a standard group's: not in wpBuilt, whose sent waypoints the stop
+	-- list and paths read as BHP's)
+	if rec.ok and not platformsOnly then
+		m.wpBuilt = m.wpBuilt or {}
+		-- (the first line of the group this build: what an earlier build
+		-- sent its lines is no more)
+		local b = m.wpRun.groups[g.id] and m.wpBuilt[g.id] or nil
+		if b == nil then b = { lines = {}, sent = 0 } end
+		m.wpRun.groups[g.id] = true
+		m.wpBuilt[g.id] = b
+		b.lines[k] = rec
+		b.sent = 0
+		for _, x in pairs(b.lines) do b.sent = b.sent + (x.sentTotal or 0) end
+	end
+	rec.group = g.id
+	local at = #m.wpRun.lines + 1
+	for i, x in ipairs(m.wpRun.lines) do if x.group == g.id and x.k == k then at = i end end
+	m.wpRun.lines[at] = rec
+	return rec
+end
+
+-- The row of line k of group g in this build's run, nil when none.
+local function runRow(m, g, k)
+	for _, x in ipairs(type(m.wpRun) == "table" and m.wpRun.lines or {}) do
+		if x.group == g.id and x.k == k then return x end
+	end
+	return nil
+end
+
+-- A tram line as the game has it, set against its plan leg by leg (spec
+-- 4.5 9b): made = model.buildWaypoints' kept { vl, wp, ents }, r = { back
+-- (build.lineWaypoints), platformsBack (build.linePlatforms), sent
+-- (makeLine's waypoints by leg), platformsSent }. Each leg is asked of the
+-- game from the platform its stop has now, through the waypoints it has
+-- now, to the next stop's. Returns { off = { { leg, why } } (the legs not
+-- as planned: another way, none, a waypoint sent that is gone, a stop at
+-- its end on another platform), platforms (how many stops are on another),
+-- noWay (the legs with no way), sum = #off + platforms }. A leg BHP has no
+-- way of its own for is no leg of the plan. Main thread.
+local function lineOff(m, made, r)
+	local G, ends = model.tramGraph(m), streetEnds(m)
+	local function ask(a, b) return askGame(a, b, "TRAM") end
+	local legs = made.vl.legs
+	local n = #legs
+	local out = { off = {}, platforms = 0, noWay = 0 }
+	local moved, key = {}, {}
+	for i = 1, n do
+		local s = type(r.platformsSent) == "table" and r.platformsSent[i] or nil
+		local b = type(r.platformsBack) == "table" and r.platformsBack[i] or nil
+		if type(s) == "table" and type(b) == "table" and (s.station ~= b.station or s.terminal ~= b.terminal) then
+			moved[i] = true
+			out.platforms = out.platforms + 1
+			local okP, list = pcall(read.stopPlatforms, made.ents[i])
+			for _, p in ipairs(okP and type(list) == "table" and list or {}) do
+				if type(p) == "table" and p.station == b.station and p.terminal == b.terminal then key[i] = lanesMod.keyOf(p.node) end
+			end
+		end
+	end
+	for i, lg in ipairs(legs) do
+		if lg.source == "bhp" then
+			local j = i % n + 1
+			local from, to = moved[i] and key[i] or lg.departKey, moved[j] and key[j] or lg.arriveKey
+			if moved[i] and key[i] == nil then from = nil end
+			if moved[j] and key[j] == nil then to = nil end
+			local back = plainList(type(r.back) == "table" and r.back[i] or nil)
+			local res = { same = false, why = "noPath" }
+			if type(lg.steps) == "table" then
+				res = waypointsMod.through(G, ends, { steps = lg.steps, from = from, to = to }, back, ask)
+			end
+			local why = not res.same and (res.why or "off") or nil
+			if why == "noPath" or why == "noLane" then out.noWay = out.noWay + 1 end
+			-- (the game has no TRAM way there: the build's word for it)
+			if why == "noPath" then why = "noEngineWay" end
+			if not sameWaypoints(plainList(type(r.sent) == "table" and r.sent[i] or nil), back) then why = why or "lost" end
+			if moved[i] or moved[j] then why = why or "platform" end
+			if why then out.off[#out.off + 1] = { leg = i, why = why } end
+		end
+	end
+	out.sum = #out.off + out.platforms
+	return out
+end
+
+-- What is to be put right on a tram line just made, before its vehicles
+-- are bought (spec 4.5 9b, 11.44; the user, D-20261212-22 の 2 = A: waypoints
+-- are added and the line put right once more; if it still differs, that is
+-- only recorded; game_build.run's ctx.refixFor): r = lineOff's. Returns { wp
+-- (what makeLine takes, nil: nothing to send), refix (the row's: { sent, legs
+-- (the legs off: { leg, why }), added (the waypoints it puts that the line
+-- has not), left, why }) }; nil for a line that is no tram group's of this
+-- build. The legs off get their waypoints worked out again from none between
+-- the planned platforms, the others keep those read, every stop is sent its
+-- planned platform; only when the game, asked first, has no more legs without
+-- a way and fewer legs and platforms off than now (why "noGain" else). Main
+-- thread.
+function model.refixLine(m, g, k, r)
+	local plan = type(m) == "table" and type(g) == "table" and m.tramPlans and m.tramPlans.groups[g.id] or nil
+	local made = plan and plan.made and plan.made[k] or nil
+	if planMod.mode(g) ~= "tram" or not made or type(r) ~= "table" then return nil end
+	local now = lineOff(m, made, r)
+	made.first = now
+	local legs, isOff = {}, {}
+	for i, x in ipairs(now.off) do legs[i], isOff[x.leg] = x.leg, true end
+	local refix = { sent = false, legs = now.off, added = 0, left = {} }
+	if #legs == 0 and now.platforms == 0 then return { refix = refix, off = now } end
+	local wp = {}
+	for key, v in pairs(made.wp) do wp[key] = v end
+	wp.legs, wp.count = {}, 0
+	local G, ends = model.tramGraph(m), streetEnds(m)
+	local sent = {}
+	for i, lg in ipairs(made.vl.legs) do
+		local back = plainList(r.back[i])
+		if isOff[i] and type(lg.steps) == "table" then
+			local res = waypointsMod.leg(G, ends, { steps = lg.steps, from = lg.departKey, to = lg.arriveKey },
+				function(a, b) return askGame(a, b, "TRAM") end)
+			if res.why == "noPath" then res.why = "noEngineWay" end
+			for _, w in ipairs(res.waypoints) do
+				local had = false
+				for _, b in ipairs(back) do if b.entity == w.entity and b.lane == w.lane then had = true end end
+				if not had then refix.added = refix.added + 1 end
+			end
+			wp.legs[i] = res
+		else
+			local was = type(made.wp.legs) == "table" and made.wp.legs[i] or {}
+			wp.legs[i] = { waypoints = back, why = was.why, same = was.same, splits = was.splits }
+		end
+		sent[i] = wp.legs[i].waypoints
+		wp.count = wp.count + #sent[i]
+	end
+	-- as the line would be: every stop on its planned platform
+	local after = lineOff(m, made, { back = sent, sent = sent })
+	if after.noWay > now.noWay or after.sum >= now.sum then
+		refix.added, refix.left, refix.why = 0, legs, "noGain"
+		return { refix = refix, off = now }
+	end
+	return { wp = wp, refix = refix, off = now }
+end
+
+-- The refix of line k kept on its row (game_build.run's ctx.noteRefix):
+-- fix = model.refixLine's answer (its refix's why set by the build where
+-- the second command failed: "refused", "error", "unread"), r = the line
+-- as read after the second command (nil: none sent, or not read). The
+-- row's mismatchLegs are then the legs still off (spec 4.5 9: the values
+-- after 9b); worse: more off than before it, said once (no third command,
+-- the first not put back). Returns the row.
+function model.noteRefix(m, g, k, fix, r)
+	local row = runRow(m, g, k)
+	if not row or type(fix) ~= "table" or type(fix.refix) ~= "table" then return nil end
+	local refix = fix.refix
+	row.refix = refix
+	local off = fix.off
+	if type(r) == "table" then
+		local plan = m.tramPlans and m.tramPlans.groups[g.id] or nil
+		local made = plan and plan.made and plan.made[k] or nil
+		if made then
+			off = lineOff(m, made, r)
+			refix.left = {}
+			for i, x in ipairs(off.off) do refix.left[i] = x.leg end
+			local first = made.first
+			if first and (off.sum > first.sum or off.noWay > first.noWay) then
+				refix.worse = true
+				read.log("bhpwp:refixworse", string.format("tram line %s of group %s written once more is further off its plan: "
+					.. "%d legs and platforms, %d before", tostring(row.line), tostring(g.id), off.sum, first.sum), "warn",
+					{ what = "the second command of a tram line (spec 4.5 9b; left as it is)", group = g.id, k = k,
+					line = row.line, n = off.sum, before = first.sum, noWay = off.noWay })
+			end
+		end
+	end
+	if type(off) == "table" and refix.why ~= "unread" then
+		-- why a leg could not be put right is what its waypoints said
+		local list = {}
+		for i, x in ipairs(off.off) do
+			local l = type(row.legs) == "table" and row.legs[x.leg] or nil
+			list[i] = { leg = x.leg, why = l and OFF_WAY[l.why] and l.why or x.why }
+		end
+		row.mismatchLegs = list
+	end
+	return row
+end
+
+-- A refix as one text for the record: "-" nothing off, else "sent" or the
+-- reason, the legs off, the waypoints put, the legs left, "worse".
+local function refixText(x)
+	if type(x) ~= "table" then return nil end
+	if not x.sent and x.why == nil and #(x.legs or {}) == 0 then return "-" end
+	local legs = {}
+	for i, l in ipairs(x.legs or {}) do legs[i] = string.format("%s:%s", tostring(l.leg), tostring(l.why)) end
+	return string.format("%s legs=%s added=%d left=%s%s", x.sent and (x.why and "sent," .. tostring(x.why) or "sent")
+		or tostring(x.why or "no"), table.concat(legs, ","), x.added or 0, table.concat(x.left or {}, ","),
+		x.worse and " worse" or "")
+end
+
+-- The end of a build's waypoints (model.build's done): one record entry
+-- build.waypoints (info) when a line got BHP's or had them taken off: per
+-- line the waypoints sent, the legs capped and those not on BHP's way
+-- (mismatchLegs); one warn line when a line does not hold what was sent
+-- (the logging policy: the game's answer is a failure; a refused command
+-- is game_build's warn).
+-- m.wpRun stays as the e2e's built (model.builtState). made: the build's
+-- result.made ({ {group, lines} }): a group made with no line noted (none
+-- given: a Vanilla group's) forgets what an earlier build here sent it
+-- (routeValue.expectWaypoints, paths).
+function model.finishWaypointRun(m, made)
+	local run = type(m) == "table" and m.wpRun or nil
+	if type(run) ~= "table" then return end
+	if type(m.wpBuilt) == "table" then
+		for _, d in ipairs(type(made) == "table" and made or {}) do
+			if type(d) == "table" and d.group ~= nil and not (type(run.groups) == "table" and run.groups[d.group]) then
+				m.wpBuilt[d.group] = nil
+			end
+		end
+	end
+	if type(run.lines) ~= "table" or #run.lines == 0 then return end
+	local lines, sentAll, mismatch, bad = {}, 0, 0, nil
+	for i, r in ipairs(run.lines) do
+		sentAll = sentAll + (r.ok and r.sentTotal or 0)
+		mismatch = mismatch + #r.mismatchLegs
+		if i <= model.WAYPOINT_LIST then
+			-- (the legs and why as one text: the record keeps three tables deep)
+			local ws = {}
+			for j, x in ipairs(r.mismatchLegs) do if j <= model.WAYPOINT_LIST then ws[j] = tostring(x.leg) .. ":" .. x.why end end
+			lines[i] = { group = r.group, k = r.k, line = r.line, mode = r.mode, ok = r.ok, sent = r.sentTotal,
+				capped = r.capped, mismatch = #r.mismatchLegs, why = #ws > 0 and table.concat(ws, ",") or nil,
+				hub = model.hubText(r.hub),
+				platformMismatch = r.platformMismatch, refix = refixText(r.refix), relaid = r.relaid,
+				platformFallback = r.platformFallback and table.concat(r.platformFallback, ",") or nil,
+				keptWaypoints = r.keptWaypoints and r.keptWaypoints.stops or nil }
+		end
+		-- (a refused command is said by game_build's build:linecreate /
+		-- build:lineupdate warn already)
+		if bad == nil and r.ok then
+			for _, x in ipairs(r.mismatchLegs) do
+				if x.why == "lost" or x.why == "unread" then bad = { r = r, why = x.why, leg = x.leg } break end
+			end
+		end
+	end
+	local platOff, platBad = 0, nil
+	for _, r in ipairs(run.lines) do
+		platOff = platOff + (r.platformMismatch or 0)
+		if platBad == nil and (r.platformMismatch or 0) > 0 then platBad = r end
+	end
+	run.sent, run.mismatch, run.platformMismatch = sentAll, mismatch, platOff
+	-- the streets of the tram groups' plans read under new ids (spec 8)
+	local re = { lines = 0, streets = 0, lost = 0 }
+	for _, r in ipairs(run.lines) do
+		if r.plan then
+			re.lines, re.streets = re.lines + 1, re.streets + (r.relaid or 0)
+			for _, l in ipairs(r.legs or {}) do if l.why == "noEngineWay" then re.lost = re.lost + 1 end end
+		end
+	end
+	if re.lines > 0 then pcall(trace.add, "tram.relaid", re, { level = "info" }) end
+	pcall(trace.add, "build.waypoints", { lines = lines, n = #run.lines, sent = sentAll, mismatch = mismatch,
+		platformMismatch = platOff }, { level = "info" })
+	-- the game kept another platform than BHP's on a stop (spec 4.5 9: not
+	-- a notice to the player; the game's answer is a failure to the log)
+	if platBad then
+		read.log("bhpwp:built:platform", string.format("the build's platforms of group %s line %s: %d stops hold "
+			.. "another platform than the one sent", tostring(platBad.group), tostring(platBad.line),
+			platBad.platformMismatch), "warn", { what = "the platforms the build sent (build.waypoints)",
+			group = platBad.group, k = platBad.k, line = platBad.line, stops = platBad.platformMismatch, all = platOff })
+	end
+	if bad then
+		local r = bad.r
+		read.log("bhpwp:built:" .. tostring(bad.why), string.format("the build's waypoints of group %s line %s: %s "
+			.. "(%d sent)", tostring(r.group), tostring(r.line), tostring(bad.why), r.sentTotal or 0), "warn",
+			{ what = "the waypoints the build sent (build.waypoints)", group = r.group, k = r.k, line = r.line,
+			why = bad.why, leg = bad.leg, sent = r.sentTotal })
+	end
+end
+
+-- The hub stop a build sent as one text for the record (makeLine's hub:
+-- "<station>:<terminal>" and "+<alternatives' terminals>" or "~<how>"
+-- when they were the station's all; "-<why>" when the game's platform
+-- was left); nil for none.
+function model.hubText(h)
+	if type(h) ~= "table" then return nil end
+	if h.station == nil or h.terminal == nil then return "-" .. tostring(h.why) end
+	local alts = {}
+	for _, x in ipairs(type(h.alternatives) == "table" and h.alternatives or {}) do
+		if type(x) == "table" then alts[#alts + 1] = tostring(x.station) .. ":" .. tostring(x.terminal) end
+	end
+	return string.format("%s:%s+%s%s", tostring(h.station), tostring(h.terminal), table.concat(alts, ","),
+		h.how ~= "mouths" and h.how ~= "sides" and ("~" .. tostring(h.how)) or "")
+end
+
+-- The e2e's built (spec 4.5 9, 8: beside state.track): the last build's
+-- lines that got BHP's waypoints or had them taken off: { waypointsSent
+-- (every line's that the game took), mismatchLegs (how many legs, every
+-- line's), lines = { { group, k, line, mode, op, ok, sent (per stop),
+-- sentTotal, capped, mismatchLegs, back (per stop as read after), hub
+-- (model.noteBuiltWaypoints'); a tram line's also plan ({ edges,
+-- turnBack, waypoints } a leg: the way it was made on and what it was
+-- sent), refix (model.refixLine's: the one rewrite after it was made) and
+-- relaid (its streets laid again since it was planned) } } };
+-- nil when the last build in this window put or took off none.
+function model.builtState(m)
+	local run = type(m) == "table" and m.wpRun or nil
+	if type(run) ~= "table" or type(run.lines) ~= "table" or #run.lines == 0 then return nil end
+	local lines, platforms, platOff = {}, {}, 0
+	for i, r in ipairs(run.lines) do
+		lines[i] = { group = r.group, k = r.k, line = r.line, mode = r.mode, why = r.why, op = r.op, ok = r.ok,
+			sent = r.sent, sentTotal = r.sentTotal, capped = r.capped, mismatchLegs = r.mismatchLegs, back = r.back,
+			unread = r.unread, hub = r.hub, platformMismatch = r.platformMismatch, refix = r.refix, plan = r.plan,
+			relaid = r.relaid,
+			platformFallback = r.platformFallback, keptWaypoints = r.keptWaypoints }
+		if r.platforms then
+			platforms[#platforms + 1] = { group = r.group, k = r.k, line = r.line, stops = r.platforms,
+				unread = r.platformsUnread }
+		end
+		platOff = platOff + (r.platformMismatch or 0)
+	end
+	return { waypointsSent = run.sent or 0, mismatchLegs = run.mismatch or 0, lines = lines, platforms = platforms,
+		platformMismatch = platOff }
+end
+
+-- How many waypoints the group's game lines have now (every line's, as
+-- model.refreshLive read them: routeValue.lineWaypoints, spec 4.4, 8);
+-- nil when not read (no lines, or not read since the build).
+function model.lineWaypointCount(m, g)
+	if type(m) ~= "table" or type(g) ~= "table" then return nil end
+	local ls = m.live and m.live.lineStops and m.live.lineStops[g.id]
+	if type(ls) ~= "table" or next(ls) == nil then return nil end
+	local n = 0
+	for _, stops in pairs(ls) do
+		for _, st in ipairs(type(stops) == "table" and stops or {}) do
+			if type(st) == "table" and type(st.waypoints) == "number" then n = n + st.waypoints end
+		end
+	end
+	return n
+end
+
+-- The waypoints the last build in this window sent the group
+-- (routeValue.expectWaypoints, spec 4.4, 8): every line's it noted; nil
+-- when it built none of them here.
+function model.expectWaypoints(m, g)
+	local b = type(m) == "table" and type(g) == "table" and type(m.wpBuilt) == "table" and m.wpBuilt[g.id] or nil
+	return type(b) == "table" and b.sent or nil
+end
+
+-- Asks the base game's path search for every line of every group whose
+-- ways it has not given yet (model.lineKey), and keeps them in m.vlines;
+-- routeInfo draws and counts from them. Main thread only: model.open,
+-- refreshLive and the window's refresh (a join) call it. Returns whether
+-- there is something new to draw: ways asked or an order worked out again
+-- by BHP's costs (vrev went up: the map works its lines out again), BHP
+-- waypoints worked out (the stop list's numbers) or the other lines' ways;
+-- false with the base game's search off (m.vanillaOn).
+function model.prepareWays(m)
+	if type(m) ~= "table" or type(m.state) ~= "table" then return false end
+	if not m.vanillaOn then
+		-- no search of the made lines' ways to set against the plan
+		if m.wayCheck then pcall(model.finishWayCheck, m, "noSearch") end
+		return false
+	end
+	m.vlines = m.vlines or {}
+	-- the built lines' terminals as the game has them now (the keys, spec
+	-- 11.47 R3)
+	local okT, errT = pcall(model.readLineTerms, m)
+	if not okT then
+		read.log("model:lineterms", "the built lines' terminals not read: " .. tostring(errT), "warn",
+			{ what = "readLineTerms (the keys as before)", got = tostring(errT) })
+	end
+	-- the lane graph for the groups whose ways are BHP's, when it is not
+	-- of the streets and the hub now (model.lanesToken): the first switch
+	-- to BHP (or an Undo back to it) reads it here, once, and the ways
+	-- below are BHP's at once (spec 5.7 1: state.lanes.reads 0 -> 1)
+	if model.lanesWanted(m) then
+		if model.lanesStale(m) then
+			local reads = m.lanesStat and m.lanesStat.reads or 0
+			model.readLanes(m, reads > 0 and "hub" or "route")
+		end
+	end
+	local asked = 0
+	-- per BHP group: what its legs are searched with (once a group) and
+	-- the record's counts (route.search)
+	local bhpCtx, bhpStat, bhpOrder = {}, {}, {}
+	-- per standard bus group: its lines' platforms' record (ways.platforms)
+	local vanStat, vanOrder = {}, {}
+	-- the standard groups' round pairs of this recalculation (spec 5.8:
+	-- model.ROUND_PAIRS_ALL; the lines past it greedy's, said once below)
+	local roundBudget = { left = model.ROUND_PAIRS_ALL, over = 0 }
+	-- the lines left greedy by it, "<group>:<k>" (the build sends greedy's
+	-- platforms for them, model.vanillaPlatforms: as their map); a line
+	-- kept from before keeps its mark
+	m.roundCapped = type(m.roundCapped) == "table" and m.roundCapped or {}
+	local roundCapped = m.roundCapped
+	local function stopwatch() return read.stopwatch and read.stopwatch() or function() return nil end end
+	-- a BHP group's context, made once (its costs: ctxMs, the record's)
+	local function ctxOf(g)
+		if bhpCtx[g.id] == nil then
+			local watchC = stopwatch()
+			local okC, ctx = pcall(model.bhpContext, m, g)
+			local ms = watchC()
+			if not okC then
+				read.log("model:bhpcontext", "the costs of a BHP group failed: " .. tostring(ctx), "warn",
+					{ what = "bhpContext (its legs by the game's search)", group = g.id, got = tostring(ctx) })
+				ctx = { route = planMod.routeUsed(g), failed = true }
+			end
+			ctx.ms = type(ms) == "number" and ms or 0
+			bhpCtx[g.id] = ctx
+			bhpOrder[#bhpOrder + 1] = g
+		end
+		return bhpCtx[g.id]
+	end
+	local function statOf(g)
+		local st = bhpStat[g.id] or { lines = 0, legs = 0, bhp = 0, miss = 0, cost = 0, ms = 0, noDir = 0,
+			misses = {}, missN = 0, hubs = {}, ctxMs = 0, again = 0 }
+		bhpStat[g.id] = st
+		return st
+	end
+	local ordered = 0
+	-- the place of a stop just put into a line, before the ways of its
+	-- group (a line in another order is new to draw, also when its ways
+	-- are all kept from before)
+	if model.settleInsert(m, ctxOf) then ordered = ordered + 1 end
+	for _, g in ipairs(m.state.groups) do
+		local bhp = model.ownWays(m, g)
+		-- a BHP group's work timed whole (the record's ms: its costs, its
+		-- order's walks, the searches again in the round, the game's
+		-- search for a miss)
+		local watchG = bhp and stopwatch() or nil
+		-- its automatic order by BHP's costs (spec 5.7 5), before its ways
+		-- are worked out with that order
+		if bhp then
+			local okO, t = pcall(model.bhpOrderCosts, m, g, ctxOf)
+			if not okO then
+				read.log("model:bhporder", "the order costs of a BHP group failed: " .. tostring(t), "warn",
+					{ what = "bhpOrderCosts (its order by the streets' metres)", group = g.id, got = tostring(t) })
+			elseif t then
+				ordered = ordered + 1
+				statOf(g).order = { pairs = t.pairs, missing = t.missing, searches = t.searches, points = t.points,
+					why = t.why, ms = t.ms }
+			end
+		end
+		local info = model.routeInfo(m, g)
+		local hub = model.groupHub(m, g)
+		for k, order in ipairs(info.orders or {}) do
+			local seq = route.lineStops(g.kind, hub, order, g.noHub)
+			if #seq > 0 then
+				local key = model.lineKey(m, g, k, seq, hub)
+				-- a tram line BHP made by its own way: the game's TRAM way of
+				-- the line too, what its track is told by (model.lineTramLegs);
+				-- and of every tram group on カスタム with tram lines, whether
+				-- 標準 can be chosen (model.vanillaBlocked, spec 3.9 11.51 補った
+				-- 点 1: a changed one's stops as they are now)
+				if (markedLine(m, g) and model.builtLine(m, g, k) ~= nil)
+					or (bhp and planMod.mode(g) == "tram" and planMod.tramLines(g)) then
+					local gk = model.gameKey(m, g, k, seq, hub)
+					if m.vlines[gk] == nil then
+						m.vlines[gk] = model.searchLine("tram", seqEntities(seq, hub), #seq, model.builtLine(m, g, k))
+						asked = asked + 1
+					end
+				end
+				-- (a standard line the budget left greedy, spec 5.8: searched again
+				-- once this recalculation has room for its pairs; not each time)
+				local old = m.vlines[key]
+				local capped = type(old) == "table" and type(old.platformChoice) == "table"
+					and old.platformChoice.why == "tooManyAll" and old.platformChoice or nil
+				if capped and type(capped.wanted) == "number" and capped.wanted <= roundBudget.left then
+					m.vlines[key] = nil
+				end
+				-- (the build's mark from the ways this line is drawn with: also a
+				-- way taken from the cache, which another group of the same stops
+				-- or the choice switched back may have left; searched below: set
+				-- again there)
+				if not bhp then
+					roundCapped[tostring(g.id) .. ":" .. tostring(k)] = (m.vlines[key] ~= nil and capped) and true or nil
+				end
+				if m.vlines[key] == nil then
+					local line = model.builtLine(m, g, k)
+					if bhp then
+						-- spec 5.5, 5.7: BHP's own search, built or not
+						m.vlines[key] = model.searchBhp(m, g, seq, seqEntities(seq, hub), line, ctxOf(g))
+						-- built and unchanged: a leg off the plan's terminals
+						-- as the game's line runs it (spec 11.47 R7)
+						if line ~= nil then
+							local okL, errL = pcall(model.useGameLine, m, g, k, line, m.vlines[key], seqEntities(seq, hub), ctxOf(g))
+							if not okL then
+								read.log("model:gameline", "a built line's legs not set against its terminals: " .. tostring(errL),
+									"warn", { what = "useGameLine (the legs stay BHP's)", group = g.id, k = k, line = line,
+									got = tostring(errL) })
+							end
+						end
+						local st = statOf(g)
+						local one = m.vlines[key].bhp or {}
+						st.lines = st.lines + 1
+						for _, f in ipairs({ "legs", "bhp", "miss", "cost", "noDir", "again" }) do
+							st[f] = st[f] + (one[f] or 0)
+						end
+						-- (ms: the group's whole, below; the legs' own ms
+						-- leave out the searches done again and the game's)
+						st.legMs = (st.legMs or 0) + (one.ms or 0)
+						st.missN = st.missN + (one.miss or 0)
+						for _, x in ipairs(one.misses or {}) do
+							x.k = k
+							if #st.misses < model.ROUTE_MISS_LIST then st.misses[#st.misses + 1] = x end
+						end
+						for _, h in ipairs(one.hubs or {}) do
+							h.k = k
+							st.hubs[#st.hubs + 1] = h
+						end
+						model.notePlatforms(st, k, m.vlines[key].platformChoice)
+					else
+						-- (a standard bus group's platforms over the round, spec 5.8)
+						m.vlines[key] = model.searchLine(planMod.mode(g), seqEntities(seq, hub), #seq, line,
+							{ round = planMod.mode(g) ~= "tram", budget = roundBudget })
+						if m.vlines[key].platformChoice ~= nil then
+							roundCapped[tostring(g.id) .. ":" .. tostring(k)] =
+								m.vlines[key].platformChoice.why == "tooManyAll" or nil
+							vanStat[g.id] = vanStat[g.id] or {}
+							model.notePlatforms(vanStat[g.id], k, m.vlines[key].platformChoice)
+							if vanStat[g.id].g == nil then
+								vanStat[g.id].g = g
+								vanOrder[#vanOrder + 1] = g
+							end
+						end
+					end
+					asked = asked + 1
+					-- the record (trace.lua, BHP-67): what the game's search
+					-- answered, leg by leg
+					pcall(function()
+						local legs = {}
+						for i, l in ipairs(m.vlines[key].legs or {}) do
+							local a, b = seq[i], seq[i % #seq + 1]
+							legs[i] = { from = a and a.name or "?", to = b and b.name or "?", source = l.source,
+								steps = type(l.steps) == "table" and #l.steps or nil, ms = l.ms,
+								depart = l.depart, arrive = l.arrive, fromN = l.fromN, toN = l.toN }
+							-- the edges it runs on: a built line's (fromLine)
+							-- to set against the plan's (build.legs)
+							if type(l.steps) == "table" then
+								traceEdges(legs[i], model.stepEdges(l.steps))
+								legs[i].edgesFrom = "steps"
+							end
+						end
+						trace.add("ways.search", { group = g.id, k = k, mode = planMod.mode(g), line = line,
+							fromLine = m.vlines[key].fromLine or nil, legs = legs })
+					end)
+					-- a line the last build made: its ways against the plan
+					-- (BHP-71), once
+					if line ~= nil and m.wayCheck then
+						local okC, errC = pcall(model.compareWays, m, g, k, line, seq, m.vlines[key])
+						if not okC then
+							read.log("model:waycheck", "setting the made ways against the plan failed: " .. tostring(errC),
+								"warn", { what = "compareWays (ways.compare not recorded)", group = g.id, k = k, line = line,
+								got = tostring(errC) })
+						end
+					end
+				end
+			end
+		end
+		-- a BHP group that worked something out: its whole ms, and its
+		-- costs' (ctxMs: whether groups of the same weights share one table
+		-- is decided by these in the e2e, the carry-over of stage 6)
+		if watchG and bhpCtx[g.id] ~= nil then
+			local st = statOf(g)
+			local ms = watchG()
+			st.ctxMs = bhpCtx[g.id].ms or 0
+			st.ms = type(ms) == "number" and ms or (st.ctxMs + (st.legMs or 0))
+		end
+	end
+	-- the BHP groups' searches of this recalculation (the logging policy):
+	-- one record entry a group, one warn for the legs that went to the
+	-- game's search, one info line when slow
+	local bhpTotal = nil
+	if #bhpOrder > 0 then
+		local okN, t = pcall(model.noteBhpSearch, m, bhpOrder, bhpCtx, bhpStat)
+		if okN and type(t) == "table" then bhpTotal = t end
+	end
+	-- the standard groups' platforms (spec 5.8, 8.1): one entry a group;
+	-- their ms with the BHP groups' one info line when slow
+	pcall(model.noteVanillaPlatforms, m, vanOrder, vanStat, bhpTotal)
+	if roundBudget.over > 0 then
+		read.log("roundbudget", string.format("BHP platforms: %d standard lines kept their leg-by-leg platforms "
+			.. "(more than %d pairs to ask in one recalculation)", roundBudget.over, model.ROUND_PAIRS_ALL), "info",
+			{ over = roundBudget.over, limit = model.ROUND_PAIRS_ALL }, true)
+	end
+	-- the waypoints of the BHP groups not built as they are now (spec 4.5
+	-- 1: worked out with their ways, for the stop list's numbers, 4.5 10),
+	-- once a way: also for a group changed since its ways were searched
+	-- (its key the same: another number of buses)
+	local planned = false
+	for _, g in ipairs(m.state.groups) do
+		local okW, did = pcall(model.planWaypoints, m, g)
+		if not okW then
+			read.log("model:waypoints", "working out a BHP group's waypoints failed: " .. tostring(did), "warn",
+				{ what = "planWaypoints (its numbers count none)", group = g.id, got = tostring(did) })
+		elseif did then
+			planned = true
+		end
+	end
+	-- (refreshLive's text: the numbers they change are drawn again, the
+	-- carry-over of stages 7 and 8)
+	if planned then m.wpPlanRev = (m.wpPlanRev or 0) + 1 end
+	-- the build's check ends with this search of the ways: the legs not
+	-- searched again, and one warn line for those off the plan
+	if m.wayCheck then pcall(model.finishWayCheck, m, "notSearched") end
+	-- (an order worked out again by BHP's costs is something new too: the
+	-- map works its lines out again)
+	if asked > 0 or ordered > 0 then m.vrev = (m.vrev or 0) + 1 end
+	-- the other lines' ways (spec 11.29 2), on the lines tab only
+	local others = model.prepareOtherWays(m)
+	-- the slow searches of this recalculation: one line (the logging
+	-- policy: no line a search)
+	if read.slowReport then pcall(read.slowReport, "ways") end
+	-- (something new to draw: an order worked out again by BHP's costs, or
+	-- waypoints worked out, which change the stop list's numbers)
+	return asked > 0 or ordered > 0 or others or planned
+end
+
+------------------------------------------------------------------------
+-- the other lines along their streets (spec 11.29 2)
+------------------------------------------------------------------------
+
+-- The player's bus and tram lines that are no group's (the user's choice B: not
+-- drawn on the stops tab, along the streets on the lines tab; the first
+-- spec's "手で引いた路線＝灰色の細い線（触らない）"): { { line, info
+-- (read.lines'), mode ("bus" / "tram", present.lineMode), groups (its stops'
+-- station groups in order), key (what its ways are kept by: mode, line,
+-- groups) } }, by line id. Trains, ships and planes are not drawn (bhp's
+-- choice: the map is the buses' and trams'). Pure Lua: the map's draw asks
+-- it.
+function model.otherLines(m)
+	local out = {}
+	if type(m) ~= "table" or type(m.snap) ~= "table" or type(m.state) ~= "table" then return out end
+	local ours = {}
+	for _, g in ipairs(m.state.groups or {}) do
+		for _, l in ipairs(g.lines or {}) do ours[l] = true end
+	end
+	for line, info in pairs(m.snap.lines or {}) do
+		if not ours[line] and type(info) == "table" then
+			local mode = present.lineMode(info.veh, info.stops)
+			if mode == "bus" or mode == "tram" then
+				local groups = {}
+				if type(info.groups) == "table" then
+					for i, gr in ipairs(info.groups) do groups[i] = gr end
+				else
+					for i, q in ipairs(type(info.points) == "table" and info.points or {}) do groups[i] = q.group end
+				end
+				local parts = {}
+				for i, gr in ipairs(groups) do parts[i] = tostring(gr) end
+				out[#out + 1] = { line = line, info = info, mode = mode, groups = groups,
+					key = table.concat({ mode, tostring(line), table.concat(parts, ",") }, "|") }
+			end
+		end
+	end
+	table.sort(out, function(a, b) return tostring(a.line) < tostring(b.line) end)
+	return out
+end
+
+-- Asks the base game's path search for the other lines' ways not asked
+-- yet (model.searchLine, as a built group's: from the vehicle nodes the
+-- line gives its stops, read.lineNodes), kept in m.otherVlines by
+-- model.otherLines' key, so a redraw searches nothing; the lines read
+-- again (another key) are asked again. Only on the lines tab: the stops
+-- tab does not draw them, so a town opened there asks once the tab is
+-- switched. m.otherWays: what was searched, for the e2e's state.otherWays
+-- (lines, legs, found, none, ms, at; at changes only when something was
+-- searched). Main thread (model.prepareWays). Returns whether something
+-- was asked.
+function model.prepareOtherWays(m)
+	if type(m) ~= "table" or m.tab == "stops" or not m.vanillaOn then return false end
+	m.otherVlines = m.otherVlines or {}
+	local t0 = read.clockNow and read.clockNow() or nil
+	local asked, searchMs = 0, 0
+	local stat = { lines = 0, legs = 0, found = 0, none = 0 }
+	for _, o in ipairs(model.otherLines(m)) do
+		if m.otherVlines[o.key] == nil and #o.groups >= 2 then
+			local vl = model.searchLine(o.mode, o.groups, #o.groups, o.line)
+			m.otherVlines[o.key] = vl
+			asked = asked + 1
+			for _, lg in ipairs(vl.legs or {}) do searchMs = searchMs + (tonumber(lg.ms) or 0) end
+		end
+		local vl = m.otherVlines[o.key]
+		if vl then
+			stat.lines = stat.lines + 1
+			for _, lg in ipairs(vl.legs or {}) do
+				stat.legs = stat.legs + 1
+				if lg.source == "vanilla" then stat.found = stat.found + 1 else stat.none = stat.none + 1 end
+			end
+		end
+	end
+	if asked == 0 then return false end
+	local t1 = read.clockNow and read.clockNow() or nil
+	-- (no clock: the searches' own times, read.findPath's ms)
+	stat.ms = math.floor(((t0 and t1) and (t1 - t0) * 1000 or searchMs) + 0.5)
+	stat.at = t1
+	stat.asked = asked
+	m.otherWays = stat
+	m.otherWaysRev = (m.otherWaysRev or 0) + 1
+	-- the time a town's other lines take is measured, not known: above
+	-- 200 ms they should be asked a line a frame (spec 11.29 2)
+	if stat.ms and stat.ms > 200 and read.log then
+		read.log("otherways", string.format("other lines' ways took %d ms (%d lines, %d legs)", stat.ms, asked, stat.legs),
+			"info")
+	end
+	return true
+end
+
+-- What the lines tab's map draws of the other lines: { { line, name, leg (i:
+-- from its i-th stop to the next, the last back to the first), points, sides
+-- (roads.stepsWay), edges, source } }, a leg on the streets only (the base
+-- game's search found it: "vanilla"; a tram line's with TRAM alone, spec 3.3
+-- 【補った点 14】). A leg with no way found, or not asked, is not drawn: no straight
+-- line across the streets (the user: a straight line that ignores the streets
+-- is not wanted). A stop whose place was not read ends no leg. {} on the
+-- stops tab.
+function model.otherLineDraws(m)
+	local out = {}
+	if type(m) ~= "table" or m.tab == "stops" or type(m.otherVlines) ~= "table" then return out end
+	for _, o in ipairs(model.otherLines(m)) do
+		local vl = m.otherVlines[o.key]
+		if vl then
+			local at = {}
+			for _, q in ipairs(type(o.info.points) == "table" and o.info.points or {}) do
+				if q.group ~= nil and at[q.group] == nil and type(q.x) == "number" and type(q.y) == "number" then
+					at[q.group] = { x = q.x, y = q.y }
+				end
+			end
+			local n = #o.groups
+			for i, lg in ipairs(vl.legs or {}) do
+				local a, b = at[o.groups[i]], at[o.groups[i % n + 1]]
+				if a and b and lg.source == "vanilla" then
+					-- (a way on no street the window read is a straight line
+					-- from stop to stop: not drawn either)
+					local w = roads.stepsWay(m.streetById, lg.steps, a, b)
+					if w and #w.points >= 2 and type(w.edges) == "table" and #w.edges > 0 then
+						out[#out + 1] = { line = o.line, name = o.info.name, leg = i, points = w.points, sides = w.sides,
+							edges = w.edges, source = lg.source }
+					end
+				end
+			end
+		end
+	end
+	return out
+end
+
+------------------------------------------------------------------------
+-- one-way streets (spec 11.28, D-20261208-10)
+------------------------------------------------------------------------
+
+-- The one-way streets of the group's first line (oneway.blockers): the
+-- streets of its legs as the window works them out (model.routeInfo's
+-- legs[1]: the game line's own ways for a built group) and the streets its
+-- game line's waypoints are on (model.refreshLive's read). Sorted ids.
+-- A leg not asked of the base game yet (pending) gives none.
+-- A BHP group (spec 5.5, 4.5 11.36): its legs are BHP's ways (the lane
+-- graph's street edges; a leg the graph missed, the game's search), and
+-- the game line's waypoints are left out: the build puts BHP's own on its
+-- way in place of every one of them (4.5 1), so they are not where it runs.
+-- (A built tram group without the mark runs by its game line: they count.)
+-- So for a group back from BHP to Vanilla (plan.routeBackToVanilla): its
+-- build takes them all off (4.5 8; the carry-over of stage 7).
+function model.oneWay(m, g)
+	if type(m) ~= "table" or type(g) ~= "table" then return {} end
+	local ok, info = pcall(model.routeInfo, m, g)
+	if not ok then
+		read.log("model:onewayroute", "the group's ways for its one-way streets failed: " .. tostring(info), "warn",
+			{ what = "routeInfo (none taken as one-way)", group = g.id, got = tostring(info) })
+	end
+	local legs = ok and info and info.legs and info.legs[1] or {}
+	local wp = not model.ownWays(m, g) and not planMod.routeBackToVanilla(g) and m.live and m.live.wpStreets
+		and m.live.wpStreets[g.id] or nil
+	return oneway.blockers(legs, m.streetById, wp)
+end
+
+-- Whether "両回りループ" cannot be chosen for the group: its first line runs
+-- on a one-way street (the user's answer to question 1, A: any one-way
+-- street of the legs or the waypoints). A group that is a loop both ways
+-- already keeps it, the button grey (bhp's choice); the player turns it
+-- into a loop one way by pressing that.
+function model.kindBlocked(m, g)
+	return #model.oneWay(m, g) > 0
+end
+
+-- The kind buttons the group cannot take now, { [value] = reason }, nil
+-- when none (the card's segment draws them grey, BHP-61; setKind and the
+-- e2e's kind refuse them):
+-- - both loops while the group is short of stops for one (spec 11.38, the
+--   user: the loop buttons should be disabled then;
+--   plan.loopNeed). A group that is a loop already keeps it, grey; the
+--   player turns it into an out-and-back by pressing that.
+-- - the loop both ways on a one-way street (spec 11.28, kindBlocked).
+-- Both on the loop both ways: the stops' reason first (adding stops is
+-- the first thing to do; bhp's choice), the one-way one under it, so the
+-- sentence on the yellow streets its hover draws stays.
+function model.kindRefused(m, g)
+	if type(m) ~= "table" or type(g) ~= "table" then return nil end
+	local out = nil
+	if planMod.loopNeed(m.state, g) > 0 then
+		local why = T(g.noHub and "BHP_TIP_KIND_NEED_STOPS_NOHUB" or "BHP_TIP_KIND_NEED_STOPS")
+		out = { loop1 = why, loop = why }
+	end
+	if model.kindBlocked(m, g) then
+		out = out or {}
+		local oneway = T("BHP_TIP_KIND_ONEWAY")
+		out.loop = out.loop and (out.loop .. "\n" .. oneway) or oneway
+	end
+	return out
+end
+
+-- What the build button tells of the loops it leaves out for want of
+-- stops (spec 11.38 2, plan.shortLoops): label, the first one's
+-- "{group}: 停留所があと {n} つ要ります" (BHP_BUILD_NEED_STOPS), for
+-- when nothing else is to build; tip, every one's on a line of its own,
+-- for the button's tooltip. The name is whole in both. nil, nil when none.
+function model.needStops(m)
+	if type(m) ~= "table" then return nil, nil end
+	local short = planMod.shortLoops(m.state)
+	if #short == 0 then return nil, nil end
+	local function line(s, name)
+		return T("BHP_BUILD_NEED_STOPS", { group = name, n = s.need })
+	end
+	local lines = {}
+	for i, s in ipairs(short) do lines[i] = line(s, tostring(s.group.name or s.group.id)) end
+	return lines[1], table.concat(lines, "\n")
+end
+
+-- The one-way streets the lines tab's map draws now, and its legend names
+-- (the user, 2026-12-09, during a test play: only while the mouse is on the
+-- 両回りループ button): those of the group whose button it is on
+-- (m.onewayHover, controls.kindHover; model.oneWay), the current group or
+-- not (the user's choice (a), 2026-12-09: the button's tooltip says they are
+-- shown); none on the stops tab or with the mouse off every button. Sorted
+-- ids.
+function model.onewayDrawn(m)
+	if type(m) ~= "table" or m.tab == "stops" or type(m.state) ~= "table" then return {} end
+	if m.onewayHover == nil then return {} end
+	local g = planMod.group(m.state, m.onewayHover)
+	if not g then return {} end
+	return model.oneWay(m, g)
+end
+
+-- Whether some group's first line runs on a one-way street (the legend
+-- keeps the One-way entry's room then, whichever button the mouse is on,
+-- so its lines do not change as it comes and goes)
+function model.anyOneWay(m)
+	if type(m) ~= "table" or type(m.state) ~= "table" or type(m.state.groups) ~= "table" then return false end
+	for _, g in ipairs(m.state.groups) do
+		if #model.oneWay(m, g) > 0 then return true end
+	end
+	return false
+end
+
+function model.orders(m, g)
+	return model.routeInfo(m, g).orders
+end
+
+-- The stop ids of the group in the order its list shows (the out-and-back's
+-- way out, the loop's clockwise line).
+function model.orderIds(m, g)
+	local ids = {}
+	for _, s in ipairs(model.orders(m, g)[1] or {}) do ids[#ids + 1] = s.id end
+	return ids
+end
+
+function model.length(m, g)
+	return model.routeInfo(m, g).lengths[1] or 0
+end
+
+-- The buses and the trams on sale that the planner can buy (read.buses,
+-- track.tramChoices), read again when the year has changed since the last
+-- read (1910 brings the electric trams). Asked only while no consist of the
+-- kind runs in the game, to pick the quietest (spec 11.59): they walk the
+-- whole model list, so main thread only and once a year, a list that could
+-- not be read too (m.busesErr, m.tramsErr: why; the warn is game_read's).
+function model.refreshBuses(m)
+	if m.buses and m.busYear == m.year then return end
+	m.buses, m.busesErr = read.buses()
+	m.busYear = m.year
+end
+function model.refreshTrams(m)
+	if m.trams and m.tramYear == m.year then return end
+	m.trams, m.tramsErr = read.trams()
+	m.tramYear = m.year
+end
+
+-- The list of a kind none of which runs in the game (spec 11.59,
+-- D-20261217-02): the quietest model on sale as its one row, and the models
+-- it was picked from, the quietest first; {} and nil with none on sale, or
+-- when the models could not be read (a part of them may lack the quietest).
+local function saleList(m, kind, info)
+	local models, err
+	if kind == "tram" then
+		model.refreshTrams(m)
+		models, err = m.trams, m.tramsErr
+	else
+		model.refreshBuses(m)
+		models, err = m.buses, m.busesErr
+	end
+	if err then return {}, nil end
+	local quiet = consistMod.quietest(models)
+	local row = consistMod.saleRow(quiet[1], info, T)
+	if not row then return {}, nil end
+	return { row }, quiet
+end
+
+-- The consists the planner buys (spec 3.5 6, 3.7, 11.11; consist.lua):
+-- the bus and the tram consists running on the player's lines, read from
+-- the game at the open, after a purchase or a replacement (force), and
+-- every CONSIST_EVERY seconds while the window is open (the whole game's
+-- vehicles: less often than the town's every 2 s). The choice is kept while
+-- its consist is listed, else chosen again (consist.choose: the town's
+-- groups by their number). A kind with no consist running has the quietest
+-- model on sale as its one row, chosen (saleList, spec 11.59), unless a
+-- vehicle could not be read: it may be the one running. Not saved, not in
+-- the history. Main thread only.
+--   m.consists = { bus = { list, chosen, why, group, candidates }, tram = ...,
+--     readErr }   (candidates: the models on sale, with such a row only)
+-- Returns whether the lists or the choices changed.
+model.CONSIST_EVERY = 10
+local refreshConsistsNow
+function model.refreshConsists(m, force)
+	-- a failure here must not keep the window from opening or drawing:
+	-- the lists stay as they were, the error in readErr (state.consists)
+	local ok, changed = pcall(refreshConsistsNow, m, force)
+	if ok then return changed end
+	read.log("consists:" .. tostring(changed), "consists not worked out: " .. tostring(changed))
+	local c = type(m.consists) == "table" and m.consists or {}
+	for _, kind in ipairs({ "bus", "tram" }) do
+		if type(c[kind]) ~= "table" then c[kind] = { list = {}, why = "empty" } end
+	end
+	c.readErr = { n = 1, first = tostring(changed) }
+	m.consists = c
+	return false
+end
+refreshConsistsNow = function(m, force)
+	local now = model.now()
+	if not force and m.consistsAt and now and now - m.consistsAt < model.CONSIST_EVERY then return false end
+	m.consistsAt = now
+	local okR, vs, errs = pcall(read.consistVehicles)
+	if not okR or type(vs) ~= "table" then
+		errs = { n = 1, first = tostring(vs) }
+		vs = {}
+	end
+	local function info(id) return read.modelInfo(id) end
+	local lists = consistMod.collect(vs, info, T)
+	local byLine = {}
+	for _, v in ipairs(vs) do
+		byLine[v.line] = byLine[v.line] or {}
+		table.insert(byLine[v.line], v)
+	end
+	-- the town's groups by their number (the user: the lower number first)
+	local groups = {}
+	for _, g in ipairs(m.state and m.state.groups or {}) do groups[#groups + 1] = g end
+	table.sort(groups, function(a, b) return (tonumber(a.id) or 0) < (tonumber(b.id) or 0) end)
+	local old = m.consists or {}
+	local out = { readErr = (type(errs) == "table" and (errs.n or 0) > 0) and { n = errs.n, first = errs.first } or nil }
+	local unread = out.readErr or consistMod.unread(vs, info)
+	local sig = {}
+	for _, kind in ipairs({ "bus", "tram" }) do
+		local candidates = nil
+		if #lists[kind] == 0 then
+			if unread then out.readErr = unread else lists[kind], candidates = saleList(m, kind, info) end
+		end
+		local gs = {}
+		for _, g in ipairs(groups) do
+			local gv = {}
+			for _, line in ipairs(g.built and g.lines or {}) do
+				for _, v in ipairs(byLine[line] or {}) do
+					if v.kind == kind then gv[#gv + 1] = v end
+				end
+			end
+			gs[#gs + 1] = { id = g.id, vehicles = gv }
+		end
+		local prev = old[kind]
+		local c = consistMod.choose(lists[kind], gs,
+			prev and prev.chosen and { key = prev.chosen, why = prev.why, group = prev.group } or nil)
+		for _, row in ipairs(lists[kind]) do
+			-- what the replace dialog says it costs (read here, on the main
+			-- thread: the recipes cannot ask the game)
+			row.price = consistMod.price(row.models, info)
+			sig[#sig + 1] = row.key .. "x" .. row.count
+		end
+		if c.why == "quietest" and not (prev and prev.why == "quietest" and prev.chosen == c.key) then
+			pcall(trace.add, "consists.quietest", { kind = kind, year = m.year, n = #candidates, id = candidates[1].id,
+				noise = candidates[1].noise })
+		end
+		out[kind] = { list = lists[kind], chosen = c.key, why = c.why, group = c.group, candidates = candidates }
+		sig[#sig + 1] = kind .. "=" .. tostring(c.key)
+	end
+	m.consists = out
+	local key = table.concat(sig, ";")
+	if key == m.consistsKey then return false end
+	m.consistsKey = key
+	m.consistsRev = (m.consistsRev or 0) + 1
+	return true
+end
+
+-- The consist row chosen for kind ("bus" or "tram"), nil when its list is
+-- empty (or not read).
+function model.chosen(m, kind)
+	local c = m.consists and m.consists[kind]
+	if not c then return nil end
+	return consistMod.find(c.list, c.chosen)
+end
+
+-- The player's choice in the lines tab's foot: key of the kind's list.
+-- Buys nothing; no Undo, no "changed" (spec 3.5 6). false when the key is
+-- not listed.
+function model.chooseConsist(m, kind, key)
+	local c = m.consists and m.consists[kind]
+	if not c or not consistMod.find(c.list, key) then return false end
+	-- (the quietest on sale is its list's one row: nothing to choose)
+	if c.chosen == key and (c.why == "user" or c.why == "quietest") then return false end
+	c.chosen, c.why, c.group = key, "user", nil
+	m.consistsRev = (m.consistsRev or 0) + 1
+	return true
+end
+
+-- Whether the tram consist chosen needs the catenary (spec 5.6, 11.12): a
+-- model of it runs on ELECTRIC_TRAM alone. With no tram running in the
+-- game the one chosen is the quietest on sale (spec 11.59), and its
+-- catenary is put up as any other's. false with the list empty (none on
+-- sale, or not read): nothing is bought then, so nothing needs the
+-- catenary put up for it.
+function model.consistWire(m)
+	local row = model.chosen(m, "tram")
+	return row ~= nil and row.needsWire == true
+end
+
+-- The streets of line k of a group with tram track but no catenary on the
+-- legs the TRAM search found, or of BHP's own way for a group not built
+-- or changed (model.lineTramLegs; model.builtTram's noWire for that line,
+-- whatever consist is chosen): "1 編成増やす" and "入れ替え" buy none that
+-- needs the catenary while any is left (spec 3.7). Not a construction's
+-- own street (con: the hub station's): the planner cannot lay it again
+-- (track.reserve, BHP-12), so it is no street to put the catenary on
+-- (spec 5.6: the hub's is the station's rebuild).
+function model.noWireOf(m, g, k)
+	local out, seen = {}, {}
+	for _, lg in ipairs(model.lineTramLegs(m, g, k)) do
+		if wireLeg(lg) then
+			for _, id in ipairs(lg.w.edges) do
+				local e = m.streetById and m.streetById[id]
+				if e and not seen[e] and e.con ~= true and track.satisfies(e.track or "none", "plain")
+					and not track.satisfies(e.track or "none", "electric") then
+					seen[e] = true
+					out[#out + 1] = e
+				end
+			end
+		end
+	end
+	return out
+end
+
+-- The streets line k of tram group g gets the catenary on before + or
+-- 入れ替え buys (spec 3.7, 5.6, 11.12; lineRows[].wire counts them): its
+-- route's streets with track but no catenary (model.noWireOf) and the
+-- group's ways to the depot and to turn back with track but no catenary
+-- (model.track's extraPlain; extra for a group not built: what the build
+-- lays). Streets once each; {} when the consist chosen runs without it.
+function model.wireStreets(m, g, k)
+	local out, seen = {}, {}
+	if planMod.mode(g) ~= "tram" or not model.consistWire(m) then return out end
+	local function add(e)
+		if not seen[e] then
+			seen[e] = true
+			out[#out + 1] = e
+		end
+	end
+	for _, e in ipairs(model.noWireOf(m, g, k)) do add(e) end
+	local tg = model.track(m).groups[g.id]
+	for _, e in ipairs(tg and tg.extraPlain or {}) do add(e) end
+	for _, e in ipairs(tg and tg.extra or {}) do
+		if track.satisfies(e.track or "none", "plain") and not track.satisfies(e.track or "none", "electric") then add(e) end
+	end
+	return out
+end
+
+-- Whether the build buys no trams for group g although it would (spec 3.7,
+-- 4.5): the consist chosen needs the catenary and the group's streets lack
+-- it: laid without it (before 1910), or a street of it failed. Asked once
+-- its track is laid.
+function model.wireBlock(m, g)
+	local row = model.chosen(m, "tram")
+	if not row or not row.needsWire then return false end
+	if model.trackWanted(m) ~= "electric" then return true end
+	-- the hub's station has tram track without the catenary and keeps it
+	-- (cannot be rebuilt, or its rebuild failed, spec 5.6, 11.12): the
+	-- trams that stop there cannot run on it
+	if model.hubNoWire(m) and not g.noHub and not g.start then return true end
+	-- a street of its own route the catenary could not be put on (not the
+	-- way to the depot or to turn back: the trams run the route)
+	local own = {}
+	local tg = model.track(m).groups[g.id]
+	for _, e in ipairs(tg and tg.streets or {}) do own[track.pairKey(e.node0, e.node1)] = true end
+	for _, f in ipairs(model.trackFailed(m, g.id)) do
+		if own[track.pairKey(f.street.node0, f.street.node1)] then return true end
+	end
+	return false
+end
+
+-- The empty list's sentence of a kind.
+local function emptyText(kind)
+	return T(kind == "tram" and "BHP_NO_TRAM_CONSIST" or "BHP_NO_BUS_CONSIST")
+end
+
+-- The text of a consist row for the tooltips (spec 3.5 6), or the empty
+-- list's sentence.
+function model.consistText(m, kind)
+	local row = model.chosen(m, kind)
+	if row then return row.label end
+	return emptyText(kind)
+end
+
+-- The vehicles button's tooltip of a group with no lines (spec 3.6): the
+-- consist chosen and "× {n}" ("× {n} × 2 方向" both ways), or the empty
+-- list's sentence.
+function model.vehicleTip(m, g)
+	local kind = planMod.mode(g)
+	local row = model.chosen(m, kind)
+	if not row then return model.consistText(m, kind) end
+	local key = (kind == "tram" and "BHP_VEH_TRAM" or "BHP_VEH") .. (g.kind == "loop" and "_LOOP" or "")
+	return T(key, { consist = row.label, n = g.veh })
+end
+
+-- The "to buy" row's tooltip of a kind ("bus", "tram"): "{consist} × {n}"
+-- (spec 3.5 4). nil when the kind buys none.
+function model.buyTip(m, kind, n)
+	n = n or model.toBuy(m)[kind]
+	if not n or n <= 0 then return nil end
+	local row = model.chosen(m, kind)
+	if not row then return nil end
+	return T(kind == "tram" and "BHP_TIP_BUY_MODEL_TRAM" or "BHP_TIP_BUY_MODEL_BUS", { consist = row.label, n = n })
+end
+
+-- The stops placement option i counts (coverage.options): the stops it
+-- builds on (optionBase: the town's, and the plan's placed since, not the
+-- excluded ones) and its new ones, together. For the e2e's coverstat; nil for no such option.
+-- base: optionBase(m) when the caller has it already (it weighs every
+-- stop, so it is made once for all three options).
+function model.optionStops(m, i, base)
+	local o = m.options and m.options[i]
+	if not o then return nil end
+	local out = {}
+	for _, s in ipairs(base or optionBase(m)) do out[#out + 1] = s end
+	for _, c in ipairs(o.stops or {}) do out[#out + 1] = c end
+	return out
+end
+
+function model.optionBase(m)
+	return optionBase(m)
+end
+
+function model.coverageShare(m)
+	local act = {}
+	for _, s in ipairs(m.state.stops) do
+		if not s.excluded then act[#act + 1] = s end
+	end
+	return coverage.share(m.buildings, act)
+end
+
+-- What the tabs' row shows (spec 11.14, 11.16): the percent of the town's
+-- buildings the stops not excluded reach, by count, and the people they
+-- reach of the town's (the homes' residents, their capacity when not
+-- read: by), { pct, hit, n, people, total, by } (coverage.summary).
+-- Worked out on each draw (pure Lua, no game read), so it follows the plan
+-- before "Build lines", as the coverage did.
+function model.coverage(m)
+	local act = {}
+	for _, s in ipairs(m.state.stops) do
+		if not s.excluded then act[#act + 1] = s end
+	end
+	local c = coverage.summary(m.buildings, act)
+	c.by = m.peopleBy or "capacity"
+	return c
+end
+
+------------------------------------------------------------------------
+-- actions (each saves the plan when it changed)
+------------------------------------------------------------------------
+
+-- The tabs of the right side: the stops (the placement options, the
+-- excluded stops, placing) and the lines (the hub, the groups, building).
+model.TABS = { stops = true, lines = true }
+
+-- Another tab (not a change of the plan: no Undo step). Returns whether it
+-- changed.
+function model.setTab(m, tab)
+	if not model.TABS[tab] or m.tab == tab then return false end
+	m.tab = tab
+	m.menu = nil
+	-- (the waypoint rows' and marks' with it: model.waypointMarks' hot)
+	m.wpMenu, m.wpHover = nil, nil
+	-- the lines tab's 両回りループ is gone with its tab: its Exited may not
+	-- come (model.onewayDrawn)
+	m.onewayHover, m.onewayLeaving = nil, nil
+	return true
+end
+
+-- The sentence of what was done last (tab: the tab it was done in, by
+-- default the open one; the build's in the lines tab, placing's in the
+-- stops tab), by kind (D-20261208-06 10: no sentence row under the tabs
+-- any more; spec 6.3):
+--   "edit" (the default): an edit's answer (Undo's history); not shown.
+--   "progress": a press still running; shown as the label of the button
+--     pressed (m.progress.button: "place" for the stops tab, "build" for
+--     the lines tab, also when + or 入れ替え was pressed: those are icons
+--     with no label), which is greyed while it runs.
+--   "done": a press that ended as asked; not shown (the build's cost goes
+--     on its button, model.builtLabel).
+--   "fail", "partial": a press that did nothing, or only part of it;
+--     shown in base's dialog with "閉じる" only (D-20261208-06 追記 2 の 1
+--     = A): m.dialog { kind, text, tab, seq }, a new seq each time, which
+--     the window opens once (ui.lua showDialog).
+-- m.message (the e2e's state.message) keeps the sentence of every kind.
+model.SAY_KINDS = { edit = true, progress = true, done = true, fail = true, partial = true }
+function model.say(m, text, tab, kind)
+	kind = model.SAY_KINDS[kind] and kind or "edit"
+	m.message = text
+	m.messageTab = tab or m.tab
+	m.messageKind = kind
+	if kind == "progress" then
+		m.progress = { text = text, button = (m.messageTab == "stops") and "place" or "build" }
+	else
+		m.progress = nil
+	end
+	if kind == "fail" or kind == "partial" then
+		m.dialogSeq = (m.dialogSeq or 0) + 1
+		m.dialog = { kind = kind, text = text, tab = m.messageTab, seq = m.dialogSeq }
+	end
+end
+
+-- The label of the "路線を作る" button once a build ended, until the next
+-- change (D-20261208-06 追記 2 の 2): "作成済み（$n）" with what the build
+-- cost, "作成済み" when the money could not be read. nil when there is
+-- none (no build since the last change).
+function model.builtLabel(m)
+	local b = m.built
+	if type(b) ~= "table" then return nil end
+	-- (nothing spent, or the money read the same: no "$0"; review)
+	if type(b.cost) == "number" and b.cost > 0 then return T("BHP_BUILT_COST", { cost = present.money(b.cost) }) end
+	return T("BHP_BUILT_DONE")
+end
+
+-- The legs' key of every tram group on 標準 (spec 11.52 1: the groups
+-- whose legs an edit or a placing changes are marked): each line's stops
+-- in the order it runs them (route.lineStops of routeInfo's orders: the
+-- placed stops; the hub only when the line stops there) with where they
+-- are. A group that does not stop at the hub keeps its key when the hub
+-- moves. { [gid] = key }.
+local function standardLegKeys(m)
+	local keys = {}
+	for _, g in ipairs(type(m.state) == "table" and type(m.state.groups) == "table" and m.state.groups or {}) do
+		if type(g) == "table" and planMod.mode(g) == "tram" and planMod.tramMode(g) == weights.VANILLA then
+			local okK, key = pcall(function()
+				local hub = model.groupHub(m, g)
+				local lines = {}
+				for k, order in ipairs(model.routeInfo(m, g).orders or {}) do
+					local list = {}
+					for i, st in ipairs(route.lineStops(g.kind, hub, order, g.noHub)) do
+						list[i] = string.format("%s@%.1f,%.1f", st == hub and "hub" or tostring(st.id),
+							tonumber(st.x) or 0, tonumber(st.y) or 0)
+					end
+					lines[k] = table.concat(list, ";")
+				end
+				return table.concat(lines, "|")
+			end)
+			if okK then keys[g.id] = key end
+		end
+	end
+	return keys
+end
+
+model.standardLegKeys = standardLegKeys
+
+-- Marks the tram groups on 標準 whose legs' key (standardLegKeys) is not
+-- the one of before (spec 11.52 1): g.autoCustom, and op for the record.
+local function markAutoCustom(m, before, op)
+	local after = standardLegKeys(m)
+	for _, g in ipairs(m.state.groups) do
+		local was, now = before[g.id], after[g.id]
+		if was ~= nil and now ~= nil and was ~= now then
+			g.autoCustom, g.autoCustomBy = true, op or "edit"
+		end
+	end
+end
+
+local placeFor
+
+-- op: the edit's name for the record (spec 11.52: route.set's op when the
+-- edit's group is switched to カスタム by itself); nil "edit".
+function model.act(m, label, fn, op)
+	if model.isBusy(m) then return false end
+	-- the tram groups on 標準 before the edit (spec 11.52 1): one whose legs
+	-- it changes gets the mark, judged by model.applyAutoCustom
+	local legKeys = standardLegKeys(m)
+	-- the first group a change leaves when it empties the plan
+	-- (plan.pruneEmpty's #1) is a tram when the town has a tram depot (spec
+	-- 11.22). Given to the plan for the change only: set after commit kept
+	-- the state before and taken away before it is saved, so neither the
+	-- save nor the Undo history has it
+	local first = model.firstMode(m)
+	-- the last route chosen, for a group the change makes (plan.newRoute):
+	-- given and taken away as firstMode, kept by the window (m.routeLast)
+	-- where a stop that comes into a line goes, whatever change brings it
+	-- (plan.tidyOrders), and what was worked out for it
+	local puts = {}
+	local changed = planMod.commit(m.history, m.state, label, function(st)
+		st.firstMode, st.routeLast = first, m.routeLast
+		st.placeOf = function(g, others, s) return placeFor(m, puts, g, others, s) end
+		local ok, r = pcall(fn, st)
+		st.firstMode, st.routeLast, st.placeOf = nil, nil, nil
+		if not ok then error(r, 0) end
+		return r
+	end)
+	if changed then
+		-- a place still to be set is the last edit's only
+		model.closeInserts(m, "edited")
+		model.noteInserts(m, puts)
+		m.built = nil
+		-- the notice of a switch to カスタム is until the next edit (spec
+		-- 11.52 5)
+		m.autoNote = nil
+		-- the groups on 標準 whose legs the edit changed get the mark (spec
+		-- 11.52 1): in the state, so the Undo copy after it has it and the
+		-- one before has not (an Undo brings back 標準 with no mark)
+		markAutoCustom(m, legKeys, op)
+		-- a mark's menu is for the marks as they were
+		m.wpMenu = nil
+		-- a stop to place still without a street is tried again at the
+		-- next live read (model.replanLost)
+		m.replanTried = nil
+		model.say(m, label)
+		model.refreshOptions(m)
+		model.save(m)
+	end
+	return changed
+end
+
+local function stopLabel(m, id)
+	local s = planMod.stop(m.state, id)
+	return s and s.name or tostring(id)
+end
+local function groupLabel(m, gid)
+	local g = planMod.group(m.state, gid)
+	return g and g.name or tostring(gid)
+end
+
+-- Where stop s goes into group g's line, the game's order of others kept
+-- (route.insertEval; BUG.md BHP-115): the place that adds least by what the
+-- automatic order weighs (model.orderDist): BHP's costs (t, made by
+-- model.fillOrderCosts) or the streets' metres (t nil, or with no costs).
+-- watch: a stopwatch started before. Returns the place and the record:
+-- paths' insertEval and the debug entry "route.insert" { group, kind,
+-- stop, orderBy ("bhp" or nil), costWhy (a BHP group's costs not made:
+-- why), route.insertRecord's, order (the ids before), ms }.
+local function insertPlace(m, g, others, s, t, watch)
+	local hub = model.groupHub(m, g)
+	local stops, ids = { s }, {}
+	for i, x in ipairs(others) do stops[#stops + 1], ids[i] = x, tostring(x.id) end
+	local ot = type(t) == "table" and type(t.cost) == "table" and t or nil
+	local at, ev = route.insertEval(g.kind, hub, others, s, model.orderDist(m, g, hub, stops, ot).both, g.noHub)
+	local rec = route.insertRecord(ev)
+	rec.group, rec.kind, rec.stop, rec.order = g.id, g.kind, s.id, table.concat(ids, ",")
+	rec.orderBy, rec.costWhy = ot and "bhp" or nil, type(t) == "table" and t.why or nil
+	local ms = watch()
+	rec.ms = type(ms) == "number" and math.floor(ms * 10 + 0.5) / 10 or nil
+	return at, rec
+end
+
+local function noteInsert(m, rec, pending)
+	m.insertEval = m.insertEval or {}
+	m.insertEval[rec.group] = rec
+	-- a place still to be set by BHP's costs is not the last word: one
+	-- entry a join (as the automatic order's, BHP-113)
+	rec.pending = pending or nil
+	if pending then return end
+	local data = {}
+	for k, v in pairs(rec) do data[k] = v end
+	pcall(trace.add, "route.insert", data, { level = "debug" })
+end
+
+-- Puts down the places still to be set by BHP's costs that will not be
+-- (why: "edited", "undone", "error"): the one by the metres is the last
+-- word, so it gets the join's one entry and no pending mark stays.
+local function closeInserts(m, why)
+	local list = m.insertPending
+	m.insertPending = nil
+	for _, p in ipairs(type(list) == "table" and list or {}) do
+		local rec = p.rec
+		if type(rec) == "table" and rec.pending then
+			rec.costWhy = why
+			noteInsert(m, rec, false)
+		end
+	end
+end
+model.closeInserts = closeInserts
+
+-- plan.tidyOrders' placeOf, for every edit (model.act): a stop that comes
+-- into a built group's line goes where it adds least (insertPlace). A
+-- group of BHP's own ways has no costs for the stop yet and they are worked
+-- out on the main thread only: its place by the streets' metres is for
+-- now, and model.settleInsert sets it by the costs in the join that draws
+-- the edit, so the player sees the one place. Never set again after that:
+-- a stop that moved later by itself would be a change nobody asked for.
+-- puts: gets { group, stop, rec, wait (for the costs) } for each.
+placeFor = function(m, puts, g, others, s)
+	local watch = read.stopwatch and read.stopwatch() or function() return nil end
+	local ok, at, r = pcall(insertPlace, m, g, others, s, nil, watch)
+	if not ok then
+		read.log("model:insert", "the place of a stop put into a line not worked out: " .. tostring(at), "warn",
+			{ what = "insertPlace (the stop at the end)", group = g.id, stop = s.id, got = tostring(at) })
+		return nil
+	end
+	puts[#puts + 1] = { group = g.id, stop = s.id, rec = r,
+		-- (no other stop: one place, whatever the costs)
+		wait = m.vanillaOn and #others > 0 and s.phys and model.ownWays(m, g) or nil }
+	return at
+end
+
+-- The edit is made: its places recorded, those for the costs kept for
+-- model.settleInsert.
+function model.noteInserts(m, puts)
+	local wait = {}
+	for _, p in ipairs(puts) do
+		if p.wait then wait[#wait + 1] = p end
+		noteInsert(m, p.rec, p.wait)
+	end
+	if #wait > 0 then m.insertPending = wait end
+end
+
+-- The menu's "put into the current group" (plan.join): an Undo step.
+function model.join(m, id)
+	m.menu = nil
+	return model.act(m, T("BHP_DID_JOIN", { stop = stopLabel(m, id), group = groupLabel(m, m.state.current) }),
+		function(st) return planMod.join(st, id) end, "join")
+end
+
+-- The places of the stops just put into lines of BHP's own ways, by BHP's
+-- costs (placeFor above), once: model.prepareWays calls it before the
+-- ways are worked out. No Undo step: the edit's takes the stop out
+-- whichever place it got. With no costs (no lane graph, an error) the
+-- place by the metres stays. Returns whether an order changed. Main thread.
+function model.settleInsert(m, ctxOf)
+	local list = m.insertPending
+	if type(list) ~= "table" then return false end
+	local moved, left = false, {}
+	for _, p in ipairs(list) do
+		local ok, did = pcall(function()
+			local g, s = planMod.group(m.state, p.group), planMod.stop(m.state, p.stop)
+			if not g or not s or type(g.order) ~= "table" or not planMod.inGroup(s, g.id) then return nil end
+			local watch = read.stopwatch and read.stopwatch() or function() return nil end
+			local others = planMod.orderOthers(m.state, g, s.id)
+			local t = nil
+			if model.ownWays(m, g) then
+				t = model.fillOrderCosts({}, g, model.groupHub(m, g), planMod.placedGroupStops(m.state, g.id), ctxOf)
+			end
+			local at, rec = insertPlace(m, g, others, s, t, watch)
+			local put = planMod.putAt(g, s.id, others, at)
+			noteInsert(m, rec, false)
+			return put
+		end)
+		if not ok then
+			read.log("model:insert", "the place of a stop put into a line not worked out by BHP's costs: " .. tostring(did),
+				"warn", { what = "settleInsert (its place by the streets' metres)", group = p.group, stop = p.stop,
+				got = tostring(did) })
+		end
+		if not ok or did == nil then left[#left + 1] = p end
+		moved = moved or (ok and did == true)
+	end
+	m.insertPending = left
+	closeInserts(m, "error")
+	if moved then model.save(m) end
+	return moved
+end
+
+-- The lines tab's menu "take it out of this group" (plan.leave): an Undo
+-- step.
+function model.leave(m, id)
+	m.menu = nil
+	return model.act(m, T("BHP_DID_LEAVE", { stop = stopLabel(m, id), group = groupLabel(m, m.state.current) }),
+		function(st) return planMod.leave(st, id) end, "leave")
+end
+
+local function nameNewGroups(m)
+	for _, g in ipairs(m.state.groups) do
+		if g.name:match("^#%d+$") then g.name = T("BHP_GROUP_NAME", { n = g.id + 1 }) end
+	end
+end
+
+function model.doubleClick(m, id)
+	m.menu = nil
+	-- the depots as they are now, so the first depot built with the window
+	-- open counts (spec 11.22), and the streets round it when they changed;
+	-- not while a build or a purchase runs (its steps read the streets):
+	-- then the depots read last decide
+	if not model.isBusy(m) and model.refreshDepots(m) then model.reloadStreets(m) end
+	local mode = model.firstMode(m)
+	return model.act(m, T("BHP_DID_NEWGROUP", { stop = stopLabel(m, id) }), function(st)
+		local ok = planMod.newGroupFrom(st, id, mode)
+		nameNewGroups(m)
+		return ok
+	end, "newGroup")
+end
+
+function model.exclude(m, id)
+	m.menu = nil
+	return model.act(m, T("BHP_DID_EXCLUDE", { stop = stopLabel(m, id) }), function(st) return planMod.exclude(st, id) end, "exclude")
+end
+
+function model.restore(m, id)
+	m.menu = nil
+	local hasLines = model.hasLines(m)
+	return model.act(m, T("BHP_DID_RESTORE", { stop = stopLabel(m, id) }),
+		function(st) return planMod.restore(st, id, hasLines) end, "restore")
+end
+
+function model.setHub(m, hub, name)
+	m.menu = nil
+	return model.act(m, T("BHP_DID_HUB", { name = name or "?" }), function(st) return planMod.setHub(st, hub) end, "hub")
+end
+
+-- A hub candidate's square on the lines tab's map: a terminal's makes the
+-- terminal itself the hub. A train station is shown on the map but is no
+-- hub to choose (the user, 2026-11-30; 783d407 made its square choose the
+-- stop near it): nothing changes, false. The list's 1 and 2 still choose a
+-- train station's stop or street stop at open (model.defaultHub, sync).
+function model.pickStation(m, c)
+	if type(c) ~= "table" or c.kind == "rail" then return false end
+	return model.setHub(m, { kind = "cand", id = c.id }, c.name)
+end
+
+function model.setCurrent(m, gid)
+	m.menu = nil
+	-- the map marks the current group's waypoints only: their menu goes,
+	-- and a waypoint row's hover (only the current group's lights a mark)
+	m.wpMenu, m.wpHover = nil, nil
+	return planMod.setCurrent(m.state, gid)
+end
+
+-- The group's "does not stop at the hub" toggle (plan.setNoHub): an Undo
+-- step; a built group becomes changed. on: true / false.
+function model.setNoHub(m, gid, on)
+	return model.act(m, T(on and "BHP_DID_NOHUB_ON" or "BHP_DID_NOHUB_OFF", { group = groupLabel(m, gid) }),
+		function(st) return planMod.setNoHub(st, gid, on) end, "noHub")
+end
+
+-- "Make it the hub" on a stop's menu: a terminal becomes the hub as the
+-- station it is (a candidate: its tram track, its mark), so it is the same
+-- hub as one chosen in the toolbar's list; a street stop as the stop.
+function model.stopToHub(m, s)
+	if type(s) ~= "table" then return false end
+	if s.terminal and s.entity ~= nil then
+		return model.setHub(m, { kind = "cand", id = s.entity }, s.name)
+	end
+	return model.setHub(m, { kind = "stop", id = s.id }, s.name)
+end
+
+local KIND_DID = { p2p = "BHP_DID_P2P", loop1 = "BHP_DID_LOOP1", loop = "BHP_DID_LOOP" }
+
+function model.setKind(m, gid, kind)
+	-- a loop both ways is not chosen while the first line runs on a
+	-- one-way street (spec 11.28); the card shows it grey
+	local g = planMod.group(m.state, gid)
+	-- nor a loop while the group is short of stops for one (spec 11.38):
+	-- model.kindRefused
+	if g and g.kind ~= kind and (model.kindRefused(m, g) or {})[kind] then return false end
+	return model.act(m, T(KIND_DID[kind] or "BHP_DID_LOOP", { group = groupLabel(m, gid) }),
+		function(st) return planMod.setKind(st, gid, kind) end, "kind")
+end
+
+-- The kind a group's running vehicles lock it to (present.modeLock of
+-- model.refreshLive's last read): the other is not chosen, on the card or
+-- by the e2e's mode. nil: either may be (no vehicle, no line, both kinds).
+function model.modeLock(m, g)
+	return present.modeLock(model.liveVehicles(m, g))
+end
+
+function model.setMode(m, gid, mode)
+	local lock = model.modeLock(m, planMod.group(m.state, gid) or {})
+	if lock and mode ~= lock then return false end
+	return model.act(m, T(mode == "tram" and "BHP_DID_TRAM" or "BHP_DID_BUS", { group = groupLabel(m, gid) }),
+		function(st) return planMod.setMode(st, gid, mode) end)
+end
+
+-- The route switch and the weight rows (spec 3.9, 11.36, 11.44): sets parts of
+-- group gid's route (plan.setRoute: { mode = "bhp" }, { turn = 3 }, several at
+-- once for the e2e; { track = 3 } a tram group's). A tram group's change gives
+-- the last choice its three levels only: its mode is not the player's choice
+-- there, and track starts at 無視 in a new group. An Undo step ("経路"); the value
+-- becomes the last choice, which the groups made after it start with
+-- (plan.newRoute; an Undo leaves the last choice as it is: it is what the
+-- player chose, not what the plan has). Changes the plan only, never the game:
+-- the lines get it at the build (spec 4.5). One record entry per change
+-- (route.set, info: the logging policy's step done; not per frame).
+-- A tram group's 標準 while model.vanillaBlocked has a reason is refused
+-- (spec 3.9, 11.51: the grey 標準, no Undo step): false and "blocked", one
+-- record entry route.set { group, blocked, why }. A tram group's switch
+-- leaves the last choice as it is (11.51 補った点 11).
+function model.setRoute(m, gid, change)
+	local g = planMod.group(m.state, gid)
+	local was = g and planMod.routeKey(g) or nil
+	if g and type(change) == "table" and change.mode == weights.VANILLA and planMod.mode(g) == "tram"
+		and planMod.tramMode(g) ~= weights.VANILLA and not model.isBusy(m) then
+		local okB, vb = pcall(model.vanillaBlocked, m, g)
+		if not okB then vb = { why = "noSearch", legs = {} } end
+		if vb then
+			pcall(trace.add, "route.set", { group = gid, from = was, blocked = true, why = vb.why,
+				legs = #(vb.legs or {}) }, { level = "info" })
+			return false, "blocked"
+		end
+	end
+	local changed = model.act(m, T("BHP_UNDO_ROUTE"), function(st) return planMod.setRoute(st, gid, change) end)
+	if not changed then return false end
+	g = planMod.group(m.state, gid)
+	local lastWas = m.routeLast and weights.encode(m.routeLast) or nil
+	local tram = planMod.mode(g) == "tram"
+	local modeOnly = type(change) == "table" and change.mode ~= nil and next(change, nil) ~= nil
+	if modeOnly then
+		for k in pairs(change) do if k ~= "mode" then modeOnly = false end end
+	end
+	if not (tram and modeOnly) then
+		local last = planMod.route(g)
+		last.track = nil
+		if tram then last.mode = weights.copy(m.routeLast).mode end
+		m.routeLast = last
+	end
+	pcall(trace.add, "route.set", { group = gid, from = was, to = planMod.routeKey(g),
+		status = planMod.status(m.state, g) }, { level = "info" })
+	-- the last choice is kept in the save when it changes (spec 4.3)
+	if weights.encode(m.routeLast) ~= lastWas then
+		m.routeStore = routestore.write(nil, m.routeLast, "last") or m.routeStore
+	end
+	return true
+end
+
+function model.setVehicles(m, gid, n)
+	local g = planMod.group(m.state, gid)
+	return model.act(m, T(planMod.mode(g) == "tram" and "BHP_DID_VEH_TRAM" or "BHP_DID_VEH",
+		{ group = groupLabel(m, gid), n = n }),
+		function(st) return planMod.setVehicles(st, gid, n) end)
+end
+
+-- Group gid takes colour rgb in the plan and in every state the Undo
+-- history keeps (plan.setColor): the colour is no Undo step, so an Undo
+-- of another step must not bring the old one back. ingame: the group's
+-- lines have it in the game (origin's colour too).
+local function applyColor(m, gid, rgb, ingame)
+	local index = present.nearestColor(rgb)
+	planMod.setColor(m.state, gid, rgb, index, ingame)
+	local h = m.history or {}
+	for _, list in ipairs({ h.undo or {}, h.redo or {} }) do
+		for _, op in ipairs(list) do
+			local st = op.before or op.after
+			if type(st) == "table" then planMod.setColor(st, gid, rgb, index, ingame) end
+		end
+	end
+	m.colorRev = (m.colorRev or 0) + 1
+	m.mapRev = (m.mapRev or 0) + 1
+end
+
+-- The swatch's colour chooser (the user's plan A, 2026-12-05: a click on the
+-- colour square opens a colour chooser): group gid takes colour rgb ({r, g,
+-- b} or a Vec3f, 0..1). No Undo step and no change to build (the colour is no
+-- part of the signature, so the frame and the build button stay as they
+-- were). A built group's lines get it in the game at once
+-- (buildMod.setLineColor, as base's line window: one command per line, both
+-- lines of a loop), and origin has it too; a group with no lines keeps it for
+-- its build (lineColor). Main thread (the chooser's callback, the e2e's
+-- setcolor in the bridge's join). Returns whether it changed and how many
+-- lines the command went to; false while a build runs (the lines it makes
+-- take the colour they started with).
+function model.setColor(m, buildMod, gid, rgb)
+	local g = planMod.group(m.state, gid)
+	rgb = present.rgbOf(rgb)
+	if not g or not rgb or model.isBusy(m) then return false, 0 end
+	if present.sameRGB(rgb, model.groupRGB(g)) then return false, 0 end
+	local lines = {}
+	if g.built then
+		for _, l in ipairs(g.lines or {}) do lines[#lines + 1] = l end
+	end
+	-- no way to send it (no build module): the lines keep their colour,
+	-- so the group keeps it too rather than drift from the game
+	local canSend = buildMod ~= nil and buildMod.setLineColor ~= nil
+	if #lines > 0 and not canSend then return false, 0 end
+	local ingame = #lines > 0
+	applyColor(m, gid, rgb, ingame)
+	local sent = 0
+	if ingame then
+		-- what the window sent is what it saw last (model.syncColors), and
+		-- the group is not read until the game answered: a read before the
+		-- command lands would bring the old colour back for a moment
+		m.lineColorSeen = m.lineColorSeen or {}
+		m.colorPending = m.colorPending or {}
+		-- counted before any is sent: a command that fails at once (its
+		-- done called in the call) must not end the wait for the others
+		local pend = { n = #lines, at = model.now() }
+		m.colorPending[gid] = pend
+		for _, line in ipairs(lines) do m.lineColorSeen[line] = { rgb[1], rgb[2], rgb[3] } end
+		for _, line in ipairs(lines) do
+			if buildMod.setLineColor(line, rgb, function()
+				pend.n = pend.n - 1
+				if pend.n <= 0 and m.colorPending[gid] == pend then m.colorPending[gid] = nil end
+			end) then sent = sent + 1 end
+		end
+	end
+	m.lastColor = { group = gid, rgb = { rgb[1], rgb[2], rgb[3] }, from = "window", sent = sent }
+	-- not saved (model.save): the savegame keeps no groups; the window
+	-- reads a built group's colour from its lines at the next open
+	return true, sent
+end
+
+-- How long (s) a group whose colour the window sent is not read again
+-- while the game has not answered (model.syncColors)
+model.COLOR_WAIT = 5
+
+-- Colours changed in the game (the line window, the Line Manager; the
+-- user: a change made there shows at once on coming back):
+-- model.refreshLive (every 2 s) reads the colour of each built group's
+-- lines. A line whose colour differs from what the last read saw (for the
+-- first line of a group read for the first time: from the group's own) was
+-- changed there, and the group takes it, the first such line's when both
+-- of a loop changed. The two lines of a loop may differ in the game; the
+-- window shows one, and a line that keeps its colour changes nothing, so
+-- the swatch does not swing between them. A group the window sent a
+-- colour to is not read until the game answered (model.setColor), at
+-- most COLOR_WAIT s: a command that failed leaves the game's colour, and
+-- the next read brings it back. Main thread. Returns whether a colour
+-- changed (the map and the swatch are drawn again: model.colorRev,
+-- m.mapRev).
+function model.syncColors(m)
+	if not read.lineColor then return false end
+	m.lineColorSeen = m.lineColorSeen or {}
+	local now = model.now()
+	local changed = false
+	for _, g in ipairs(m.state.groups) do
+		local pend = m.colorPending and m.colorPending[g.id]
+		local wait = false
+		if pend then
+			if now and pend.at and now - pend.at >= model.COLOR_WAIT then
+				m.colorPending[g.id] = nil
+			else
+				wait = true
+			end
+		end
+		if g.built and not wait then
+			local to = nil
+			for k, line in ipairs(g.lines or {}) do
+				local c = present.rgbOf(read.lineColor(line))
+				if c then
+					local was = m.lineColorSeen[line]
+					if was == nil and k == 1 then was = model.groupRGB(g) end
+					m.lineColorSeen[line] = c
+					if was and not to and not present.sameRGB(was, c) then to = c end
+				end
+			end
+			if to and not present.sameRGB(to, model.groupRGB(g)) then
+				applyColor(m, g.id, to, true)
+				m.lastColor = { group = g.id, rgb = { to[1], to[2], to[3] }, from = "game" }
+				changed = true
+			end
+		end
+	end
+	return changed
+end
+
+-- A stop one place up (delta -1) or down (1) in its group's list: the
+-- group keeps the hand order from then on.
+function model.moveStop(m, gid, stopId, delta)
+	local g = planMod.group(m.state, gid)
+	if not g then return false end
+	local current = model.orderIds(m, g)
+	return model.act(m, T("BHP_DID_MOVE", { group = g.name, stop = stopLabel(m, stopId) }),
+		function(st) return planMod.moveStop(st, gid, current, stopId, delta) end, "move")
+end
+
+-- A stop dragged onto another stop's row (spec 3.6, 11.23): one Undo step
+-- and the ↑ ↓'s words, as the drop is that many of their moves
+-- (plan.dropStop).
+function model.dropStop(m, gid, stopId, ontoId)
+	local g = planMod.group(m.state, gid)
+	if not g then return false end
+	local current = model.orderIds(m, g)
+	return model.act(m, T("BHP_DID_MOVE", { group = g.name, stop = stopLabel(m, stopId) }),
+		function(st) return planMod.dropStop(st, gid, current, stopId, ontoId) end, "move")
+end
+
+function model.autoOrder(m, gid)
+	-- the order worked out next is recorded whatever it was before (BUG.md
+	-- BHP-112: model.noteOrder). Set before the change, as the change may
+	-- work it out at once (standard groups' legs, markAutoCustom)
+	m.orderForce = m.orderForce or {}
+	m.orderForce[gid] = true
+	-- one button whatever the order (spec 3.6), so one message
+	local changed = model.act(m, T("BHP_DID_REORDER", { group = groupLabel(m, gid) }),
+		function(st) return planMod.autoOrder(st, gid) end, "reorder")
+	if not changed then m.orderForce[gid] = nil end
+	return changed
+end
+
+-- The option's stops replace the plan's new stops; the groups, the
+-- excluded marks and the town's stops stay (plan.changeOption). Choosing
+-- the option the plan has places it again when stops were excluded since:
+-- the option then has other stops in their place. Lines in the game do not
+-- stop it (D-20261129-25: stops are added where the town lacks them); the
+-- new stops join no group then.
+function model.changeOption(m, i)
+	model.refreshOptions(m)
+	local hasLines = model.hasLines(m)
+	return model.act(m, T("BHP_DID_OPTION", { pct = math.floor(coverage.TARGETS[i] * 100 + 0.5) }), function(st)
+		local ok = planMod.changeOption(st, i, placedFor(m, i), planStops(m),
+			function(k) return stopName(m.snap, k) end, hasLines)
+		if ok then
+			if not st.hub then
+				st.hub, m.hubPick = defaultHub(m)
+				if m.hubPick then m.hubPick.from = "option" end
+			end
+			nameNewGroups(m)
+		end
+		return ok
+	end, "option")
+end
+
+-- reapply(m, from): the work of model.reapplyOption and model.replanLost:
+-- returns whether the plan changed and { option, applied, why, before,
+-- after, kept, replaced, added }; from: hubPick.from when the hub was a new
+-- stop that went ("reopen", "replan")
+local reapply
+
+-- The saved option placed again at open, as its button would place it
+-- (BHP-55, the user: the plan was not worked out again at open). The open
+-- works the options out from the town as it is now, but a saved plan's new
+-- stops not placed yet are where the options put them when the plan was
+-- saved: before, only pressing the option's button (the same one again) moved
+-- them to the options' places. What the button keeps stays
+-- (plan.changeOption): the town's stops, the stops placed, the excluded ones,
+-- the groups and the hub, unless the hub was a new stop that went. Not the
+-- player's action: no Undo step (the history starts after it) and no
+-- "〜にしました" line; saved when it changed the plan, as the button saves. A
+-- fresh plan is made from these options and is not placed again. m.reopen
+-- keeps what it did for the e2e: { option, applied, why, before, after, kept,
+-- replaced, added } (why: "nooption" the save has no option, "nostops" the
+-- option is not among the options, "nocandidates" no free place on the
+-- streets read, "same" nothing to change).
+function model.reapplyOption(m)
+	local applied, info = reapply(m, "reopen")
+	m.reopen = info
+	return applied
+end
+
+reapply = function(m, from)
+	-- the options as the button has them (model.changeOption): the open
+	-- calls this after the exclusions, so this does nothing then
+	model.refreshOptions(m)
+	local st = m.state
+	local i = st and st.option
+	local function loose()
+		local out = {}
+		for _, s in ipairs(st.stops) do
+			if not (s.existing or s.phys or s.excluded) then out[#out + 1] = s end
+		end
+		return out
+	end
+	if type(i) ~= "number" then
+		return false, { applied = false, why = "nooption" }
+	end
+	if not (m.options and m.options[i]) then
+		return false, { option = i, applied = false, why = "nostops" }
+	end
+	-- no candidate on the streets read (a town's read that came back empty
+	-- at open; model.reloadStreets keeps the streets before an empty one):
+	-- the options place no new stop, and placing one would drop every stop
+	-- to place and save it with no Undo (the reviews of 4bd58f3, 79941c3)
+	if #(m.candidates or {}) == 0 then
+		return false, { option = i, applied = false, why = "nocandidates" }
+	end
+	local before = {}
+	for _, s in ipairs(loose()) do before[s.id] = { x = s.x, y = s.y } end
+	local nBefore = #loose()
+	-- as model.act gives it to the plan (plan.pruneEmpty's first group)
+	st.firstMode, st.routeLast = model.firstMode(m), m.routeLast
+	local ok, r = pcall(planMod.changeOption, st, i, placedFor(m, i), planStops(m),
+		function(k) return stopName(m.snap, k) end, model.hasLines(m))
+	st.firstMode, st.routeLast = nil, nil
+	if not ok then error(r, 0) end
+	local after = loose()
+	local kept = 0
+	for _, s in ipairs(after) do
+		local b = before[s.id]
+		if b and b.x == s.x and b.y == s.y then kept = kept + 1 end
+	end
+	local info = { option = i, applied = r == true, why = (not r) and "same" or nil, before = nBefore, after = #after,
+		kept = kept, replaced = nBefore - kept, added = #after - kept }
+	if not r then return false, info end
+	if not st.hub then
+		st.hub, m.hubPick = defaultHub(m)
+		if m.hubPick then m.hubPick.from = from end
+	end
+	nameNewGroups(m)
+	model.refreshOptions(m)
+	return true, info
+end
+
+-- The stops to place (not in the game, not excluded, not the town's: what
+-- the option's button and model.reapplyOption replace) with no street
+-- within STOP_STREET_NEAR (streetOf): the map would draw them as round
+-- marks, and the game has no street to put them on.
+function model.lostPlanned(m)
+	local out = {}
+	for _, s in ipairs(m and m.state and m.state.stops or {}) do
+		if not (s.existing or s.phys or s.excluded) and not streetOf(m, s) then out[#out + 1] = s end
+	end
+	return out
+end
+
+-- The stops to place whose street went while the window is open, placed
+-- again (spec 3.3 2026-12-12, the user: the places should be looked for again
+-- when that happens, by the same algorithm, as opening again does): the
+-- chosen option worked out from the streets as they are (the candidates read
+-- with them, reloadStreets) and placed as the open places it (reapply,
+-- BHP-55): the same stops kept (the town's, the placed, the excluded, the
+-- groups, the hub unless it was a new stop that went), no Undo step and no
+-- "〜にしました" line, saved when the plan changed. The stops are placed
+-- again only when some stop to place has no street (lostPlanned): a reading
+-- of the streets comes after each stop placed, each track laid and each depot
+-- read, and placing again at each would move the stops to place that many
+-- times. The toolbar's three options are worked out once after each reading
+-- all the same (from the streets as they are; m.optionsRev in the live sig
+-- redraws them), and when that fails nothing is placed again that time. Not
+-- while busy (a build's or a purchase's steps: refreshLive asks again). The
+-- same streets with the same stops without one are tried once (an option that
+-- cannot place them is not worked out every live read); an Undo, a Redo or an
+-- action of the player's tries again (m.replanTried cleared: Undo brings
+-- back the same stops at the same places on the same streets). A reading
+-- that came back empty changes nothing (model.reloadStreets keeps the
+-- streets before); no candidate at all: reapply's "nocandidates". from:
+-- what asked ("streets" after a reading, "undo", "redo", "live" the live
+-- read otherwise). m.replan keeps the last for the e2e: { seq, from, lost,
+-- stops (their ids), option, applied, why, before, after, kept, replaced,
+-- added, left (stops to place still without a street) }. Returns whether
+-- the plan changed.
+model.REPLAN_IDS = 40
+function model.replanLost(m, from)
+	if not (type(m) == "table" and type(m.state) == "table") or model.isBusy(m) then return false end
+	if m.replanDue then
+		m.replanDue = nil
+		local okO, errO = pcall(model.refreshOptions, m)
+		if not okO then
+			-- reapply works them out first too: it would fail again, a
+			-- second line for the same failure
+			read.log("replan:options", "options not worked out after the streets were read: " .. tostring(errO), "warn",
+				{ what = "the options from the streets read again", got = tostring(errO) })
+			return false
+		end
+	end
+	local lost = model.lostPlanned(m)
+	if #lost == 0 then return false end
+	local ids, keys = {}, {}
+	for _, s in ipairs(lost) do
+		if #ids < model.REPLAN_IDS then ids[#ids + 1] = tostring(s.id) end
+		keys[#keys + 1] = string.format("%s@%s,%s", tostring(s.id), tostring(s.x), tostring(s.y))
+	end
+	table.sort(keys)
+	local key = tostring(m.streetsRev or 0) .. "|" .. table.concat(keys, ";")
+	if m.replanTried == key then return false end
+	m.replanTried = key
+	local ok, applied, info = pcall(reapply, m, "replan")
+	if not ok then
+		read.log("replan:error", "stops to place without a street (" .. table.concat(ids, ",") .. ") not placed again: "
+			.. tostring(applied), "warn",
+			{ what = "the option worked out again for stops to place whose street went", from = from,
+			lost = #lost, stops = ids, option = m.state.option, got = tostring(applied) })
+		return false
+	end
+	info = info or {}
+	local left = #model.lostPlanned(m)
+	m.replanSeq = (m.replanSeq or 0) + 1
+	m.replan = { seq = m.replanSeq, from = from, lost = #lost, stops = ids, option = info.option,
+		applied = applied == true, why = info.why, before = info.before, after = info.after, kept = info.kept,
+		replaced = info.replaced, added = info.added, left = left }
+	-- one line a time it is worked out (info: the setting's; warn when
+	-- some stop is still without a street, once a session)
+	local msg = info.why
+		and string.format("%d stops to place had no street: option %s not placed again (%s), %d still without a street "
+			.. "(%s; %s)", #lost, tostring(info.option), tostring(info.why), left, tostring(from), table.concat(ids, ","))
+		or string.format("%d stops to place had no street: option %s worked out again, %s replaced, %s added, "
+			.. "%d still without a street (%s; %s)", #lost, tostring(info.option), tostring(info.replaced or 0),
+			tostring(info.added or 0), left, tostring(from), table.concat(ids, ","))
+	read.log(left > 0 and "replan:left" or "replan", msg, left > 0 and "warn" or "info",
+		{ what = "stops to place whose street went, placed again", from = from, lost = #lost, stops = ids,
+		option = info.option, applied = applied == true, why = info.why, replaced = info.replaced,
+		added = info.added, left = left }, left == 0)
+	if applied then
+		m.mapRev = (m.mapRev or 0) + 1
+		-- a mark's menu is for the stops as they were (as model.act)
+		m.menu, m.wpMenu = nil, nil
+		model.save(m)
+	end
+	return applied == true
+end
+
+function model.undo(m)
+	if model.isBusy(m) then return end
+	m.menu = nil
+	local label = planMod.undo(m.history, m.state)
+	if label then
+		model.closeInserts(m, "undone")
+		m.built = nil
+		-- the notice of a switch to カスタム is until the next edit, an Undo
+		-- too (spec 11.52 5); the state brought back has its own mark
+		m.autoNote = nil
+		model.say(m, T("BHP_DID_UNDO", { what = label }))
+		model.refreshOptions(m)
+		-- a step from before a street went brings back its stops to place
+		-- there, the same ids at the same places (model.replanLost)
+		m.replanTried = nil
+		model.replanLost(m, "undo")
+		model.save(m)
+	end
+end
+
+function model.redo(m)
+	if model.isBusy(m) then return end
+	m.menu = nil
+	local label = planMod.redo(m.history, m.state)
+	if label then
+		m.built = nil
+		-- the notice of a switch to カスタム is until the next edit, an Redo
+		-- too (spec 11.52 5); the state brought back has its own mark
+		m.autoNote = nil
+		model.say(m, T("BHP_DID_REDO", { what = label }))
+		model.refreshOptions(m)
+		m.replanTried = nil
+		model.replanLost(m, "redo")
+		model.save(m)
+	end
+end
+
+------------------------------------------------------------------------
+-- the game side of the window
+------------------------------------------------------------------------
+
+-- a group's colour as the game takes it: the one its swatch shows
+-- (model.groupRGB: a colour chosen in the window, else its palette's)
+local function color3(g)
+	local p = model.groupRGB(g)
+	return api.type.Vec3f.new(p[1], p[2], p[3])
+end
+
+-- What a laying of track (game_build.layAll) left: kept for the map (red)
+-- and the list, the streets that failed logged once each. failedBy adds up
+-- over the window's runs: a run does not try the streets of the built
+-- groups it leaves alone (spec 11.60), so it says nothing of them, and
+-- those that have their track by now model.trackFailed leaves out. The rest
+-- is this run's own.
+function model.trackDone(m, sum)
+	local failedBy = {}
+	for key, why in pairs(m.trackRun and m.trackRun.failedBy or {}) do failedBy[key] = why end
+	for _, f in ipairs(sum.failed) do failedBy[track.pairKey(f.node0, f.node1)] = f.why end
+	m.trackRun = { want = sum.want, total = sum.total, laid = sum.laid, cost = sum.cost,
+		failed = sum.failed, failedBy = failedBy, noWay = sum.noWay }
+	-- one line for the build (the logging policy: no line a street; each
+	-- street's answer is in the record, build.track): how many, the first,
+	-- and how many for each reason
+	local n = #sum.failed
+	if n > 0 then
+		local f = sum.failed[1]
+		local whys, names = {}, {}
+		for _, x in ipairs(sum.failed) do
+			local w = tostring(x.why)
+			if not whys[w] then names[#names + 1] = w end
+			whys[w] = (whys[w] or 0) + 1
+		end
+		table.sort(names)
+		local parts = {}
+		for _, w in ipairs(names) do parts[#parts + 1] = w .. " " .. whys[w] end
+		read.log("trackfailed:" .. track.pairKey(f.node0, f.node1), string.format(
+			"track not laid on %d streets (%s; first street %s, nodes %s-%s)", n, table.concat(parts, ", "),
+			tostring(f.id), tostring(f.node0), tostring(f.node1)), "warn",
+			{ what = "laying the tram track", n = n, why = whys, street = f.id, node0 = f.node0, node1 = f.node1 })
+	end
+end
+
+-- The sentences of a laying of track (game_build.layAll's summary): the
+-- streets laid from none (BHP_TRACK_LAID, BHP_TRACK_FAILED with the
+-- streets left), then those that got only the catenary (BHP_WIRE_LAID,
+-- spec 6.3, 11.12: its own cost, the one place the catenary's is told).
+-- Streets left with none laid from none say only what was left
+-- (BHP_TRACK_FAILED_ONLY, after the catenary's): no "0 streets laid".
+-- nil when there is nothing to tell.
+function model.trackText(sum)
+	if type(sum) ~= "table" then return nil end
+	local wired, wireCost = sum.wired or 0, sum.wireCost or 0
+	local failed = #(sum.failed or {})
+	local laid = (sum.laid or 0) - wired
+	local parts = {}
+	if laid > 0 then
+		parts[#parts + 1] = T(failed > 0 and "BHP_TRACK_FAILED" or "BHP_TRACK_LAID",
+			{ n = laid, failed = failed, cost = model.costParen((sum.cost or 0) - wireCost) })
+	end
+	if wired > 0 then parts[#parts + 1] = T("BHP_WIRE_LAID", { n = wired, cost = model.costParen(wireCost) }) end
+	if laid <= 0 and failed > 0 then parts[#parts + 1] = T("BHP_TRACK_FAILED_ONLY", { failed = failed }) end
+	if #parts == 0 then return nil end
+	local text = nil
+	for _, t in ipairs(parts) do text = join(text, t) end
+	return text
+end
+
+-- Runs the build (game_build.run) and records the result.
+-- true while a build or a purchase runs, in any planner window: a window
+-- opened again in the meantime must not start a second one
+model.running = false
+
+function model.isBusy(m)
+	return m.busy or model.running
+end
+
+-- What the record says of a leg's way (model.routeInfo's legs): why a
+-- leg has none on the streets
+local LEG_WHY = { none = "the game's path search found no way",
+	self = "the planner's own street search (the game could not be asked, or a stop gave no vehicle node)",
+	pending = "not asked yet" }
+
+-- The record of the ways a build makes its lines on (trace.lua, BHP-67):
+-- per line of group g, each leg as routeInfo has it: from, to (stop ids,
+-- "hub") and their names, source, found (a way on the streets: the game's
+-- search's, or the planner's own for source self), len (metres on the streets; with no way the straight line times
+-- route.DETOUR is what the lengths count), why. Returns the legs a line
+-- ({ [k] = legs }), for the build's warn of a line with stops without a
+-- way (game_build ctx.plannedLegs), and the plan as kept for the build's
+-- ways.compare ({ [k] = { { from, to (names), source, edges (every one, not
+-- cut at trace.IDS_MAX), depart, arrive } } }, model.startWayCheck).
+function model.traceLegs(m, g)
+	local out, plans = {}, {}
+	local info = model.routeInfo(m, g)
+	local hub = model.groupHub(m, g)
+	local function name(id)
+		if id == "hub" then return hub and hub.name or "hub" end
+		local st = planMod.stop(m.state, id)
+		return st and st.name or tostring(id)
+	end
+	for k, list in ipairs(info.legs or {}) do
+		-- the base game's answer for each leg (model.prepareWays' m.vlines,
+		-- kept by the same key routeInfo reads it by)
+		local vl = nil
+		local order = info.orders and info.orders[k]
+		if type(order) == "table" and m.vlines then
+			local seq = route.lineStops(g.kind, hub, order, g.noHub)
+			vl = m.vlines[model.lineKey(m, g, k, seq, hub)]
+		end
+		local legs, kept = {}, {}
+		for i, l in ipairs(list) do
+			local len = type(l.w) == "table" and type(l.w.d) == "number" and math.floor(l.w.d + 0.5) or nil
+			local v = type(vl) == "table" and type(vl.legs) == "table" and vl.legs[i] or nil
+			legs[i] = { from = l.from, to = l.to, fromName = name(l.from), toName = name(l.to), source = l.source,
+				found = type(l.w) == "table", len = len, why = LEG_WHY[l.source] }
+			-- the way planned, edge by edge: the steps of the game's search
+			-- (model.stepEdges, as ways.search records them), else the
+			-- streets of the planner's own (roads' edges)
+			-- edgesFrom: which of the two (the planner's streets leave out
+			-- the entities inside a station)
+			kept[i] = { from = legs[i].fromName, to = legs[i].toName, source = l.source }
+			-- (edgesFrom: a plan on the planner's own streets has no station's)
+			if type(l.w) == "table" then
+				if v and type(v.steps) == "table" then
+					kept[i].edges = model.stepEdges(v.steps)
+					traceEdges(legs[i], kept[i].edges)
+					legs[i].edgesFrom = "steps"
+				elseif type(l.w.edges) == "table" then
+					kept[i].edges, kept[i].edgesFrom = l.w.edges, "roads"
+					traceEdges(legs[i], l.w.edges)
+					legs[i].edgesFrom = "roads"
+				end
+			end
+			if v then
+				legs[i].depart, legs[i].arrive, legs[i].fromN, legs[i].toN = v.depart, v.arrive, v.fromN, v.toN
+				kept[i].depart, kept[i].arrive = v.depart, v.arrive
+			end
+		end
+		plans[k] = kept
+		-- fromLine: the ways were searched from the terminals of the line
+		-- the group runs now (a group rebuilt with its line kept,
+		-- model.builtLine), not from every terminal of its stops
+		out[k] = legs
+		-- (relay: a built group rewritten for its cut track, not for a
+		-- change of its plan, spec 8.1, 11.50)
+		trace.add("build.legs", { group = g.id, name = g.name, k = k, mode = planMod.mode(g), kind = g.kind,
+			fromLine = type(vl) == "table" and vl.fromLine or nil, legs = legs,
+			relay = (type(m.tramPlans) == "table" and type(m.tramPlans.relay) == "table" and m.tramPlans.relay[g.id]) or nil })
+	end
+	return out, plans
+end
+
+function model.build(m, buildMod, refresh, opts)
+	if model.isBusy(m) then return end
+	-- the notice of a switch to カスタム goes with the press (spec 11.52 5)
+	m.autoNote = nil
+	-- the built tram groups whose track is cut (spec 4.5, 11.50): their
+	-- lines' problems and relayFix read again at the press, so a cut gone
+	-- since the last read (2 s), or no longer fixable, is not built; one
+	-- the button was drawn with (or counted) and left out now is recorded
+	-- once (build.legs skipped: "noCut" the cut is gone, the relayFix why
+	-- "notSame" / "noNode" it is no longer fixable, "notBuildable" it is
+	-- still cut and fixable but not buildable: below)
+	local asked = {}
+	for gid in pairs(type(m.relayDrawn) == "table" and m.relayDrawn or {}) do asked[gid] = true end
+	for gid in pairs(model.relayGroups(m)) do asked[gid] = true end
+	if next(asked) ~= nil and m.live and m.live.warnings then
+		for _, g in ipairs(m.state.groups) do
+			if asked[g.id] and g.built then
+				local okP, warns = pcall(model.readProblems, g)
+				if okP then
+					m.live.warnings[g.id] = warns
+					m.live.relayFix = m.live.relayFix or {}
+					local okF, fix = pcall(model.relayFix, m, g, warns)
+					m.live.relayFix[g.id] = okF and fix or nil
+					model.noteRelayFix(m, g, okF and fix or nil)
+				end
+			end
+		end
+	end
+	-- the changed tram groups on 標準 (spec 4.5, 11.51): their ways asked
+	-- again at the press; one with a leg without track by then is not
+	-- built (build.legs skipped "noTrack")
+	for _, g in ipairs(m.state.groups) do
+		if standardBuild(m, g) and planMod.buildable(m.state, g) then
+			local okA, errA = pcall(model.askVanillaAgain, m, g)
+			if not okA then
+				read.log("model:askvanilla", "a standard tram group's ways not asked again at the press: " .. tostring(errA),
+					"warn", { what = "askVanillaAgain (the ways of the last working out)", group = g.id, got = tostring(errA) })
+			end
+			local b = model.buildBlock(m, g)
+			if b and b.why == "noTrack" then
+				pcall(trace.add, "build.legs", { group = g.id, skipped = "noTrack", legs = #b.legs }, { level = "info" })
+			end
+		end
+	end
+	-- the groups this build leaves out, as judged now: trackJobs reads the
+	-- streets again, which drops the ways asked (m.vlines), so it cannot
+	-- judge them itself while the build runs (cleared when it ends)
+	m.buildSkip = {}
+	for gid in pairs(model.buildBlocks(m)) do m.buildSkip[gid] = true end
+	local new, rebuild, relay = model.buildCounts(m)
+	for _, g in ipairs(m.state.groups) do
+		if asked[g.id] and not relay[g.id] then
+			-- (still cut but no longer fixable by the press's read: its
+			-- relayFix why, "notSame" or "noNode"; noCut only when the cut
+			-- is gone, spec 11.50 補った点 19)
+			-- (still cut and fixable but no longer buildable at the press:
+			-- "notBuildable", spec 11.50 補った点 19)
+			local okC, cut = pcall(model.trackCut, m, g)
+			local skipped = "noCut"
+			if okC and cut then skipped = cut.fixable == false and cut.why or "notBuildable" end
+			pcall(trace.add, "build.legs", { group = g.id, relay = true, skipped = skipped }, { level = "info" })
+		end
+	end
+	m.relayDrawn = nil
+	if new + rebuild == 0 then m.buildSkip = nil return end
+	-- the searches of the ways while this build goes on (the window's 2
+	-- seconds, its refresh) set nothing against an earlier build's plan
+	model.dropWayCheck(m, "start")
+	-- the ways each line to make or rewrite is to take, before anything is
+	-- sent (the record; and the build's warn of a line with stops without
+	-- a way names how each leg was planned, ctx.plannedLegs)
+	local planned, plans = {}, {}
+	-- this build's waypoints (model.noteBuiltWaypoints)
+	m.wpRun = { lines = {}, groups = {} }
+	-- and its tram groups' ways, each planned once (model.tramPlan)
+	m.tramPlans = { groups = {}, skipFirst = type(opts) == "table" and opts.skipFirst == true or nil,
+		renamed = function() return buildMod.renamed end, relay = relay }
+	for _, g in ipairs(m.state.groups) do
+		if model.inBuild(m, g, relay) then
+			local okT, errT, kept = pcall(model.traceLegs, m, g)
+			if okT then planned[g.id], plans[g.id] = errT, kept end
+			if not okT then
+				read.log("model:tracelegs", "recording a group's planned legs failed: " .. tostring(errT), "warn",
+					{ what = "traceLegs (build.legs not recorded)", group = g.id, got = tostring(errT) })
+			end
+		end
+	end
+	m.year = read.year()
+	m.busy, model.running = true, true
+	m.menu = nil
+	m.built = nil
+	-- the money before, for the cost on the button after (model.builtLabel)
+	local moneyBefore = read.balance()
+	model.say(m, T("BHP_BUILDING"), "lines", "progress")
+	local buys = {}
+	local hub = model.hub(m)
+	buildMod.run({
+		state = m.state,
+		hubPos = hub,
+		-- a built tram group rewritten for its cut track (spec 4.5, 11.50):
+		-- made as a changed one, its platforms the game line's
+		relay = function(g) return type(g) == "table" and relay[g.id] == true end,
+		-- the one judgement of what is made or rewritten (spec 4.5 対象,
+		-- 11.50, 11.51: a tram group on 標準 with a leg without track not)
+		inBuild = function(g) return model.inBuild(m, g, relay) end,
+		-- a group read from a game line that starts at another stop keeps it
+		groupHub = function(g) return model.groupHub(m, g) end,
+		-- the consist chosen in the lines tab (spec 3.5 6, 4.5)
+		consistFor = function(kind) return model.chosen(m, kind) end,
+		wireBlock = function(g) return model.wireBlock(m, g) end,
+		trackWant = function() return model.trackWanted(m) end,
+		consistWire = function() return model.consistWire(m) end,
+		noteBuy = function(g, k, row, ok, why, info)
+			buys[#buys + 1] = model.buyRecord(g, k, row, ok, why, info)
+		end,
+		plannedLegs = function(g, k)
+			local p = planned[g.id]
+			return type(p) == "table" and p[k] or nil
+		end,
+		-- the lines get the stops in the order the window shows (the roads,
+		-- or the hand order), worked out when each line's step runs: the
+		-- stops placed before it are where the game put them
+		-- (a tram group's: those its track was laid by, model.tramPlan)
+		orders = function(g)
+			local plan = planMod.mode(g) == "tram" and not standardTram(g) and m.vanillaOn and model.tramPlan(m, g) or nil
+			return plan and plan.orders or model.orders(m, g)
+		end,
+		lineName = function(g, k, count)
+			-- a loop one way runs clockwise: its one line says so
+			if count < 2 and g.kind ~= "loop1" then return T("BHP_LINE_NAME", { town = m.snap.name, group = g.name }) end
+			return T(k == 1 and "BHP_LINE_NAME_CW" or "BHP_LINE_NAME_CCW", { town = m.snap.name, group = g.name })
+		end,
+		lineColor = function(g) return color3(g) end,
+		progress = function(key, values)
+			model.say(m, T(key, values), "lines", "progress")
+			refresh()
+		end,
+		save = function() model.save(m) end,
+		-- the tram groups' track, made again from the streets at that step
+		trackJobs = function(hubGroup, noHubOnly)
+			return model.trackJobs(m, hubGroup, noHubOnly and { noHubOnly = true } or nil)
+		end,
+		trackDone = function(sum) model.trackDone(m, sum) end,
+		hubTrackDone = function(r) model.hubTrackDone(m, r) end,
+		-- a BHP group's waypoints worked out again for its line, or taken
+		-- off a group back from BHP (spec 4.5 1・8, 5.6), and what the line
+		-- got (4.5 9)
+		waypointsFor = function(g, k, a) return model.buildWaypoints(m, g, k, a) end,
+		-- a standard bus group's platforms over the round (spec 5.8, 11.49)
+		platformsFor = function(g, k, a) return model.vanillaPlatforms(m, g, k, a) end,
+		noteWaypoints = function(g, k, r) return model.noteBuiltWaypoints(m, g, k, r) end,
+		-- a tram line just made read back and put right once (4.5 9b)
+		refixFor = function(g, k, r) return model.refixLine(m, g, k, r) end,
+		noteRefix = function(g, k, fix, r) return model.noteRefix(m, g, k, fix, r) end,
+	}, function(result)
+		m.busy, model.running = false, false
+		m.tramPlans = nil
+		-- the lines' waypoints: one record entry, a warn when the game did
+		-- not take or keep them; a group whose lines this build made with
+		-- none given (a Vanilla group) forgets what an earlier one sent
+		pcall(model.finishWaypointRun, m, result.made)
+		-- the made lines' ways set against the plan, once, at the next
+		-- search of their ways (model.prepareWays; BHP-71)
+		model.startWayCheck(m, plans, result.renamed)
+		-- each made or rewritten line keeps its group's route in the save,
+		-- the last choice beside them (spec 4.3)
+		model.storeRoutes(m, result.made)
+		m.buildSkip = nil
+		-- a purchase that stopped on an error (game_build: result.buyError)
+		if result.buyError then
+			buys[#buys + 1] = model.buyRecord(nil, nil, nil, false, "error", { error = result.buyError })
+		end
+		if #buys > 0 then
+			m.lastBuy = { action = "build", items = buys }
+			model.refreshConsists(m, true)
+		end
+		-- only tram groups at a hub that takes no trams and could not be
+		-- given track (BHP-14): nothing was made, so Undo keeps its history
+		-- and the notice is all there is
+		-- (a build that stopped, e.g. at a bus group's stop, goes on below:
+		-- what it placed is kept and its reason told)
+		if result.skippedTrams and not result.reason and (result.new or 0) + (result.rebuilt or 0) == 0
+			and (result.bought or 0) == 0 then
+			model.say(m, model.hubTrackText(m, result.hubTrack), "lines", "fail")
+			return refresh()
+		end
+		planMod.clearHistory(m.history)
+		-- the stop lists' waypoints as read before the build are no more:
+		-- none shown until the next read (model.refreshLive), not the old
+		-- counts as if kept
+		if m.live then m.live.lineStops = {} end
+		-- what it cost, on the button until the next change (the money read
+		-- again: an income booked while it ran is in it [推測])
+		local moneyAfter = read.balance()
+		m.built = { cost = (moneyBefore and moneyAfter) and math.max(0, moneyBefore - moneyAfter) or nil }
+		-- anything left undone makes it a partial build, told in the dialog
+		-- (spec 6.3): the parts after the lines' sentence are each one
+		local partial = false
+		-- the lines, then the vehicles bought (none of a kind: no sentence),
+		-- what went wrong, and last that Undo stops here
+		local trams = result.boughtTrams or 0
+		local buses = (result.bought or 0) - trams
+		local text = T("BHP_BUILT", { new = result.new, rebuilt = result.rebuilt })
+		if buses > 0 then text = join(text, T("BHP_BUILT_BUSES", { n = buses })) end
+		if trams > 0 then text = join(text, T("BHP_BUILT_TRAMS", { n = trams })) end
+		if (result.otherKind or 0) > 0 then
+			text = join(text, T("BHP_OTHER_KIND", { n = result.otherKind }))
+			partial = true
+		end
+		m.lineProblems = nil
+		local hubText = model.hubTrackText(m, result.hubTrack)
+		text = join(text, hubText)
+		if type(result.hubTrack) == "table" and not result.hubTrack.ok then partial = true end
+		local trackText = result.track and model.trackText(result.track)
+		text = join(text, trackText)
+		if type(result.track) == "table" and #(result.track.failed or {}) > 0 then partial = true end
+		if result.problems then
+			m.lineProblems = {}
+			local bad = 0
+			-- per group too, for its section: a group built this time
+			-- forgets what its last build found
+			m.noPath = m.noPath or {}
+			local fresh = {}
+			for _, p in ipairs(result.problems) do
+				m.lineProblems[p.line] = p.stops
+				if p.stops and p.stops > 0 then bad = bad + 1 end
+				local g = p.group ~= nil and planMod.group(m.state, p.group)
+				if g then
+					if not fresh[p.group] then
+						fresh[p.group] = true
+						m.noPath[p.group] = { sig = g.built, lines = {} }
+					end
+					if p.stops and p.stops > 0 then
+						local ls = m.noPath[p.group].lines
+						ls[#ls + 1] = p.k
+					end
+				end
+			end
+			if bad > 0 then
+				text = join(text, T("BHP_TRAM_NOPATH", { n = bad }))
+				partial = true
+			end
+		end
+		if result.reason then
+			local why = result.reason:match("^[^:]+")
+			text = join(text, T("BHP_WHY_" .. why:upper(), { n = result.missingBuses, stop = result.failedStop or "?" }))
+			partial = true
+		end
+		if result.tramReason then
+			text = join(text, T("BHP_WHY_" .. result.tramReason:upper(), { n = result.missingTrams }))
+			partial = true
+		end
+		for _, name in ipairs(result.noWire or {}) do
+			text = join(text, T("BHP_WHY_NOWIRE", { group = name }))
+			partial = true
+		end
+		-- nothing built nor bought at all: it failed
+		local kind = "done"
+		if partial then
+			kind = ((result.new or 0) + (result.rebuilt or 0) + (result.bought or 0) == 0) and "fail" or "partial"
+		end
+		model.say(m, join(text, T("BHP_BUILT_UNDO")), "lines", kind)
+		model.save(m)
+		refresh()
+	end)
+end
+
+-- The routes of the groups a build made (game_build's result.made) to the
+-- save, per line id (routestore.write); the groups then have a value kept
+-- (routeStored, state.groups[].routeValue.stored). None made: nothing
+-- written.
+function model.storeRoutes(m, made)
+	if type(made) ~= "table" or #made == 0 then return end
+	local rs = routestore.write(made, m.routeLast, "build")
+	if not rs then return end
+	m.routeStore = rs
+	for _, d in ipairs(made) do
+		local g = planMod.group(m.state, d.group)
+		if g then g.routeStored = true end
+	end
+end
+
+-- The stops tab's button: places the plan's stops that are not in the game
+-- (game_build.placeAll), and the hub's stop; no line is made, no vehicle
+-- bought (D-20261129-25). The window stays on the stops tab (the result is
+-- said there); what was placed cannot be undone, so the history before it
+-- goes, as after a build.
+function model.placeStops(m, buildMod, refresh)
+	if model.isBusy(m) then return end
+	if model.toPlaceCount(m) == 0 then return end
+	-- the tram groups on 標準 before the placing (spec 11.52 1): one whose
+	-- legs the stops placed change gets the mark, as after an edit
+	local legKeys = standardLegKeys(m)
+	-- the notice of a switch to カスタム goes with the press, an edit too
+	-- (spec 11.52 5); a group the placing switches gets it again
+	m.autoNote = nil
+	m.busy, model.running = true, true
+	m.menu = nil
+	model.say(m, T("BHP_PLACING"), "stops", "progress")
+	buildMod.placeAll({
+		state = m.state,
+		hubPos = model.hub(m),
+		progress = function(key, values)
+			model.say(m, T(key, values), "stops", "progress")
+			refresh()
+		end,
+		save = function() model.save(m) end,
+	}, function(result)
+		m.busy, model.running = false, false
+		local placed = result.placed or 0
+		local text = T("BHP_PLACED", { n = placed })
+		if result.reason then
+			local why = result.reason:match("^[^:]+")
+			-- a refused stop: exclude it and place again (the build's own
+			-- sentence says build again)
+			local key = why == "stop" and "BHP_WHY_PLACE_STOP" or ("BHP_WHY_" .. why:upper())
+			text = join(text, T(key, { n = 0, stop = result.failedStop or "?" }))
+		end
+		-- each stop placed lays its street again as a new edge: the ways
+		-- and the track are worked out from the streets as they are now
+		if placed > 0 or result.hubPlaced then model.reloadStreets(m) end
+		if placed > 0 or result.hubPlaced then markAutoCustom(m, legKeys, "place") end
+		-- something went into the game (a stop, or the hub's stop): Undo
+		-- stops here
+		if placed > 0 or result.hubPlaced or not result.reason then
+			planMod.clearHistory(m.history)
+			text = join(text, T("BHP_BUILT_UNDO"))
+		end
+		-- a stop refused: partial when some went in, else failed
+		local kind = "done"
+		if result.reason then kind = (placed > 0 or result.hubPlaced) and "partial" or "fail" end
+		model.say(m, text, "stops", kind)
+		model.refreshOptions(m)
+		model.save(m)
+		refresh()
+	end)
+end
+
+-- What the build would buy (spec 3.5 4, 4.5, 11.11): per group
+-- model.toBuyOf. { bus = n, tram = n }.
+function model.toBuy(m)
+	local out = { bus = 0, tram = 0 }
+	for _, g in ipairs(m.state.groups) do
+		local kind = planMod.mode(g)
+		out[kind] = out[kind] + model.toBuyOf(m, g)
+	end
+	return out
+end
+
+-- The lines group g has in the game (its built lines), and the vehicles of
+-- its kind on its first one (consist.buyCount's oldLines and first).
+local function linesHad(m, g)
+	if not g.built then return 0, 0 end
+	local n = #(g.lines or {})
+	local first = 0
+	local kind = planMod.mode(g)
+	for _, v in ipairs(model.liveVehicles(m, g)) do
+		if v.k == 1 and (v.kind == "tram") == (kind == "tram") then first = first + 1 end
+	end
+	return n, first
+end
+
+-- What the build would buy for group g (model.toBuy's count of one group,
+-- consist.buyCount per line): 0 for a group it does not build, and when
+-- the kind's list is empty (it buys nothing then).
+function model.toBuyOf(m, g)
+	if not (planMod.buildable(m.state, g) and planMod.status(m.state, g) ~= "built") then return 0 end
+	if not model.chosen(m, planMod.mode(g)) then return 0 end
+	local old, first = linesHad(m, g)
+	local n = 0
+	for k = 1, planMod.lineCount(g.kind) do
+		n = n + consistMod.buyCount(g.veh, old, k, first)
+	end
+	return n
+end
+
+-- The values of a group's section that the build would change, shown in
+-- orange (spec 3.6, 11.8; the user, 2026-12-02: a changed number is orange),
+-- in this order: "stops" (its number), "length" (the route: any change the
+-- "changed" status counts), "veh" (the build buys vehicles for it: the kind
+-- turned both ways while its first line runs some, 11.11), "mode", "kind",
+-- "noHub" (the chosen button, the HUB button). Compared with what the
+-- "changed" status compares with (g.built), so the list is empty right
+-- after a build or an Undo back to it, and not empty exactly while the
+-- status is "changed". {} for a group with no lines: its "new" says it.
+function model.orange(m, g)
+	local diff = planMod.builtDiff(m.state, g)
+	-- a route set apart (spec 11.36) is a change of the way, the length's:
+	-- not one to leave unmarked as the removed waypoints are
+	if not diff or planMod.status(m.state, g) ~= "changed"
+		or (planMod.routeBuilt(m.state, g) and not planMod.routeChanged(g)) then
+		return {}
+	end
+	local has = {}
+	for _, k in ipairs(diff) do has[k] = true end
+	local out = {}
+	if has.stops then out[#out + 1] = "stops" end
+	out[#out + 1] = "length"
+	if model.toBuyOf(m, g) > 0 then out[#out + 1] = "veh" end
+	for _, k in ipairs({ "mode", "kind", "noHub" }) do
+		if has[k] then out[#out + 1] = k end
+	end
+	return out
+end
+
+-- Whether g is a group with lines in the game (its section shows a row per
+-- line, spec 3.6).
+function model.hasLineRows(g)
+	return type(g) == "table" and g.built ~= nil and #(g.lines or {}) > 0
+end
+
+-- The average occupancy (whole %) of line k's vehicles among a group's
+-- (model.liveVehicles); nil with no share read.
+function model.lineOcc(vs, k)
+	local occs = {}
+	for _, v in ipairs(vs) do
+		if v.k == k then occs[#occs + 1] = v.occ end
+	end
+	return present.average(occs)
+end
+
+-- The rows of a group with lines (spec 3.6, 3.7), one per line in the game:
+--   { k, line, lane = "cw" | "ccw" | nil (two lines), vehicles (on the
+--     line, any kind), frequencySec (the base line window's frequency in
+--     seconds, model.lineFrequency; 0: "--"; nil: not read), frequency
+--     (its text, "{n} 秒" or "--", spec 11.39 6), frequencyExact (its
+--     tooltip, "運行頻度：{n} 秒"), occ (average %), add = { disabled, why }, replace = {
+--     disabled, why, n, label, cost, costKind } }
+-- why: "busy" (a build or a purchase runs), "mode" (bus and tram switched,
+-- not built yet), "empty" (the kind's list; for add also a line only a
+-- monorail runs on, spec 11.59), "nowire" (a changed group
+-- whose new route needs the catenary put up: the build puts it up, spec
+-- 3.7, 11.12), and for replace "novehicles" (also when the consist chosen
+-- is the quietest on sale: none the lists take runs, so what is on the line
+-- is a monorail or freight, not to be replaced, spec 11.59), "same" (all run
+-- the consist chosen). wire: the streets + and 入れ替え put the catenary on first
+-- (model.wireStreets; 0 when the consist chosen runs without it). {} for
+-- a group without lines.
+function model.lineRows(m, g)
+	local out = {}
+	if not model.hasLineRows(g) then return out end
+	local kind = planMod.mode(g)
+	local row = model.chosen(m, kind)
+	local diff = planMod.builtDiff(m.state, g) or {}
+	local modeChanged = false
+	for _, d in ipairs(diff) do if d == "mode" then modeChanged = true end end
+	local busy = model.isBusy(m)
+	local vs = model.liveVehicles(m, g)
+	local two = #g.lines > 1
+	for k, line in ipairs(g.lines) do
+		local mine, all = {}, 0
+		for _, v in ipairs(vs) do
+			if v.k == k then
+				all = all + 1
+				if v.kind == kind then mine[#mine + 1] = v end
+			end
+		end
+		-- the base line window's frequency, as model.refreshLive last read
+		-- it (spec 11.39): no estimate of BHP's own any more
+		local sec = model.lineFrequency(m, line)
+		local text = sec and (sec > 0 and T("BHP_SEC_FREQ", { n = tostring(sec) }) or "--") or nil
+		local lane = two and (k == 1 and "cw" or "ccw") or nil
+		local r = { k = k, line = line, lane = lane, vehicles = all,
+			frequencySec = sec, frequency = text, frequencyExact = text and T("BHP_SEC_TIP_HEADWAY", { count = text }) or nil,
+			occ = model.lineOcc(vs, k), kind = kind }
+		-- the line's name in the game (spec 11.39 8: the direction's
+		-- tooltip, "右回り：{路線名}"); nil when not read or empty
+		local nm = model.lineName(m, line)
+		r.name = type(nm) == "string" and nm or nil
+		if lane then r.laneTip = model.laneTip(lane, r.name) end
+		-- one round and the average speed under the frequency's tooltip
+		-- (spec 11.39 10)
+		local round = model.lineRound(m, g, k, sec, all)
+		r.roundM, r.roundKm, r.avgKmh = round.metres, round.km, round.kmh
+		r.frequencyTip = r.frequencyExact
+		if r.frequencyTip and round.text then r.frequencyTip = r.frequencyTip .. "\n" .. round.text end
+		if round.kmh and round.kmh > model.SPEED_WARN and not (m.speedWarned and m.speedWarned[line]) then
+			-- past what a bus or tram runs: the length or the frequency is
+			-- not the line's (logged once a line while the window is open)
+			m.speedWarned = m.speedWarned or {}
+			m.speedWarned[line] = true
+			pcall(trace.add, "lineRows.speed", { group = g.id, k = k, line = line, metres = round.metres, sec = sec,
+				vehicles = all, kmh = round.kmh, limit = model.SPEED_WARN }, { level = "warn" })
+		end
+		local common = busy and "busy" or (modeChanged and "mode") or (not row and "empty") or nil
+		-- the streets the buttons put the catenary on before they buy (spec
+		-- 3.7, 11.12: the user, 2026-12-03: the catenary is put up unasked where it
+		-- is needed and missing). A changed group counts its new route, not the
+		-- line that runs (11.11): the buttons would pay for streets no tram
+		-- runs on yet, so they wait for the build, which puts it up
+		r.wire = (kind == "tram" and row) and #model.wireStreets(m, g, k) or 0
+		local noWire = not common and r.wire > 0 and not planMod.routeBuilt(m.state, g)
+		-- the consist chosen the quietest on sale (none the lists take runs)
+		-- and vehicles on the line: a line only a monorail runs on; nothing
+		-- is added beside it, as before spec 11.59 (D-20261203-02). A line
+		-- with no vehicle gets its first
+		local addWhy = common or (row.quietest and all > 0 and "empty") or (noWire and "nowire") or nil
+		r.add = { disabled = addWhy ~= nil, why = addWhy }
+		local rep = { why = common }
+		if row then
+			local olds = consistMod.toReplace(mine, kind, row.key)
+			local q = consistMod.quote(olds, row.price)
+			rep.n, rep.label, rep.cost, rep.costKind, rep.consist = q.n, row.label, q.cost, q.costKind, row.key
+			-- the vehicles the dialog would replace (replaceLine takes these)
+			rep.vehicles = {}
+			for _, v in ipairs(olds) do rep.vehicles[#rep.vehicles + 1] = v.entity end
+			if not rep.why then
+				if #mine == 0 or row.quietest then rep.why = "novehicles"
+				elseif q.n == 0 then rep.why = "same"
+				elseif noWire then rep.why = "nowire" end
+			end
+		end
+		rep.disabled = rep.why ~= nil
+		r.replace = rep
+		out[#out + 1] = r
+	end
+	return out
+end
+
+-- An average speed above this (km/h) is logged (model.lineRows): no bus
+-- or tram of the game runs so fast, so the round's length or the
+-- frequency read is not the line's.
+model.SPEED_WARN = 150
+
+-- A loop both ways' row's direction tooltip (spec 11.39 8): "右回り：{路線
+-- 名}" / "Clockwise: {name}", the direction alone when the name is not
+-- known (nil or empty).
+function model.laneTip(lane, name)
+	local cw = lane == "cw"
+	if type(name) == "string" and name:match("%S") then
+		return T(cw and "BHP_SEC_TIP_LANE_CW" or "BHP_SEC_TIP_LANE_CCW", { name = name })
+	end
+	return T(cw and "BHP_SEC_LANE_CW" or "BHP_SEC_LANE_CCW")
+end
+
+-- Line k's round and average speed (spec 11.39 10): { metres (one round,
+-- routeInfo.lengths[k]), km (present.km's text), kmh (the average, whole
+-- km/h: the round over the frequency times the vehicles on the line, the
+-- stops and signals in it), text (the tooltip's line) }; each nil when not
+-- known. The round is the group's route as worked out (routeInfo), so it
+-- is the line's only while the group is built as it is planned (status
+-- "built": a changed group, also one with waypoints removed, is not what
+-- runs) and every leg has a way (none pending, none without a way). No speed with the frequency "--" (0) or not read,
+-- or no vehicles.
+function model.lineRound(m, g, k, sec, vehicles)
+	local out = {}
+	if planMod.status(m.state, g) ~= "built" then return out end
+	local info = model.routeInfo(m, g)
+	-- (a leg with no way counts the straight line times route.DETOUR: a
+	-- guess, not the line's round, review of 9c5a286)
+	if info.pending or (info.noWayLegs or 0) > 0 then return out end
+	local L = info.lengths and info.lengths[k]
+	if type(L) ~= "number" or L <= 0 or L ~= L or L == math.huge then return out end
+	out.metres = L
+	out.km = present.km(L)
+	if type(sec) == "number" and sec > 0 and type(vehicles) == "number" and vehicles > 0 then
+		out.kmh = math.floor(L / (sec * vehicles) * 3.6 + 0.5)
+		out.text = T("BHP_SEC_TIP_ROUND_SPEED", { km = out.km, v = tostring(out.kmh) })
+	else
+		out.text = T("BHP_SEC_TIP_ROUND", { km = out.km })
+	end
+	return out
+end
+
+-- The names of a group's lines in the game for its name's tooltip (spec
+-- 3.6, 11.39 9; model.nameTip puts a new or changed group's sentence over
+-- them, a built group's are alone), one a line (a loop both ways two;
+-- none for a group not built, a line whose name is not read or empty).
+function model.groupNames(m, g)
+	local out = {}
+	if not model.hasLineRows(g) then return out end
+	for _, line in ipairs(g.lines) do
+		local name = model.lineName(m, line)
+		if type(name) == "string" and name:match("%S") then out[#out + 1] = name end
+	end
+	return out
+end
+-- The group name's tooltip: new and changed, the state's sentence and the
+-- names under it; built, the names alone (the user, 2026-12-12: "作成済み"
+-- read odd, the state is the frame's colour), and nil (no tooltip) when no
+-- name is read.
+function model.nameTip(m, g)
+	local st = planMod.status(m.state, g)
+	local parts = {}
+	if st ~= "built" then parts[1] = T("BHP_TIP_STATUS_" .. st:upper()) end
+	for _, n in ipairs(model.groupNames(m, g)) do parts[#parts + 1] = n end
+	if #parts == 0 then return nil end
+	return table.concat(parts, "\n")
+end
+
+-- The tooltips of a line row's "1 編成増やす" and "入れ替え" (spec 3.7).
+local WHY_TIP = { busy = "BHP_TIP_BUSY", mode = "BHP_TIP_BUILD_FIRST", same = "BHP_TIP_REPLACE_SAME",
+	novehicles = "BHP_TIP_REPLACE_NONE" }
+local function whyTip(m, g, kind, why)
+	-- (not consistText: add's "empty" can have a row chosen, spec 11.59)
+	if why == "empty" then return emptyText(kind) end
+	if why == "nowire" then return T("BHP_TIP_NOWIRE") end
+	return WHY_TIP[why] and T(WHY_TIP[why]) or nil
+end
+-- (a line whose catenary is put up first says so on a line of its own:
+-- spec 3.7, 11.12, BHP_TIP_WIRE_FIRST)
+local function wireFirst(r, tip)
+	if (r.wire or 0) > 0 then return tip .. "\n" .. T("BHP_TIP_WIRE_FIRST") end
+	return tip
+end
+function model.addTip(m, g, r)
+	if r.add.disabled then return whyTip(m, g, r.kind, r.add.why) end
+	return wireFirst(r, T("BHP_TIP_ADD", { consist = model.consistText(m, r.kind) }))
+end
+function model.replaceTip(m, g, r)
+	if r.replace.disabled then return whyTip(m, g, r.kind, r.replace.why) end
+	return wireFirst(r, T("BHP_TIP_REPLACE", { consist = model.consistText(m, r.kind) }))
+end
+
+-- What the replace dialog says for line k of group g (spec 3.7): { title,
+-- text, ok, cancel, n, label, cost, costKind, line, wire (the streets the
+-- catenary is put up on first, lineRows[].wire) }, nil when the row's
+-- replace cannot be pressed (and why).
+function model.replaceDialog(m, g, k)
+	local r = model.lineRows(m, g)[k]
+	if not r then return nil, "noline" end
+	local rep = r.replace
+	if rep.disabled then return nil, rep.why end
+	local name = model.lineName(m, r.line) or g.name
+	local cost = rep.cost ~= nil and present.money(rep.cost) or "?"
+	local text = T(rep.costKind == "diff" and "BHP_REPLACE_BODY" or "BHP_REPLACE_BODY_NOSELL",
+		{ line = name, n = rep.n, consist = rep.label, cost = cost })
+	-- the catenary put up first is paid apart: not in the difference (no
+	-- way to read its cost before), told by a line (spec 3.7, 11.12)
+	if (r.wire or 0) > 0 then text = text .. "\n" .. T("BHP_REPLACE_WIRE") end
+	return { title = T("BHP_REPLACE_TITLE"), text = text, ok = T("BHP_REPLACE_OK"), cancel = T("BHP_REPLACE_CANCEL"),
+		n = rep.n, label = rep.label, cost = rep.cost, costKind = rep.costKind, line = r.line, group = g.id, k = k,
+		consist = rep.consist, vehicles = rep.vehicles, wire = r.wire or 0 }
+end
+
+-- One purchase or replacement as state.lastBuy keeps it: what was sent
+-- (the models), what the game answered, why it failed.
+function model.buyRecord(g, k, row, ok, why, info)
+	info = type(info) == "table" and info or {}
+	return { group = g and g.id, k = k, consist = row and row.key, ok = ok == true, why = why, depot = info.depot,
+		vehicle = info.vehicle, line = info.line, sent = info.sent, error = info.error }
+end
+
+-- "1 編成増やす" on line k of a group with lines (spec 3.7): for a tram
+-- group first its track (model.tramPrep: the hub's, the track to the
+-- depot and to turn back, the catenary a consist needs), then one vehicle
+-- of the consist chosen. No Undo.
+function model.addConsist(m, buildMod, gid, k, refresh)
+	local g = planMod.group(m.state, gid)
+	if not g or model.isBusy(m) then return false end
+	local r = model.lineRows(m, g)[k]
+	if not r or r.add.disabled then return false end
+	local kind = planMod.mode(g)
+	if kind == "tram" then
+		model.tramPrep(m, buildMod, g, k, "add", nil, refresh, function(before, wire, row, layFailed)
+			model.buyOne(m, buildMod, g, k, refresh, before, wire, row, layFailed)
+		end)
+		return true
+	end
+	model.buyOne(m, buildMod, g, k, refresh, nil)
+	return true
+end
+
+-- What + and 入れ替え do on a tram line before they buy (spec 3.7, 5.6,
+-- 11.12), in this order: the hub's station gets tram track (a bus station
+-- without it, game_build.hubTrack; with it but no catenary, for a consist
+-- that needs the catenary: model.hubUpgrade); then the ways to the depot
+-- and to turn back with no track are laid, and for such a consist the
+-- catenary is put on line k's streets and those ways where track has none
+-- (model.trackJobs' wireLine). When the hub cannot be given it (or keeps
+-- its track without the catenary such a consist needs: model.hubNoWire),
+-- or a street is left without the track or catenary such a consist needs,
+-- or a leg of the line has no way the base game's TRAM search found (its
+-- streets cannot be told), nothing is bought: what was laid is paid, the
+-- streets left are red (model.trackDone) and a second press goes on from
+-- there.
+--   action: "add" or "replace" (state.lastBuy.action); dialog: what the
+--   replace dialog showed (kept in lastBuy); cont(before, wire, row): goes
+--   on with the sentences of what was laid (nil when none), for such a
+--   consist { laid, failed, noWay } (state.lastBuy.wire), and the consist
+--   chosen at the press: the one bought, also when the player chose
+--   another while the track was laid (it was laid for that one)
+function model.tramPrep(m, buildMod, g, k, action, dialog, refresh, cont)
+	m.year = read.year()
+	local wire = model.consistWire(m)
+	local row = model.chosen(m, "tram")
+	-- not bought: the reason, and the purchase recorded (why "nowire", or
+	-- "hubtrack" when the hub's track for a bus station without it failed)
+	local function stop(text, w, why)
+		m.busy, model.running = false, false
+		m.lastBuy = { action = action, items = { model.buyRecord(g, k, row, false, why or "nowire",
+			{ line = g.lines and g.lines[k] }) }, wire = w, dialog = dialog }
+		model.say(m, text, "lines", "fail")
+		return refresh()
+	end
+	-- an error while working the track out (not the game's refusal): not
+	-- busy any more, the error in lastBuy (model.buyFailed)
+	local function guarded(fn, ...)
+		local ok, err = pcall(fn, ...)
+		if not ok then
+			model.buyFailed(m, g, k, row, action, err)
+			pcall(refresh)
+		end
+	end
+	local function lay(before)
+		if model.refreshDepots(m) then model.reloadStreets(m) end
+		-- with no consist that needs the catenary: nothing to lay is on at
+		-- once (no read of the streets). With one, the jobs always tell:
+		-- after the hub's rebuild or new depots the streets were read again
+		-- and the line's ways are not asked yet (model.routeInfo pending),
+		-- so model.wireStreets would count none
+		local tg = model.track(m).groups[g.id]
+		local need = wire or #(tg and tg.extra or {}) > 0
+		if not (buildMod.layAll and need) then return cont(before, wire and { laid = 0, failed = 0, noWay = 0 } or nil, row) end
+		m.busy, model.running = true, true
+		local hub = model.hub(m)
+		local last
+		local function jobs()
+			local ok, j = pcall(model.trackJobs, m, hub.group, { gid = g.id, extrasOnly = true, wireLine = wire and k or nil })
+			if ok then
+				last = j
+				return j
+			end
+			read.log("addjobs:" .. tostring(j), "track for + not worked out: " .. tostring(j))
+			-- (not known: as a leg with no way, nothing that needs it bought)
+			last = { wireGap = 1 }
+			return { want = model.trackWanted(m), lay = {}, laid = {}, noWay = 0 }
+		end
+		return buildMod.layAll(jobs,
+			function(i, n)
+				model.say(m, T("BHP_PROGRESS_TRACK", { i = i, n = n }), "lines", "progress")
+				refresh()
+			end, function(sum)
+				m.busy, model.running = false, false
+				guarded(function()
+					model.trackDone(m, sum)
+					local text = join(before, model.trackText(sum))
+					local gap = wire and last and last.wireGap or 0
+					local w = wire and { laid = sum.wired or 0, failed = #sum.failed, noWay = gap } or nil
+					-- a street left without what the consist needs, or a leg
+					-- whose streets are not known: not bought (money spent on
+					-- trams that cannot run, 11.11)
+					if wire and (#sum.failed > 0 or gap > 0) then
+						return stop(join(text, T("BHP_WHY_NOWIRE", { group = g.name })), w)
+					end
+					-- (laid with streets failed, bought all the same: the
+					-- press's answer is partial, as a build's; review)
+					cont(text, w, row, #sum.failed > 0)
+				end)
+			end)
+	end
+	-- (a group whose line starts at its own stop does not run from it,
+	-- nor one that does not stop at the hub: BHP-28)
+	local atHub = not g.start and not g.noHub
+	-- a station that keeps its track without the catenary such a consist
+	-- needs (cannot be rebuilt): not bought, as a failed rebuild
+	local hubNow = model.hub(m)
+	if atHub and wire and model.hubNoWire(m) and hubNow.tramUpgrade ~= true then
+		return stop(T("BHP_HUB_NOWIRE", { name = hubNow.name }), { laid = 0, failed = 0, noWay = 0, hubFailed = true })
+	end
+	local hubWant = model.hubNoTram(m) and model.trackWanted(m) or model.hubUpgrade(m)
+	if buildMod.hubTrack and hubWant and atHub then
+		local upgrade = not model.hubNoTram(m)
+		m.busy, model.running = true, true
+		model.say(m, T("BHP_PROGRESS_HUBTRACK", { name = hubNow.name }), "lines", "progress")
+		refresh()
+		buildMod.hubTrack(hubNow.candId, hubWant, function(ok, why, cost)
+			m.busy, model.running = false, false
+			guarded(function()
+				local res = { ok = ok, why = why, cost = cost, want = hubWant, upgrade = upgrade or nil }
+				model.hubTrackDone(m, res)
+				local text = model.hubTrackText(m, res)
+				if not ok then
+					-- the catenary a consist needs could not be added there:
+					-- not bought, as a street left without it; a bus station
+					-- left without track takes no trams (state.lastBuy tells
+					-- it to the e2e as the press's own record)
+					if upgrade then return stop(text, { laid = 0, failed = 0, noWay = 0, hubFailed = true }) end
+					return stop(text, wire and { laid = 0, failed = 0, noWay = 0, hubFailed = true } or nil, "hubtrack")
+				end
+				-- the station's own streets are new ones now
+				if why == nil then model.reloadStreets(m) end
+				lay(text)
+			end)
+		end)
+		return
+	end
+	guarded(lay, nil)
+end
+
+-- The buying half of "1 編成増やす": one vehicle of the consist chosen on
+-- line k, bought at the group's own first stop as the build buys them.
+-- before is the track's sentence (nil when none was laid), put in front of
+-- the message; wire: model.tramPrep's { laid, failed, noWay }
+-- (state.lastBuy.wire); row: the consist chosen at the press (tramPrep's),
+-- bought although another was chosen while the track was laid: the track
+-- was laid for it (spec 3.7, the review of 93d89e8). nil: the one chosen now.
+-- layFailed: the track before it left some street without (bought all
+-- the same): a bought one is "partial", shown in the failures' dialog.
+function model.buyOne(m, buildMod, g, k, refresh, before, wire, row, layFailed)
+	local function say(text, sayKind)
+		model.say(m, join(before, text), "lines", sayKind)
+	end
+	local kind = planMod.mode(g)
+	row = row or model.chosen(m, kind)
+	local line = g.lines and g.lines[k]
+	if not row or not line then
+		say(model.consistText(m, kind), "fail")
+		return refresh()
+	end
+	-- the quietest on sale is not added to a line a monorail runs on
+	-- (model.lineRows' "empty"), whoever asks. The line and the lists read
+	-- now: one bought while the track was laid is one running, no reason
+	if row.quietest and #read.lineVehicles(line) > 0 then
+		model.refreshConsists(m, true)
+		local now = model.chosen(m, kind)
+		if now and now.quietest then
+			say(emptyText(kind), "fail")
+			return refresh()
+		end
+	end
+	m.busy, model.running = true, true
+	local at = model.lineStart(m, g)
+	-- answered: the game's answer came (also when it came at once, inside
+	-- buyConsist), so an error after it is not the purchase's
+	local answered = false
+	local okB, errB = pcall(buildMod.buyConsist, kind, line, row, 0, at.x, at.y, function(ok, why, info)
+		answered = true
+		m.busy, model.running = false, false
+		local okCb, err = pcall(function()
+			m.lastBuy = { action = "add", items = { model.buyRecord(g, k, row, ok, why, info) }, wire = wire }
+			if ok then
+				say(T(kind == "tram" and "BHP_DID_ADD_TRAM" or "BHP_DID_ADD_BUS", { group = g.name }), layFailed and "partial" or "done")
+			else
+				say(T("BHP_WHY_" .. buildMod.buyReason(kind, why):upper(), { n = 1 }), "fail")
+			end
+			model.refreshConsists(m, true)
+		end)
+		if not okCb then model.buyFailed(m, g, k, row, "add", err) end
+		pcall(refresh)
+	end)
+	if not okB and not answered then
+		model.buyFailed(m, g, k, row, "add", errB)
+		pcall(refresh)
+	end
+end
+
+-- A purchase or replacement that stopped on an error (not the game's
+-- refusal): not busy any more, the error in state.lastBuy, the message.
+function model.buyFailed(m, g, k, row, action, err)
+	m.busy, model.running = false, false
+	read.log("buyfail:" .. tostring(err), action .. " stopped on an error: " .. tostring(err))
+	local rec = model.buyRecord(g, k, row, false, "error", { error = tostring(err) })
+	if type(m.lastBuy) == "table" and m.lastBuy.action == action and type(m.lastBuy.items) == "table" then
+		table.insert(m.lastBuy.items, rec)
+	else
+		m.lastBuy = { action = action, items = { rec } }
+	end
+	model.say(m, T("BHP_BUY_ERROR"), "lines", "fail")
+end
+
+-- "入れ替える" in the replace dialog for line k (spec 3.7): each vehicle of
+-- the line whose consist is not the one chosen, one after the other, with
+-- the base game's replace; the first one the game refuses stops it
+-- (BHP_REPLACE_PARTIAL). No Undo. dialog: what the dialog showed
+-- (model.replaceDialog's, state.lastBuy.dialog): its consist and vehicles
+-- are what is replaced, so the player gets what was asked. When the
+-- consist chosen is no longer the one shown, nothing is replaced
+-- (BHP_REPLACE_CHANGED); of the vehicles shown, those still on the line
+-- and not of that consist yet. false when it cannot start.
+function model.replaceLine(m, buildMod, gid, k, refresh, dialog)
+	local g = planMod.group(m.state, gid)
+	if not g or model.isBusy(m) then return false end
+	local kind = planMod.mode(g)
+	local row = model.chosen(m, kind)
+	-- (before the row's own checks: a consist chosen since that the line
+	-- runs already, or that needs the catenary, is a change all the same)
+	if type(dialog) == "table" and dialog.consist ~= nil and dialog.consist ~= (row and row.key) then
+		m.lastBuy = { action = "replace", items = {}, dialog = dialog, why = "changed" }
+		model.say(m, T("BHP_REPLACE_CHANGED", { group = g.name }), "lines", "fail")
+		return false
+	end
+	local r = model.lineRows(m, g)[k]
+	if not r or r.replace.disabled then return false end
+	-- the line's vehicles read now (a click: the main thread)
+	local olds = consistMod.toReplace(read.lineVehicles(r.line), kind, row.key)
+	if type(dialog) == "table" and type(dialog.vehicles) == "table" then
+		local shown = {}
+		for _, e in ipairs(dialog.vehicles) do shown[e] = true end
+		local keep = {}
+		for _, v in ipairs(olds) do
+			if shown[v.entity] then keep[#keep + 1] = v end
+		end
+		olds = keep
+	end
+	if #olds == 0 then
+		-- the vehicles shown left the line (or run the consist now)
+		if type(dialog) == "table" then
+			m.lastBuy = { action = "replace", items = {}, dialog = dialog, why = "none" }
+			model.say(m, T("BHP_TIP_REPLACE_NONE"), "lines", "fail")
+		end
+		return false
+	end
+	-- a tram line whose consist needs the catenary: its track and the
+	-- catenary first (model.tramPrep, as +); none replaced when what it
+	-- needs is left. One that runs without it lays nothing, as before
+	-- (spec 3.7, the review of 93d89e8)
+	if kind == "tram" and model.consistWire(m) then
+		model.tramPrep(m, buildMod, g, k, "replace", dialog, refresh, function(before, wire)
+			model.replaceChain(m, buildMod, g, k, r, row, olds, dialog, refresh, before, wire)
+		end)
+		return true
+	end
+	model.replaceChain(m, buildMod, g, k, r, row, olds, dialog, refresh, nil, nil)
+	return true
+end
+
+-- The replacing half of "入れ替える": olds one after the other (see
+-- model.replaceLine); before and wire as model.buyOne's.
+function model.replaceChain(m, buildMod, g, k, r, row, olds, dialog, refresh, before, wire)
+	local items = {}
+	m.lastBuy = { action = "replace", items = items, dialog = dialog, wire = wire }
+	m.busy, model.running = true, true
+	local done, i = 0, 0
+	local function say(text, kind)
+		model.say(m, join(before, text), "lines", kind)
+	end
+	local function finish(failed)
+		m.busy, model.running = false, false
+		if failed then
+			-- none replaced: failed; some: partial
+			say(T("BHP_REPLACE_PARTIAL", { group = g.name, done = done, n = #olds }), done > 0 and "partial" or "fail")
+		else
+			say(T("BHP_DID_REPLACE", { group = g.name, n = done }), "done")
+		end
+		model.refreshConsists(m, true)
+		refresh()
+	end
+	local nextOne
+	-- an error in a step (not the game's refusal) ends the chain: not busy,
+	-- the error in lastBuy
+	local function guarded(fn, ...)
+		local ok, err = pcall(fn, ...)
+		if not ok then
+			model.buyFailed(m, g, k, row, "replace", err)
+			pcall(refresh)
+		end
+	end
+	nextOne = function()
+		i = i + 1
+		local v = olds[i]
+		if not v then return finish(false) end
+		model.say(m, T("BHP_PROGRESS_REPLACE", { i = i, n = #olds }), "lines", "progress")
+		refresh()
+		buildMod.replaceVehicle(v.entity, row, function(ok, why, info)
+			guarded(function()
+				local rec = model.buyRecord(g, k, row, ok, why, info)
+				rec.line = r.line
+				items[#items + 1] = rec
+				if not ok then return finish(true) end
+				done = done + 1
+				nextOne()
+			end)
+		end, r.line)
+	end
+	guarded(nextOne)
+end
+
+-- Vehicles of a built group with their occupancy.
+function model.vehicles(m, g)
+	local out = {}
+	if not g.built then return out end
+	for k, line in ipairs(g.lines or {}) do
+		for _, v in ipairs(read.lineVehicles(line)) do
+			-- no direction word on the vehicle: each list is under its own
+			-- line's row since 68e598b, which names the direction (the user,
+			-- 2026-12-09: the direction on every row had no use)
+			-- the line's number in the group (model.toBuy counts per line)
+			v.k = k
+			-- the row prints these, so only numbers get there (BHP-2)
+			v.passengers, v.capacity = present.num(v.passengers), present.num(v.capacity)
+			v.occ = present.occupancy(v.passengers, v.capacity)
+			out[#out + 1] = v
+		end
+	end
+	return out
+end
+
+-- The key of the hub's row in model.waiting's and model.waitRows' lists:
+-- the stop the group's lines start at (model.groupHub: the plan's hub, or
+-- the group's own first stop, g.start). No stop id is "hub" (they are
+-- "g<entity>" and "n<k>"), and the e2e names the hub so too.
+model.HUB_ROW = "hub"
+
+-- People waiting at each stop of the group (stop id -> count, the hub's
+-- row under model.HUB_ROW), for the stop list. Each line's people at a
+-- stop are read where the game's line has that stop (read.lineStops: its
+-- station group, its first place on the line; spec 3.6 11b 5, 9.2-2: the
+-- list's i-th row is no longer the line's i-th stop once a list is
+-- turned or changed), so a changed group's stops still on the game's
+-- lines keep the game's numbers too (D-20261208-06 10 item 7). A loop
+-- both ways runs two lines, one each way, and a stop has people waiting
+-- on both, so the two are added; an out-and-back and a loop one way have
+-- one line (an out-and-back's way back is the same stops: their first
+-- place only). Only the people of the group's own lines: another line
+-- stopping at the hub is not counted. When no line's stops can be read,
+-- a built group's are read by their place on the line as the plan lists
+-- them (route.lineStops: what the group was built with); a changed one
+-- gets none. A group not in the game has none.
+function model.waiting(m, g)
+	local out = {}
+	if not g.built or not (g.lines and g.lines[1]) then return out end
+	local byGame = model.waitingByGame(m, g)
+	if byGame then return byGame end
+	if planMod.status(m.state, g) ~= "built" then return out end
+	local orders = model.orders(m, g)
+	if not orders[1] then return out end
+	-- orders[k] is the stop order of g.lines[k] (the loop's second is the
+	-- first reversed)
+	local count = planMod.lineCount(g.kind)
+	local hubMark = {}
+	for k = 1, count do
+		local line, order = g.lines[k], orders[k]
+		if line and order then
+			local seen = {}
+			for i, s in ipairs(route.lineStops(g.kind, hubMark, order, g.noHub)) do
+				local key = s == hubMark and model.HUB_ROW or s.id
+				if not seen[key] then
+					seen[key] = true
+					-- (read.waiting's index is zero-based)
+					local n = read.waiting(line, i - 1)
+					if n then out[key] = (out[key] or 0) + n end
+				end
+			end
+		end
+	end
+	return out
+end
+
+-- The waiting people of a group's stops by the game's own lines
+-- (read.lineStops): each plan stop (by its station group, s.entity) and
+-- the hub's row (the station group the group's lines start at,
+-- model.groupHub; none for a group that does not stop at the hub) at its
+-- first place on each line, summed over the lines. A stop on no game line
+-- has none. nil when no line's stops can be read.
+function model.waitingByGame(m, g)
+	if not read.lineStops then return nil end
+	local out, any = {}, false
+	local byEntity = {}
+	for _, s in ipairs(m.state.stops) do
+		if s.entity ~= nil and s.phys then byEntity[s.entity] = s.id end
+	end
+	local hubGroup = not g.noHub and model.groupHub(m, g).group or nil
+	for _, line in ipairs(g.lines or {}) do
+		local stops = read.lineStops(line)
+		if type(stops) == "table" then
+			any = true
+			local seen = {}
+			for i, st in ipairs(stops) do
+				local id = (hubGroup ~= nil and st.group == hubGroup) and model.HUB_ROW or byEntity[st.group]
+				if id and not seen[id] then
+					seen[id] = true
+					-- (read.waiting's index is zero-based)
+					local n = read.waiting(line, i - 1)
+					if n then out[id] = (out[id] or 0) + n end
+				end
+			end
+		end
+	end
+	if not any then return nil end
+	return out
+end
+
+-- The stop list's waiting people, row by row as the list shows them
+-- (spec 3.6 11b): { rows = { { stop (model.HUB_ROW for the hub's row,
+-- else the stop's id), n (nil: not read), none (true: the row has no
+-- number, the column left empty: the hub's row of a group that does not
+-- stop at the hub) } }, total (every row with a number added; nil when
+-- one of them is not read, or none has one) }. From the live read
+-- (model.liveWaiting), so the recipes may call it.
+function model.waitRows(m, g)
+	local out = { rows = {} }
+	local info = model.routeInfo(m, g)
+	local order = info.orders and info.orders[1]
+	if not order then return out end
+	local w = model.liveWaiting(m, g)
+	local rows = out.rows
+	rows[1] = { stop = model.HUB_ROW, n = (not g.noHub) and w[model.HUB_ROW] or nil, none = g.noHub == true or nil }
+	for _, s in ipairs(order) do
+		rows[#rows + 1] = { stop = s.id, n = s.phys and w[s.id] or nil, none = (not s.phys) or nil }
+	end
+	local total, counted, missing = 0, 0, false
+	for _, r in ipairs(rows) do
+		if not r.none then
+			if type(r.n) == "number" then
+				total, counted = total + r.n, counted + 1
+			else
+				missing = true
+			end
+		end
+	end
+	if counted > 0 and not missing then out.total = total end
+	return out
+end
+
+-- The station groups the build would send for each of the group's lines
+-- (game_build's seq: the hub, or the group's own first stop, then
+-- route.lineStops of each order; the orders hold placed stops only, a
+-- stop with no entity read would be false, so the places below stay in
+-- step): { [k] = { station groups } },
+-- and the stops in the same places, { [k] = { stop id, false for the hub } }
+-- (the stop list's numbers after the build, model.listNumbers: the order
+-- the build sends is worked out here only, spec 3.3)
+function model.buildSeqs(m, g)
+	local out, ids = {}, {}
+	local gh = model.groupHub(m, g)
+	for k, order in ipairs(model.orders(m, g)) do
+		local seq, at = {}, {}
+		if not g.noHub then seq[1], at[1] = gh.group, false end
+		for _, s in ipairs(route.lineStops(g.kind, gh, order, g.noHub)) do
+			if s ~= gh then
+				seq[#seq + 1] = s.entity or false
+				at[#seq] = s.id
+			end
+		end
+		out[k], ids[k] = seq, at
+	end
+	return out, ids
+end
+
+-- The stop list's rows' stops and keys: { { stop (model.HUB_ROW or the
+-- stop's id), key (its station group as text; nil: on no game line) } },
+-- nil when the group has no order.
+local function waypointRowKeys(m, g)
+	local info = model.routeInfo(m, g)
+	local order = info.orders and info.orders[1]
+	if not order then return nil end
+	local keys = {}
+	local head = (not g.noHub) and model.groupHub(m, g).group or nil
+	keys[1] = { stop = model.HUB_ROW, key = head ~= nil and tostring(head) or nil }
+	for _, s in ipairs(order) do
+		keys[#keys + 1] = { stop = s.id, key = (s.phys and s.entity ~= nil) and tostring(s.entity) or nil }
+	end
+	return keys
+end
+
+-- What the next build does with the waypoints after each stop of each of
+-- the group's game lines (model.refreshLive's lineStops): { [line k] =
+-- { [stop j] = oneway.waypointFate's "keep" / "move" / "drop" /
+-- "removed" } }, empty fates for a group not changed (nothing goes).
+-- The stop list's waypoint rows and the map's marks (groupWaypoints,
+-- model.waypointListRows, model.waypointMarks) say the same from it.
+local function waypointFates(m, g, lines)
+	local out = {}
+	-- (a group the build skips, too few stops for its lines, loses none)
+	local changed = planMod.status(m.state, g) ~= "built" and planMod.buildable(m.state, g)
+	local seqs = changed and model.buildSeqs(m, g) or {}
+	for k, stops in pairs(lines) do
+		if type(stops) == "table" then
+			local og = {}
+			for j, st in ipairs(stops) do og[j] = type(st) == "table" and st.group or nil end
+			local fate = {}
+			if changed and (planMod.routeBackToVanilla(g) or model.bhpRoute(g)) then
+				-- back from BHP to Vanilla (or a tram): the build takes every
+				-- one off (spec 4.5 8); a BHP group's build puts BHP's in
+				-- place of every one (4.5 1; spec 3.6 11.36: shown faded)
+				for j = 1, #stops do fate[j] = "drop" end
+			elseif changed then
+				if seqs[k] then
+					fate = oneway.waypointFate(og, #stops, seqs[k], nil)
+				else
+					-- a line the build destroys (a loop made an out-and-back)
+					for j = 1, #stops do fate[j] = "drop" end
+				end
+			end
+			out[k] = fate
+		end
+	end
+	return out
+end
+
+-- The key of a waypoint as read (read.lineStops' wps) after the stop of
+-- station group key (plan.waypointKey), nil when its edgePos was not read.
+local function waypointKeyOf(key, w)
+	if type(w) ~= "table" then return nil end
+	return planMod.waypointKey(key, w.entity, w.index, w.param)
+end
+
+-- The stop list's numbers as the game's 3D view numbers the line's stops
+-- (spec 3.3, 3.6, 11.29 1; the user: the hub is 1, so the stops start at 2,
+-- the hub stays H, waypoints counted, as in the 3D view):
+-- stop id -> n for the stops of the list (model.orderIds), n = the stops
+-- before its first stop on the line + the waypoints after them + 1, as
+-- base's computeStopNumber (line_util.tl 309-325) counts them. The hub
+-- (or a group's own first stop, g.start) is the line's first stop, so the
+-- list's first stop is 2; a group not stopping at the hub (noHub) starts
+-- at 1. Only the first line counts (an out-and-back's way out, a loop
+-- both ways' first line). A group built and not changed: the game's line
+-- as read (m.live.lineStops), so the numbers are the 3D ones now. A
+-- changed group: the numbers after the next build ("作ったあとの番号"):
+-- the list's order (model.buildSeqs, what the build sends) with the
+-- waypoints the build keeps (oneway.waypointFate as model.waypointFates:
+-- keep after their stop, move to the stop before it in the new order,
+-- drop and removed none). A group not built, or one not read yet: the stops alone. A BHP group not built or
+-- changed (model.bhpPlanned): the waypoints BHP plans for it
+-- (model.bhpWaypoints), which the build puts in place of every other
+-- (spec 4.5 10, 11.36); built, the game's as any group's.
+function model.listNumbers(m, g)
+	local out = {}
+	local info = model.routeInfo(m, g)
+	local order = info.orders and info.orders[1]
+	if not order then return out end
+	local lines = m.live and m.live.lineStops and m.live.lineStops[g.id]
+	local live = g.built and type(lines) == "table" and type(lines[1]) == "table" and #lines[1] > 0 and lines[1] or nil
+	local changed = planMod.status(m.state, g) ~= "built" and planMod.buildable(m.state, g)
+	if live and not changed then
+		-- the game's line now: a stop's first visit, by its station group
+		local first, before = {}, 0
+		for j, st in ipairs(live) do
+			local key = type(st) == "table" and st.group ~= nil and tostring(st.group) or nil
+			if key and first[key] == nil then first[key] = j + before end
+			before = before + (type(st) == "table" and type(st.waypoints) == "number" and st.waypoints or 0)
+		end
+		local base = g.noHub and 0 or 1
+		for k, s in ipairs(order) do
+			local n = s.entity ~= nil and first[tostring(s.entity)] or nil
+			-- (a stop not on the game's line: after the stops, as unread)
+			out[s.id] = n or (k + base)
+		end
+		return out
+	end
+	-- the line the build sends (its first line)
+	local seqs, idss = model.buildSeqs(m, g)
+	local seq, ids = seqs[1] or {}, idss[1] or {}
+	-- the waypoints each new stop has after the build
+	local wp = {}
+	if changed and model.bhpRoute(g) then
+		-- a BHP group's: the build puts BHP's planned ones on every stop in
+		-- place of the game's (spec 4.5 1・10, 11.36); none while they are
+		-- not worked out yet (model.planWaypoints)
+		local plan = model.bhpWaypoints(m, g, true)
+		wp = plan and waypointsMod.counts(plan.lines[1]) or {}
+	elseif changed and planMod.routeBackToVanilla(g) then
+		-- back from BHP to Vanilla (or a tram): the build takes every one
+		-- off (spec 4.5 8), none counted
+		wp = {}
+	elseif live and changed then
+		local og, counts = {}, {}
+		for j, st in ipairs(live) do
+			og[j] = type(st) == "table" and st.group or nil
+			counts[j] = type(st) == "table" and type(st.waypoints) == "number" and math.max(st.waypoints, 0) or 0
+		end
+		wp = oneway.newWaypointCounts(og, #live, seq, nil, counts)
+	end
+	local before = 0
+	for i, id in ipairs(ids) do
+		if id and out[id] == nil then out[id] = i + before end
+		before = before + (wp[i] or 0)
+	end
+	return out
+end
+
+-- The visits of a group's first game line (live: read.lineStops' list)
+-- whose waypoints the stop list shows (spec 3.6, 11.30 "出す通過点"): {
+-- [visit j] = true } for the first visit of each station group, as the
+-- numbers count them (11.29 1). Not an out-and-back's far end: its
+-- waypoints are the way back (bhp's choice after the user's no for
+-- the way back); a second visit of a station group (a loop that stops there
+-- twice, or an out-and-back's way back) is not its first. The kind is the
+-- one the game's line was built as (g.built), the shape of the line read.
+-- (firstVisits: the same on a list of station groups, for a game line
+-- read (listedVisits) or the line a build sends (model.buildSeqs' seq))
+local function firstVisits(groups, kind)
+	local out = {}
+	local seen, last = {}, nil
+	for j, gr in ipairs(groups) do
+		local key = gr ~= nil and gr ~= false and tostring(gr) or nil
+		if key and not seen[key] then
+			seen[key], out[j], last = true, true, j
+		end
+	end
+	if last and not planMod.isLoop(kind) then out[last] = nil end
+	return out
+end
+
+local function listedVisits(g, live)
+	if type(live) ~= "table" then return {} end
+	local groups = {}
+	for j, st in ipairs(live) do groups[j] = type(st) == "table" and st.group or false end
+	local parts = planMod.signatureParts(g.built)
+	return firstVisits(groups, parts and parts.kind or g.kind)
+end
+
+-- Whether the stop list's waypoint rows and the map's marks of group g are
+-- BHP's planned waypoints, not the game line's (spec 3.6 11.36, the answer
+-- A to 11.36's question 2): a BHP bus group not built or changed that the
+-- build makes (the same test as model.listNumbers' numbers, so the rows
+-- and the stops' numbers count the same waypoints). A built one shows the
+-- game line's own.
+function model.waypointsPlanned(m, g)
+	return type(m) == "table" and type(g) == "table" and type(m.state) == "table" and model.bhpPlanned(m, g)
+		and planMod.buildable(m.state, g) or false
+end
+
+-- A planned waypoint (waypoints.leg's: entity, lane, param, from and to
+-- the lane graph's keys) in read.lineStops' form, so geometry.waypointAt
+-- places it as a game one: the street's ends from the town's streets
+-- (m.streetById); its lane's from or to only when it is one of the
+-- street's ends (a lane starting at a platform on the street tells no
+-- direction there). No street read: no place (a row, no mark).
+local function plannedPlace(m, w)
+	local s = m.streetById and m.streetById[w.entity] or nil
+	local out = { entity = w.entity, index = w.lane, param = w.param }
+	if type(s) ~= "table" then return out end
+	out.node0, out.node1, out.x0, out.y0, out.x1, out.y1 = s.node0, s.node1, s.x0, s.y0, s.x1, s.y1
+	local fromE, toE = lanesMod.nodeOf(w.from), lanesMod.nodeOf(w.to)
+	if fromE ~= nil and (fromE == s.node0 or fromE == s.node1) then out.from = fromE end
+	if toE ~= nil and (toE == s.node0 or toE == s.node1) then out.to = toE end
+	return out
+end
+
+-- The planned waypoints of a group (model.bhpWaypoints: the first line's
+-- legs, a loop both ways' second line's from its own BHP way) as groupWaypoints'
+-- entries, planned = true: each after the stop of the build's line its
+-- leg leaves (model.buildSeqs, as model.listNumbers counts them), stop the
+-- list's row of that stop (model.HUB_ROW for the hub or the line's first
+-- stop). Listed: the first line's after a first visit (firstVisits: not an
+-- out-and-back's way back, not a loop's second stop at a station group);
+-- those numbered as model.listNumbers: the visit + the planned ones before
+-- + its place. None while they are not worked out (model.planWaypoints).
+-- Pure Lua: the recipes ask it.
+local function plannedEntries(m, g)
+	local out = {}
+	local plan = model.bhpWaypoints(m, g)
+	if type(plan) ~= "table" or type(plan.lines) ~= "table" then return out end
+	local seqs, idss = model.buildSeqs(m, g)
+	for k, legs in ipairs(plan.lines) do
+		local seq, ids = seqs[k] or {}, idss[k] or {}
+		local listed = k == 1 and firstVisits(seq, g.kind) or {}
+		local before = 0
+		for i = 1, #seq do
+			local leg = type(legs) == "table" and legs[i] or nil
+			local wps = type(leg) == "table" and type(leg.waypoints) == "table" and leg.waypoints or {}
+			local key = seq[i] ~= nil and seq[i] ~= false and tostring(seq[i]) or nil
+			for q, w in ipairs(wps) do
+				local wk = key and type(w) == "table" and planMod.waypointKey(key, w.entity, w.lane, w.param) or nil
+				if wk then
+					local e = { group = g.id, key = key, wp = wk, w = plannedPlace(m, w), line = k, visit = i, q = q,
+						gone = false, planned = true, live = false, stop = ids[i] or model.HUB_ROW }
+					if listed[i] then e.listed, e.n = true, i + before + q end
+					out[#out + 1] = e
+				end
+			end
+			before = before + #wps
+		end
+	end
+	return out
+end
+
+-- Every waypoint of the group's game lines that has a key (read.lineStops'
+-- wps whose edgePos was read), for the stop list's waypoint rows and the
+-- map's marks alike, so the two say the same (spec 3.3, 3.6, 11.30): a
+-- list of { group, key (the station group of the stop it follows, as
+-- text), wp (plan.waypointKey), w (the read waypoint), line (k), visit (j),
+-- q (its place among that visit's waypoints), name (that stop's, as read),
+-- gone (the next build takes it off: oneway.waypointFate's drop or
+-- removed), live (on the game's line now and no planned row: its row's ×
+-- and its mark's menu take it off at once, spec 3.3, 3.6, 11.48), listed (a row of the stop
+-- list: the first line, a listedVisits visit; for a changed group a
+-- kept or moved one by the visit the build puts it after), n (a listed one the build
+-- keeps: its number, the game's 3D view's as model.listNumbers counts
+-- them; for a changed group the number after the build), stop (the list
+-- row it is under or follows: model.HUB_ROW or a stop id; a kept one its
+-- stop's, a moved one (spec 11.28) the new stop before it, the others the
+-- stop they follow in the game now; nil: a stop not in the list), index
+-- (its place among the waypoints of that stop: the list's rows first, in
+-- the order drawn, then the marks of no row) } }. From the live read
+-- (m.live.lineStops), so the recipes may call it.
+-- A BHP group not built or changed (model.waypointsPlanned): BHP's planned
+-- waypoints (plannedEntries, planned = true) in place of the game's,
+-- numbered as model.listNumbers counts them; the game's ones the plan has
+-- not are gone (faded, spec 3.6 11.36); a game one the plan has too (the
+-- same key) is the plan's (live false: the next build puts it back, so
+-- taking it off now would leave its row as it is, spec 11.48).
+local function groupWaypoints(m, g)
+	local out = {}
+	if type(g) ~= "table" then return out end
+	local planned = model.waypointsPlanned(m, g)
+	local lines = g.built and m.live and m.live.lineStops and m.live.lineStops[g.id] or nil
+	if type(lines) ~= "table" then
+		if not planned then return out end
+		lines = {}
+	end
+	local rowOf = {}
+	for _, r in ipairs(waypointRowKeys(m, g) or {}) do
+		if r.key and rowOf[r.key] == nil then rowOf[r.key] = r.stop end
+	end
+	local fates = waypointFates(m, g, lines)
+	local builds = planMod.buildable(m.state, g)
+	local changed = planMod.status(m.state, g) ~= "built" and builds
+	local live = type(lines[1]) == "table" and #lines[1] > 0 and lines[1] or nil
+	local listed = listedVisits(g, live)
+	local byVisit, firstLine = {}, {}
+	local ks = {}
+	for k in pairs(lines) do if type(k) == "number" then ks[#ks + 1] = k end end
+	table.sort(ks)
+	for _, k in ipairs(ks) do
+		local stops = lines[k]
+		if type(stops) == "table" then
+			local fate = fates[k] or {}
+			for j, st in ipairs(stops) do
+				local key = type(st) == "table" and st.group ~= nil and tostring(st.group) or nil
+				for q, w in ipairs(key and type(st.wps) == "table" and st.wps or {}) do
+					local wk = waypointKeyOf(key, w)
+					if wk then
+						local e = { group = g.id, key = key, wp = wk, w = w, line = k, visit = j, q = q, name = st.name,
+							gone = fate[j] == "drop" or fate[j] == "removed", live = true, stop = rowOf[key] }
+						out[#out + 1] = e
+						if k == 1 then
+							firstLine[j] = firstLine[j] or {}
+							firstLine[j][q] = e
+						end
+						if k == 1 and listed[j] then
+							e.listed = true
+							byVisit[j] = byVisit[j] or {}
+							byVisit[j][q] = e
+						end
+					end
+				end
+			end
+		end
+	end
+	-- the numbers: the stops before and their waypoints, + 1 (the game's
+	-- computeStopNumber, as model.listNumbers)
+	if live and not changed then
+		local before = 0
+		for j, st in ipairs(live) do
+			for q, e in pairs(byVisit[j] or {}) do e.n = j + before + q end
+			before = before + (type(st) == "table" and type(st.waypoints) == "number" and st.waypoints or 0)
+		end
+	elseif live then
+		-- a changed group: where the build puts each one, in its order
+		-- (oneway.newWaypointPlaces, the same as makeLine's), on the line
+		-- it sends (model.buildSeqs)
+		local seqs, idss = model.buildSeqs(m, g)
+		local seq, ids = seqs[1] or {}, idss[1] or {}
+		local og, kept = {}, {}
+		for j, st in ipairs(live) do
+			og[j] = type(st) == "table" and st.group or nil
+			local key = og[j] ~= nil and tostring(og[j]) or nil
+			local wps = type(st) == "table" and type(st.wps) == "table" and st.wps or {}
+			local items = {}
+			for q = 1, type(st) == "table" and type(st.waypoints) == "number" and st.waypoints or 0 do items[#items + 1] = q end
+			kept[j] = items
+		end
+		local places = oneway.newWaypointPlaces(og, #live, seq, nil, kept)
+		-- (shown or not by the stop it follows on the line the build sends,
+		-- not on the game's line now: a reordered out-and-back turns a leg
+		-- out into the way back, or the way back into a leg out, spec 3.6,
+		-- so the rows' numbers still go on one by one)
+		local newListed = firstVisits(seq, g.kind)
+		local before = 0
+		for i = 1, #seq do
+			for p, pl in ipairs(places[i] or {}) do
+				local e = firstLine[pl.j] and firstLine[pl.j][pl.item]
+				if e and not e.gone then
+					-- (the line's first stop, the hub or g.start: the list's first row)
+					e.stop = ids[i] or model.HUB_ROW
+					if byVisit[pl.j] then byVisit[pl.j][pl.item] = nil end
+					if newListed[i] then
+						e.n, e.listed = i + before + p, true
+						byVisit[pl.j] = byVisit[pl.j] or {}
+						byVisit[pl.j][pl.item] = e
+					else
+						e.listed = nil
+					end
+				end
+			end
+			before = before + #(places[i] or {})
+		end
+	end
+	-- the rows' order under each stop (spec 11.30): the numbered ones by
+	-- their number; last those the build takes off for its stop's leg
+	-- (drop, removed: put after the ones that stay)
+	local sortKey = {}
+	for j = 1, live and #live or 0 do
+		local qs = {}
+		for q in pairs(byVisit[j] or {}) do qs[#qs + 1] = q end
+		table.sort(qs)
+		for _, q in ipairs(qs) do
+			local e = byVisit[j][q]
+			if e.n then
+				sortKey[e] = e.n
+			else
+				sortKey[e] = 1e9 + j * 1000 + q
+			end
+		end
+	end
+	if planned then
+		-- BHP's planned ones (spec 3.6 11.36): first under their stop, by
+		-- their number; the game's left (all gone, 1e9 on) after them
+		local mine, kept = {}, {}
+		local pl = plannedEntries(m, g)
+		for _, e in ipairs(pl) do mine[e.wp] = true end
+		for _, e in ipairs(out) do if not mine[e.wp] then kept[#kept + 1] = e end end
+		out = kept
+		for _, e in ipairs(pl) do
+			out[#out + 1] = e
+			sortKey[e] = e.n or 0
+		end
+	end
+	local rows = {}
+	for _, e in ipairs(out) do
+		if e.listed and e.stop ~= nil then
+			rows[e.stop] = rows[e.stop] or {}
+			table.insert(rows[e.stop], e)
+		end
+	end
+	local count = {}
+	for stop, list in pairs(rows) do
+		table.sort(list, function(a, b)
+			if sortKey[a] ~= sortKey[b] then return sortKey[a] < sortKey[b] end
+			if a.visit ~= b.visit then return a.visit < b.visit end
+			return a.q < b.q
+		end)
+		for i, e in ipairs(list) do e.index = i end
+		count[stop] = #list
+	end
+	-- (a waypoint of no row: after the rows' under the same stop, line by
+	-- line, as the marks had them)
+	for _, e in ipairs(out) do
+		if not e.index then
+			local rk = tostring(e.stop)
+			count[rk] = (count[rk] or 0) + 1
+			e.index = count[rk]
+		end
+	end
+	return out, rows
+end
+
+-- The stop list's waypoint rows (spec 3.6, 11.30; the user, 2026-12-09:
+-- folding the waypoints up was harder to read than listing them, so one
+-- numbered row each right under the stop before them): { [stop (model.HUB_ROW
+-- or a stop id)] = { the groupWaypoints entries under that stop's row, in the
+-- order drawn } }. Only the first line's (an out-and-back's way out, a loop
+-- both ways' first line: the user's no for the others).
+function model.waypointListRows(m, g)
+	local _, rows = groupWaypoints(m, g)
+	return rows or {}
+end
+
+-- A waypoint of the group's game lines by the stop it is under or follows
+-- (model.HUB_ROW or a stop id) and its index there (groupWaypoints: a
+-- list row's index, the e2e's wpdeleteone and wprowhover), or nil.
+function model.waypointAt(m, g, stop, index)
+	for _, e in ipairs((groupWaypoints(m, g))) do
+		if e.stop == stop and e.index == index then return e end
+	end
+	return nil
+end
+
+-- The waypoints of the group's game lines as marks on the lines tab's map
+-- (the user, 2026-12-09: the waypoints in the stop list, to be deleted there;
+-- and bhp's proposal the user agreed to: marks on the map too, removed one by
+-- one): the groupWaypoints entries whose place was read, with x, y
+-- (geometry.waypointAt) and hot (its list row has the mouse: m.wpHover,
+-- controls.wpRowHover). n: the number its list row has (spec 11.30; nil for
+-- one of no row or one the build takes off), drawn in the mark whether the
+-- group's list is open or not (spec 11.45). A mark and a list row of the
+-- same waypoint have the same stop and index.
+function model.waypointMarks(m, g)
+	local out = {}
+	local h = type(m.wpHover) == "table" and m.wpHover or nil
+	for _, e in ipairs((groupWaypoints(m, g))) do
+		local x, y = geometry.waypointAt(e.w)
+		if x then
+			out[#out + 1] = { group = e.group, stop = e.stop, key = e.key, wp = e.wp, line = e.line, visit = e.visit,
+				q = e.q, n = e.n, index = e.index, x = x, y = y, gone = e.gone == true, live = e.live == true, name = e.name,
+				listed = e.listed == true, planned = e.planned or nil,
+				hot = (h ~= nil and h.group == e.group and h.wp == e.wp) or nil }
+		end
+	end
+	return out
+end
+
+-- The groups whose waypoints the lines tab's map marks: the current one
+-- only, built (bhp's choice: the marks are base's neutral grey, with no
+-- group colour to tell whose they are, and the other groups' lines are
+-- drawn darker as not the ones worked on), or a BHP group not built yet
+-- whose marks are BHP's planned ones (model.waypointsPlanned, spec 3.6
+-- 11.36).
+function model.waypointMarkGroups(m)
+	if type(m) ~= "table" or m.tab == "stops" or type(m.state) ~= "table" then return {} end
+	local g = planMod.group(m.state, m.state.current)
+	if not g or not (g.built or model.waypointsPlanned(m, g)) then return {} end
+	return { g }
+end
+
+-- Whether e (a groupWaypoints entry, a mark or a row) is the waypoint sel
+-- tells: { line (k), visit (j), q, wp (its key) }, all four (spec 11.48:
+-- the same key at two visits of a station group, an out-and-back's way
+-- back, are two waypoints; a planned one may have a game one's line,
+-- visit and place with another key).
+local function sameWaypoint(e, sel)
+	return type(e) == "table" and type(sel) == "table" and sel.wp ~= nil and e.wp == sel.wp and e.line == sel.line
+		and e.visit == sel.visit and e.q == sel.q
+end
+
+-- A mark of model.waypointMarks by its waypoint (sel: { line, visit, q,
+-- wp }, a mark, a row or m.wpMenu), or nil.
+function model.waypointMark(m, g, sel)
+	if type(sel) ~= "table" then return nil end
+	for _, mk in ipairs(model.waypointMarks(m, g)) do
+		if sameWaypoint(mk, sel) then return mk end
+	end
+	return nil
+end
+
+-- After a live read (model.refreshLive): a waypoint mark's menu whose mark
+-- went, or is not live any more (its group changed so that the row is a
+-- planned one), closes, as one of a group not the current one; the hover
+-- of a waypoint row whose waypoint the group's lines have no more goes
+-- (spec 11.48: taken off by the row's × or the mark's menu, or in the line
+-- manager). A menu on a built BHP or tram group's mark stays open.
+-- Returns whether either went.
+function model.pruneWaypointMenu(m)
+	local went = false
+	local wm = m.wpMenu
+	if type(wm) == "table" then
+		local g = planMod.group(m.state, wm.group)
+		local mk = g and g.id == m.state.current and model.waypointMark(m, g, wm) or nil
+		if not mk or not mk.live then
+			m.wpMenu = nil
+			went = true
+		end
+	end
+	local h = m.wpHover
+	if type(h) == "table" then
+		local g = planMod.group(m.state, h.group)
+		local there = false
+		for _, e in ipairs(g and (groupWaypoints(m, g)) or {}) do
+			if e.wp == h.wp then there = true end
+		end
+		if not there then
+			m.wpHover = nil
+			went = true
+		end
+	end
+	return went
+end
+
+-- The name of the stop a waypoint follows, as its row's and mark's
+-- tooltip say it (BHP_TIP_WPMARK): e, a groupWaypoints entry (a mark of
+-- model.waypointMarks or a row of model.waypointListRows); the stop of
+-- its list row (the hub's or g.start's for the first row), else the name
+-- read with the line.
+function model.waypointStopName(m, g, e)
+	if type(e) ~= "table" then return nil end
+	if e.stop == model.HUB_ROW then return model.groupHub(m, g).name end
+	local s = e.stop ~= nil and planMod.stop(m.state, e.stop) or nil
+	return s and s.name or e.name or e.key
+end
+
+-- One waypoint taken off the game's line at once (spec 3.3, 3.6, 11.48;
+-- the user, 2026-12-13, D-20261213-08: a deletion only planned has no use):
+-- the stop list's waypoint row's × and the map mark's "この通過点を削除" (the
+-- same function), any group's, Vanilla, BHP or tram, built or changed, the
+-- current one or not. sel: the waypoint pressed, { line (k), visit (j), q,
+-- wp } (the row's or the mark's entry, m.wpMenu): that one, not the first of
+-- its key. Only a live one (groupWaypoints: on the game's line as read now,
+-- no planned row). buildMod.editLine writes the line back with it left out;
+-- the window is busy until the game answered (no change, Undo, build or other
+-- edit meanwhile, model.running as rotateLoops), then the line is read again
+-- (model.refreshLive: this runs on the main thread, a click or the
+-- command's answer) and refresh() draws. The plan is not changed: no Undo
+-- step, the status and g.built as they were (the line read again, as a
+-- turn of the terminal, D-20261213-06; bhp's 追記 1 (1): no Undo, no
+-- confirmation). m.wpDelete: the last one sent or not sent, { group, line
+-- (the entity), k, stop (j), q, wp, state ("sent", "done", "refused",
+-- "error", "gone", "noLine"), at }. A failure but gone: one warn (read.log,
+-- with diag and the record); each press, its answer and what went in the
+-- record (trace "waypoint.delete"). Returns sent, why ("busy", "planned",
+-- "gone", "noLine", "error"; or editLine's own when it answered at once,
+-- before the command went: "gone", "noLine", "error", "refused").
+function model.dropWaypoint(m, buildMod, gid, sel, refresh)
+	m.wpMenu = nil
+	local g = planMod.group(m.state, gid)
+	if not g or type(sel) ~= "table" or sel.wp == nil then return false, "gone" end
+	if model.isBusy(m) then return false, "busy" end
+	local e, planned = nil, false
+	for _, x in ipairs((groupWaypoints(m, g))) do
+		if sameWaypoint(x, sel) then
+			if x.live then e = x else planned = true end
+		end
+	end
+	local function record(state, extra)
+		local data = { group = gid, line = m.wpDelete and m.wpDelete.line, k = sel.line, stop = sel.visit, q = sel.q,
+			wp = sel.wp, state = state }
+		for k, v in pairs(extra or {}) do data[k] = v end
+		pcall(trace.add, "waypoint.delete", data)
+	end
+	-- the line as the game has it now, and the window drawn again: its row
+	-- and mark go (or stay as they were when refused). With no refresh the
+	-- read leaves m.liveSig as it was, so the window's periodic read still
+	-- sees the change and draws (BHP-101: a row's × draws only on true)
+	local function reread()
+		pcall(function()
+			local sig = model.refreshLive(m, buildMod)
+			if refresh then m.liveSig = sig end
+		end)
+		m.mapRev = (m.mapRev or 0) + 1
+		if refresh then pcall(refresh) end
+	end
+	if not e then
+		if planned then return false, "planned" end
+		m.wpDelete = { group = gid, k = sel.line, stop = sel.visit, q = sel.q, wp = sel.wp, state = "gone", at = model.now() }
+		record("gone", { why = "not on the line as read" })
+		reread()
+		return false, "gone"
+	end
+	local line = type(g.lines) == "table" and g.lines[e.line] or nil
+	local rec = { group = gid, line = line, k = e.line, stop = e.visit, q = e.q, wp = e.wp, state = "sent", at = model.now() }
+	m.wpDelete = rec
+	local function warn(why, info)
+		pcall(read.log, "wpdelete:" .. tostring(why), "removing a waypoint of line " .. tostring(line) .. " failed: "
+			.. tostring(why), "warn", { group = gid, line = line, k = e.line, stop = e.visit, q = e.q, wp = e.wp, why = why,
+				err = type(info) == "table" and info.err or nil })
+	end
+	if line == nil or not (type(buildMod) == "table" and buildMod.editLine) then
+		rec.state = "noLine"
+		record("noLine", { line = line })
+		warn("noLine")
+		return false, "noLine"
+	end
+	-- the mode its lines were built as (the plan's may be another, not built yet)
+	local parts = planMod.signatureParts(g.built)
+	local kind = parts and parts.mode or planMod.mode(g)
+	m.busy, model.running = true, true
+	record("sent", { line = line })
+	local finished = false
+	local function done(ok, why, info)
+		if finished then return end
+		finished = true
+		m.busy, model.running = false, false
+		info = type(info) == "table" and info or {}
+		rec.state = ok and "done" or (why or "refused")
+		record(rec.state, { line = line, ok = ok == true, at = info.q, entity = info.entity, lane = info.lane,
+			param = info.param, tag = info.tag, err = info.err })
+		if ok then
+			pcall(read.log, "wpdelete", "waypoint " .. tostring(e.wp) .. " taken off line " .. tostring(line) .. " (stop "
+				.. tostring(e.visit) .. ")", "info", { group = gid, line = line, stop = e.visit, q = info.q, tag = info.tag })
+		elseif rec.state ~= "gone" then
+			warn(rec.state, info)
+		end
+		reread()
+	end
+	local okRun, err = pcall(buildMod.editLine, line, kind, { dropWaypoint = { stop = e.visit, q = e.q, key = e.wp } }, done)
+	if not okRun then
+		done(false, "error", { err = tostring(err) })
+		return false, "error"
+	end
+	-- editLine answered before anything was sent (the line moved or not
+	-- read, the command not made): not sent, and why (BHP-101; the e2e's
+	-- wpdeleteone says sent false)
+	if finished and rec.state ~= "done" then return false, rec.state end
+	return true, nil
+end
+
+-- Whether model.refreshLive reads the streets again for a group (BUG.md
+-- BHP-109, BHP-111, spec 11.50): a built tram group (BHP's mark or not,
+-- Custom or Standard: a Standard one's TRAM answers, m.vlines, are keyed
+-- without the streets, so the old answer stayed until the planner was
+-- opened again, BHP-111; a bus group never) whose game
+-- problems (warns: model.readProblems') have a path problem (model.
+-- CUT_PROBLEMS) that was not there at the last read. The window reads the
+-- streets only at open and at a build, so a street whose track was taken
+-- off with it open was still the one before (its old id, with track) and
+-- no leg was cut. Remembers each group's problems (m.cutSeen); the first
+-- read after open (first: model.refreshLive's, one answer a read for every
+-- group, so a group after another is no first read of its own) only
+-- remembers them (the streets were read at open), as do the reads while a
+-- build runs (it reads them itself). Pure Lua.
+function model.cutReadDue(m, g, warns, first)
+	if type(m) ~= "table" or type(g) ~= "table" or type(m.state) ~= "table" then return false end
+	local parts = {}
+	if planMod.mode(g) == "tram" and planMod.status(m.state, g) == "built" then
+		for _, w in ipairs(type(warns) == "table" and warns or {}) do
+			for _, l in ipairs(type(w) == "table" and type(w.legs) == "table" and w.legs or {}) do
+				if type(l) == "table" and model.CUT_PROBLEMS[l.problem] then
+					parts[#parts + 1] = tostring(w.line) .. ":" .. tostring(l.stop) .. tostring(l.problem)
+				end
+			end
+		end
+	end
+	local key = table.concat(parts, ",")
+	m.cutSeen = type(m.cutSeen) == "table" and m.cutSeen or {}
+	local before = m.cutSeen[g.id]
+	m.cutSeen[g.id] = key
+	if first or key == "" or key == before or model.isBusy(m) then return false end
+	return true
+end
+
+-- What the window shows of the running game (vehicles and waiting people of
+-- the built groups), read here and kept in m.live. The window's recipes
+-- only read m.live: they also run on react's worker threads, where game
+-- calls are not safe (remote probe KNOWN_BEHAVIOR.md). Call this on the
+-- main thread (react.enqueueJoin, a click, ui.open). Returns a short text
+-- that changes when a built group or its number of vehicles changes, a
+-- line's warning or name changes, or a tram depot comes or goes for a
+-- short tram group (worth a redraw at once; a line row's frequency or
+-- occupancy alone is not: model.liveDraw draws those every ROWS_EVERY).
+-- buildMod (game_build, optional): for the depot search.
+function model.refreshLive(m, buildMod)
+	m.year = read.year()
+	-- the font setting, changed in the game's options while the window is
+	-- open: in sig below, so the rows are drawn again at the new sizes
+	m.fontScale = read.fontScale and read.fontScale() or "small"
+	-- the consists to buy, every CONSIST_EVERY seconds (spec 3.5 6)
+	model.refreshConsists(m)
+	-- the base game's ways of a line not asked yet (the window's refresh
+	-- asks them in a join too; this catches what it missed)
+	model.prepareWays(m)
+	-- a tram group on 標準 an edit marked, switched to カスタム when its
+	-- answer is noTrack (spec 11.52 2), its own ways then asked
+	local okA, autoSwitched = pcall(model.applyAutoCustom, m)
+	if not okA then
+		read.log("model:autocustom", "the marked standard tram groups not judged: " .. tostring(autoSwitched), "warn",
+			{ what = "applyAutoCustom (the marks kept for the next read)", got = tostring(autoSwitched) })
+	elseif autoSwitched then
+		model.prepareWays(m)
+	end
+	-- the depots, while a group runs trams, every DEPOT_EVERY seconds: a
+	-- depot built since brings its own streets, read again so the track to
+	-- it is worked out on them
+	local anyTram = false
+	for _, g in ipairs(m.state.groups) do
+		if planMod.mode(g) == "tram" then anyTram = true end
+	end
+	local now = model.now()
+	if anyTram and (not m.depotsAt or not now or now - m.depotsAt >= model.DEPOT_EVERY) then
+		m.depotsAt = now
+		if not model.isBusy(m) and model.refreshDepots(m) then model.reloadStreets(m) end
+	end
+	-- the stops to place whose street went (spec 3.3 2026-12-12): after a
+	-- reading of the streets (also a build's, now it is done), or what else
+	-- left one so (model.replanLost; at most one working out per streets
+	-- and stops)
+	local okP, errP = pcall(model.replanLost, m, m.replanDue or "live")
+	if not okP then
+		read.log("replan:live", "stops to place not looked at: " .. tostring(errP), "warn",
+			{ what = "the stops to place whose street went (model.replanLost)", from = m.replanDue or "live",
+			got = tostring(errP) })
+	end
+	local live = { vehicles = {}, waiting = {}, noDepot = {}, warnings = {}, names = {}, wpStreets = {}, lineStops = {},
+		freqs = {}, platforms = {}, relayFix = {} }
+	local sig = {}
+	-- the groups whose cut legs want the streets read again (model.cutReadDue);
+	-- the first read since open (no live read yet) only remembers, decided
+	-- once for the read, not a group
+	local cutDue, cutFirst = {}, m.live == nil
+	-- the colours the game's lines have now (model.syncColors): one that
+	-- changed there redraws the swatch and the map within this read
+	local okC, errC = pcall(model.syncColors, m)
+	if not okC then read.log("synccolors", "colour read failed: " .. tostring(errC)) end
+	for _, g in ipairs(m.state.groups) do
+		if g.built then
+			local vs = model.vehicles(m, g)
+			live.vehicles[g.id] = vs
+			live.waiting[g.id] = model.waiting(m, g)
+			-- the kind its vehicles lock it to (model.modeLock): a bus sold
+			-- and a tram bought keep the count, and the card's bus / tram
+			-- must change all the same
+			sig[#sig + 1] = g.id .. ":" .. #vs .. ":" .. tostring(present.modeLock(vs))
+			-- the base game's problems of each line (getDetailedLineProblems),
+			-- read again every time: a street changed by hand or a stop gone
+			-- cuts a line at any time. Kept as values (spec 6.1, 11.50: the
+			-- section's short rows and the cut legs are made from them, not
+			-- the base game's long sentence)
+			local warns, wsig = model.readProblems(g)
+			for _, x in ipairs(wsig) do sig[#sig + 1] = x end
+			live.warnings[g.id] = warns
+			-- a path problem new on a built tram line, BHP's mark or not
+			-- (BUG.md BHP-109, BHP-111): its track taken off with the window
+			-- open, the streets read again below, so its cut legs and its
+			-- TRAM answers (a Standard line's) are worked out on them
+			if model.cutReadDue(m, g, warns, cutFirst) then cutDue[#cutDue + 1] = g.id end
+			-- whether the build can rewrite a cut line on its platforms of now
+			-- (model.relayFix; spec 4.5, 11.50: not when its stops are not
+			-- the plan's or a platform's node does not read)
+			if #warns > 0 then
+				local okF, fix = pcall(model.relayFix, m, g, warns)
+				if okF and fix then
+					live.relayFix[g.id] = fix
+					sig[#sig + 1] = "f" .. tostring(g.id) .. ":" .. tostring(fix.k) .. fix.why
+				end
+				model.noteRelayFix(m, g, okF and fix or nil)
+			end
+			-- each line's stops with the waypoints after them (the stop
+			-- list's waypoint rows, model.waypointListRows): the player may add or
+			-- move one in the line manager at any time
+			local ls = {}
+			local ends = {}
+			for k, line in ipairs(g.lines or {}) do
+				local stops = read.lineStops and read.lineStops(line, ends) or nil
+				if type(stops) == "table" then
+					ls[k] = stops
+					local c = {}
+					-- (the stops' order too: the player may reorder the line in
+					-- the line manager, and the map's numbers are drawn with no
+					-- list open, spec 11.45, where only a change here draws)
+					-- (and each stop's station, terminal and alternatives: a
+					-- terminal changed in the line manager's "Select Terminals"
+					-- draws again within this read, spec 11.47 R2)
+					for j, st in ipairs(stops) do
+						local alts = {}
+						for a, x in ipairs(type(st.alternatives) == "table" and st.alternatives or {}) do
+							alts[a] = tostring(type(x) == "table" and x.station) .. ":" .. tostring(type(x) == "table" and x.terminal)
+						end
+						c[j] = tostring(st.group) .. "+" .. tostring(st.waypoints) .. "@" .. tostring(st.station) .. ":"
+							.. tostring(st.terminal) .. "/" .. table.concat(alts, "/")
+					end
+					sig[#sig + 1] = "W" .. g.id .. ":" .. k .. ":" .. table.concat(c, ";")
+				end
+			end
+			live.lineStops[g.id] = ls
+			-- the platforms of each station group its lines stop at: a stop
+			-- row's terminal button is not drawn for one with a single
+			-- platform (spec 3.6, 11.47 stage 2, terminal.row). Read with
+			-- the stops, once a station group a read
+			if read.platforms then
+				for _, stops in pairs(ls) do
+					for _, st in ipairs(stops) do
+						local sg = type(st) == "table" and st.group or nil
+						if sg ~= nil and live.platforms[sg] == nil then
+							local okN, n = pcall(read.platforms, sg)
+							live.platforms[sg] = okN and type(n) == "number" and n or 0
+							sig[#sig + 1] = "T" .. tostring(sg) .. ":" .. tostring(live.platforms[sg])
+						end
+					end
+				end
+			end
+			-- the streets the first line's waypoints are on (spec 11.28:
+			-- one of them one way keeps the loop both ways from being
+			-- chosen), read with the warnings: the player may add one in
+			-- the line manager at any time
+			local wps = g.lines and g.lines[1] and read.lineWaypointStreets and read.lineWaypointStreets(g.lines[1]) or {}
+			live.wpStreets[g.id] = wps
+			local wsig = {}
+			for i, e in ipairs(wps) do wsig[i] = tostring(e) end
+			sig[#sig + 1] = "p" .. g.id .. ":" .. table.concat(wsig, ";")
+			-- each line's name as the game has it now, for the Line Manager
+			-- buttons' tooltips: read here with the warnings (main thread;
+			-- the recipes cannot ask the game), not kept from the build, so
+			-- a line renamed in the game shows its new name within one read
+			-- (the name is in sig, which redraws). One name per line every
+			-- 2 s, next to its problems read above, costs nothing more
+			-- worth caching [推測]
+			for _, line in ipairs(g.lines or {}) do
+				local name = read.lineName(line)
+				live.names[line] = name
+				if name then sig[#sig + 1] = "n" .. line .. ":" .. name end
+			end
+			-- each line's frequency as its line window has it (spec 11.39,
+			-- read.lineFrequency), once a read like the names, never in a
+			-- recipe. Only whether there is one, "--" or none is in sig: a
+			-- new number alone is drawn within ROWS_EVERY, as the occupancy
+			-- (model.liveDraw: the numbers move at almost every read while
+			-- the game runs, and each redraw is the whole window's)
+			for _, line in ipairs(g.lines or {}) do
+				local f = read.lineFrequency and read.lineFrequency(line) or nil
+				live.freqs[line] = f
+				sig[#sig + 1] = "q" .. line .. ":" .. (f and (f > 0 and "v" or "0") or "")
+			end
+			-- a tram group with lines: whether a tram depot reaches its line
+			-- (the user's decision D: say so and wait). Whatever it runs
+			-- (11.11: a group with lines keeps no planned number to fall
+			-- short of). Searched at most every DEPOT_EVERY seconds: a
+			-- search may be costly [推測], and a depot is not built in a moment
+			local lines = g.lines or {}
+			if buildMod and planMod.mode(g) == "tram" and lines[1] then
+				m.depotSeen = m.depotSeen or {}
+				local seen, now = m.depotSeen[g.id], model.now()
+				if not seen or not now or not seen.at or now - seen.at >= model.DEPOT_EVERY then
+					local hub = model.hub(m)
+					seen = { at = now, none = not buildMod.depotFor(lines[1], hub.x, hub.y, "tram") }
+					m.depotSeen[g.id] = seen
+				end
+				if seen.none then
+					live.noDepot[g.id] = true
+					sig[#sig + 1] = "d"
+				end
+			end
+		end
+	end
+	-- the streets and the ways on them read again for a cut new since the
+	-- last read (BUG.md BHP-109; spec 11.50): as at open, the streets, the
+	-- lanes with them (model.reloadStreets) and the ways (model.prepareWays).
+	-- Not while a build or a purchase runs: it reads them itself between
+	-- its steps, and the next read with the same problem does not ask again
+	if #cutDue > 0 and not model.isBusy(m) then
+		local before = m.streetsRev
+		model.reloadStreets(m)
+		model.prepareWays(m)
+		read.log("reload:cut", "streets read again for the cut track of group " .. table.concat(cutDue, ","), "info",
+			{ what = "the streets read again (a path problem new on a built tram line)", groups = cutDue,
+			read = m.streetsRev ~= before }, true)
+	end
+	-- the waypoints' streets drawn on the map (the one-way streets of the
+	-- current group): a change draws the map again
+	local wpKey = {}
+	for _, g in ipairs(m.state.groups) do
+		local list = {}
+		for i, e in ipairs(live.wpStreets[g.id] or {}) do list[i] = tostring(e) end
+		-- and where its waypoints are (the map's marks, model.waypointMarks):
+		-- one moved or added in the line manager draws the map again
+		local ls = live.lineStops[g.id] or {}
+		for k = 1, #(g.lines or {}) do
+			local stops = ls[k]
+			for j, st in ipairs(type(stops) == "table" and stops or {}) do
+				for _, w in ipairs(type(st) == "table" and type(st.wps) == "table" and st.wps or {}) do
+					list[#list + 1] = k .. "/" .. j .. "/" .. tostring(waypointKeyOf(tostring(st.group), w))
+				end
+			end
+		end
+		wpKey[#wpKey + 1] = g.id .. ":" .. table.concat(list, ";")
+	end
+	wpKey = table.concat(wpKey, ",")
+	-- the first read too: the map drawn at open had no waypoints
+	local none = {}
+	for _, g in ipairs(m.state.groups) do none[#none + 1] = g.id .. ":" end
+	if (m.wpKey or table.concat(none, ",")) ~= wpKey then m.mapRev = (m.mapRev or 0) + 1 end
+	m.wpKey = wpKey
+	-- (in sig too: a waypoint moved in the line manager, its count the
+	-- same, redraws the window, so its mark moves with no list open)
+	sig[#sig + 1] = "P" .. wpKey
+	m.live = live
+	-- Select Terminals opened from a row whose line went (the plan §4.5);
+	-- base's popover found once its file is read (terminal.available: the
+	-- rows' button drawn from the next draw on)
+	pcall(terminal.prune, m)
+	local okA, avail = pcall(terminal.refresh)
+	sig[#sig + 1] = "TA" .. tostring(okA and type(avail) == "table" and avail.ok)
+	-- a waypoint mark's menu and a row's hover whose waypoint went
+	if model.pruneWaypointMenu(m) then sig[#sig + 1] = "Q" end
+	sig[#sig + 1] = "D" .. tostring(m.depotsRev or 0)
+	sig[#sig + 1] = "V" .. tostring(m.vrev or 0)
+	-- a group switched to カスタム by itself (spec 11.52): its row and bar
+	sig[#sig + 1] = "AC" .. tostring(m.autoCustomRev or 0)
+	-- a BHP group's waypoints worked out (model.prepareWays above: its
+	-- ways the same, the stop list's numbers not; stages 7 and 8)
+	sig[#sig + 1] = "Y" .. tostring(m.wpPlanRev or 0)
+	sig[#sig + 1] = "C" .. tostring(m.consistsRev or 0)
+	-- the stops to place placed again (model.replanLost above): the map
+	-- is drawn again with them
+	sig[#sig + 1] = "Z" .. tostring(m.replanSeq or 0)
+	-- the options worked out again (after a reading of the streets): the
+	-- toolbar's three drawn again
+	sig[#sig + 1] = "OP" .. tostring(m.optionsRev or 0)
+	sig[#sig + 1] = "K" .. tostring(m.colorRev or 0)
+	sig[#sig + 1] = "F" .. tostring(m.fontScale)
+	sig[#sig + 1] = "R" .. tostring(m.rotateRev or 0)
+	-- the occupancy record (spec 11.40 S11): read every REC_EVERY_S, at
+	-- open and right after a field opened; an open field whose line's
+	-- record changed draws again (its row's occupancy number with it)
+	-- a field whose line has no vehicle with a share read any more is
+	-- closed (spec 11.40 3: no button then; it stays closed when one comes
+	-- back), before the read, so its line leaves the sig with it
+	local okC, errC = pcall(model.closeRecordsWithoutOcc, m)
+	if not okC then read.log("occclose", "closing the occupancy fields failed: " .. tostring(errC)) end
+	local okR, errR = pcall(model.readRecord, m)
+	if not okR then read.log("occread", "occupancy record read failed: " .. tostring(errR)) end
+	live.rec = m.recRead and m.recRead.lines or {}
+	live.recOff = m.recRead and m.recRead.off or false
+	local rsig = model.recordSig(m)
+	if rsig then sig[#sig + 1] = rsig end
+	-- the warnings that came or went since the last read, with why (the
+	-- record only; the window draws them itself)
+	pcall(model.noteWarnings, m)
+	return table.concat(sig, ",")
+end
+
+-- The line rows' numbers (the frequency, the occupancy) are drawn again
+-- for themselves at most this often (s, the application's time; BUG.md
+-- BHP-116). One redraw is the whole window's and the map's, about 20 ms
+-- of Lua with 5 groups [計測 E-20261216-bhp-shots].
+model.ROWS_EVERY = 10
+
+-- The numbers the line rows show of m.live, as one text: each line's
+-- frequency (s) and occupancy (%) as the row prints them (their tooltip's
+-- speed comes from the same). No game call: the window's body keeps what
+-- it drew with it (m.rowsDrawn), model.liveDraw compares.
+function model.rowNumbers(m)
+	local parts = {}
+	for _, g in ipairs(m.state.groups) do
+		if model.hasLineRows(g) then
+			local vs = model.liveVehicles(m, g)
+			for k, line in ipairs(g.lines) do
+				parts[#parts + 1] = tostring(line) .. "=" .. tostring(model.lineFrequency(m, line) or "") .. "/"
+					.. tostring(model.lineOcc(vs, k) or "")
+			end
+		end
+	end
+	return table.concat(parts, ",")
+end
+
+-- Whether the window is drawn again after a read (model.refreshLive, its
+-- answer in m.liveSig; before: the one before it), and why: "sig" (what is
+-- drawn at once), "list" (an open list's numbers, every read), "rows" (only
+-- the line rows' numbers are others than those drawn: at most every
+-- ROWS_EVERY, not while a build or a purchase runs, and only while the rows
+-- are on the window: m.rowsDrawn is nil on the stops tab); nil: no draw.
+-- Any draw shows the numbers as read last, so the count starts again from
+-- it: one asked elsewhere (m.drawAsked, ui.lua's liveRefresh, which may not
+-- run on the main thread and so takes no time) from the read before it.
+-- m.liveDraws counts them for the e2e (state.map.liveDraws). Main thread.
+function model.liveDraw(m, before)
+	local now = model.now()
+	if m.drawAsked then
+		m.drawAsked = nil
+		m.rowsAt = m.rowsReadAt or now
+	end
+	m.rowsReadAt = now
+	local why = nil
+	if m.liveSig ~= before then
+		why = "sig"
+	elseif next(m.openVeh) or next(m.openStops) then
+		why = "list"
+	elseif m.rowsDrawn ~= nil and not model.isBusy(m) and now
+		and (not m.rowsAt or now - m.rowsAt >= model.ROWS_EVERY) and model.rowNumbers(m) ~= m.rowsDrawn then
+		why = "rows"
+	end
+	if why then
+		m.rowsAt = now
+		m.liveDraws = m.liveDraws or { sig = 0, list = 0, rows = 0 }
+		m.liveDraws[why] = m.liveDraws[why] + 1
+		m.liveDraws.last = why
+	end
+	return why
+end
+
+------------------------------------------------------------------------
+-- the occupancy record, the window's side (spec 11.40 S11, S12)
+------------------------------------------------------------------------
+
+-- 【仮】 the window reads the record this often (s; spec 11.40 補った点
+-- "ウィンドウが記録を読む時機": it changes every 10 s at most)
+model.REC_EVERY_S_PROVISIONAL = 10
+
+-- A row's field is open (spec 11.40 3: a row each, the two lines of a loop
+-- both ways apart; the window's only, not saved, no Undo step).
+local function recKey(g, k)
+	return tostring(g and g.id) .. ":" .. tostring(k)
+end
+
+function model.recordOpen(m, g, k)
+	return type(m.recOpen) == "table" and m.recOpen[recKey(g, k)] == true
+end
+
+-- Opens or closes a row's field; opened, the next refreshLive reads the
+-- record (spec 11.40 S11). Returns whether it changed.
+function model.setRecordOpen(m, g, k, on)
+	m.recOpen = type(m.recOpen) == "table" and m.recOpen or {}
+	local key = recKey(g, k)
+	on = on == true
+	if (m.recOpen[key] == true) == on then return false end
+	m.recOpen[key] = on or nil
+	if on then m.recDue = true end
+	return true
+end
+
+-- Whether line row k of a built group shows its occupancy, so its button
+-- (spec 11.40 3): a vehicle on it whose share was read (present.average
+-- of the live vehicles' occ, as model.lineRows' r.occ; 0 vehicles: no).
+function model.recordAvailable(m, g, k)
+	if type(g) ~= "table" or not g.built or type(g.lines) ~= "table" or g.lines[k] == nil then return false end
+	local occs = {}
+	for _, v in ipairs(model.liveVehicles(m, g)) do
+		if v.k == k then occs[#occs + 1] = v.occ end
+	end
+	return present.average(occs) ~= nil
+end
+
+-- Closes the open fields whose row has no button any more
+-- (model.recordAvailable false: its vehicles sold, none read) and those
+-- of a group gone or no longer built. Returns how many it closed.
+function model.closeRecordsWithoutOcc(m)
+	if type(m.recOpen) ~= "table" or next(m.recOpen) == nil then return 0 end
+	local keep = {}
+	for _, g in ipairs(m.state.groups) do
+		if g.built then
+			for k in ipairs(g.lines or {}) do
+				local key = recKey(g, k)
+				if m.recOpen[key] and model.recordAvailable(m, g, k) then keep[key] = true end
+			end
+		end
+	end
+	local n = 0
+	for key in pairs(m.recOpen) do
+		if not keep[key] then n = n + 1 end
+	end
+	if n > 0 then m.recOpen = keep end
+	return n
+end
+
+-- The lines of the open fields (built groups' rows only).
+local function openRecordLines(m)
+	local out = {}
+	if type(m.recOpen) ~= "table" then return out end
+	for _, g in ipairs(m.state.groups) do
+		if g.built then
+			for k, line in ipairs(g.lines or {}) do
+				if m.recOpen[recKey(g, k)] then out[#out + 1] = line end
+			end
+		end
+	end
+	return out
+end
+
+-- Reads the record (occlog.load) when it is due: at the first refresh, right
+-- after a field opened (m.recDue), and REC_EVERY_S after the last read.
+-- Only the lines of the town's built groups are decoded. Keeps m.recRead =
+-- { at, ms, n (lines decoded), lines = { [line] = record }, hashes = {
+-- [line] = its text's number }, unread (getGuiSaveData failed, or our v
+-- with lines that cannot be read: "記録を読めません"), why, off (the meta's
+-- off: "記録が止まっています"), offWhy, empty, reads }. Returns whether it
+-- read.
+function model.readRecord(m, force)
+	local now = model.now()
+	local R = m.recRead
+	local due = force or m.recDue or R == nil
+		or (now ~= nil and R.at ~= nil and now - R.at >= model.REC_EVERY_S_PROVISIONAL)
+	if not due then return false end
+	local want = {}
+	for _, g in ipairs(m.state.groups) do
+		if g.built then
+			for _, line in ipairs(g.lines or {}) do
+				local key = occlog.lineKey(line)
+				if key then want[key] = true end
+			end
+		end
+	end
+	if next(want) == nil then
+		-- no line to show: the save data is not read (it holds every line)
+		m.recRead = { at = now, n = 0, lines = {}, hashes = {}, unread = false, off = false, empty = true,
+			reads = R and R.reads or 0 }
+		m.recDue = nil
+		return false
+	end
+	local sw = read.stopwatch and read.stopwatch() or function() return nil end
+	local r = occlog.load(nil, want)
+	local ms = sw()
+	local lines, hashes, n = {}, {}, 0
+	for key, rec in pairs(r.st.lines) do
+		local id = occlog.lineId(key)
+		if id then
+			lines[id], hashes[id] = rec, r.st.hashes[key]
+			n = n + 1
+		end
+	end
+	local unread = r.ok ~= true or r.broken == true
+	local meta = type(r.meta) == "table" and r.meta or {}
+	m.recRead = { at = now, ms = ms, n = n, lines = lines, hashes = hashes, unread = unread,
+		why = r.why, off = meta.off == true, offWhy = meta.why, empty = r.empty == true,
+		reads = (R and R.reads or 0) + 1 }
+	m.recDue = nil
+	-- the notes' values, once a window (the logging policy 4): why the
+	-- field says it cannot read the record (a failure: a warn) or that the
+	-- record stopped (the GUI script's why)
+	if unread then
+		read.log("occread unread", "occupancy record not read in the window: " .. tostring(r.why), "warn",
+			{ what = "reading the occupancy record for the line rows", got = tostring(r.why) })
+	end
+	if meta.off == true and not m.recOffSaid then
+		m.recOffSaid = true
+		pcall(trace.add, "rec.off", { why = meta.why, failures = meta.failures }, { level = "info" })
+	end
+	return true
+end
+
+-- The part of refreshLive's sig for the open fields (spec 11.40 9): each
+-- open field's line and its record's number, and the read's notes; nil
+-- with no field open (a record that changed draws nothing then).
+function model.recordSig(m)
+	local lines = openRecordLines(m)
+	if #lines == 0 then return nil end
+	local R = m.recRead or {}
+	local parts = {}
+	for i, line in ipairs(lines) do
+		parts[i] = tostring(line) .. "=" .. tostring(R.hashes and R.hashes[line] or "-")
+	end
+	return "O" .. table.concat(parts, ";") .. ":" .. (R.unread and "u" or "") .. (R.off and "o" or "")
+end
+
+-- 【仮】 a field's legs on one row at most, then the next row (spec 11.40 5).
+-- 4, not 8: at 7 legs a row a leg's column was 25 UI px and its "100%" was
+-- cut, small and large (BHP-83) [計測 E-20261211-bhp-occ3s0 A27, B13]; 4
+-- leave some 65 (section.recordCellWidth), past "100%" at large (47
+-- estimated) [ソース: tests "BHP-83"]
+model.RECORD_LEGS_PER_ROW_PROVISIONAL = 4
+-- How a field's bars take the row (the plan's S14: whether the game shares
+-- a row between stretched parts is not on record [推測]; E3's stage 0
+-- decides). The one switch: "share" = the bars share what the stop tags
+-- leave (gravity -1 cells), RECORD_LEGS_PER_ROW_PROVISIONAL a row;
+-- "fixed" = each bar section.REC_BAR_FIXED_W_PROVISIONAL wide, the plan's
+-- way back, RECORD_LEGS_PER_ROW_FIXED_PROVISIONAL a row
+model.RECORD_BARS_PROVISIONAL = "share"
+model.RECORD_LEGS_PER_ROW_FIXED_PROVISIONAL = 6
+
+-- "share" or "fixed" (anything else is "share")
+function model.recordBars()
+	return model.RECORD_BARS_PROVISIONAL == "fixed" and "fixed" or "share"
+end
+
+-- A field's legs on one row at most, by the switch above.
+function model.recordLegsPerRow()
+	if model.recordBars() == "fixed" then return model.RECORD_LEGS_PER_ROW_FIXED_PROVISIONAL end
+	return model.RECORD_LEGS_PER_ROW_PROVISIONAL
+end
+-- 【仮】 the bands of a leg's rounded share (spec 11.40 補った点 "欄の帯の
+-- 色"): from WARN yellow (Warning), from NEG red (Negative), else blue
+-- (Positive)
+model.RECORD_BAND_WARN_PROVISIONAL = 80
+model.RECORD_BAND_NEG_PROVISIONAL = 95
+
+function model.recordBand(pct)
+	if type(pct) ~= "number" then return nil end
+	if pct >= model.RECORD_BAND_NEG_PROVISIONAL then return "negative" end
+	if pct >= model.RECORD_BAND_WARN_PROVISIONAL then return "warning" end
+	return "positive"
+end
+
+-- A stop's label in the field: "H" for the group's hub (not for a group
+-- that does not stop there), else its number in the lines tab's list
+-- (model.listNumbers), else "–" (a stop not in the group's list: one the
+-- game's line has only, spec 11.40 補った点 "番号の無い停留所の札"). The
+-- second answer: the stop's name (the tag's tooltip, spec 11.40 5), nil
+-- when the window has none.
+local function recordLabeller(m, g)
+	local nums = model.listNumbers(m, g)
+	local info = model.routeInfo(m, g)
+	local byGroup, names = {}, {}
+	for _, order in ipairs(info.orders or {}) do
+		for _, st in ipairs(order) do
+			local key = st.entity ~= nil and tostring(st.entity) or nil
+			if key and byGroup[key] == nil and nums[st.id] ~= nil then byGroup[key] = tostring(nums[st.id]) end
+			if key and names[key] == nil and type(st.name) == "string" then names[key] = st.name end
+		end
+	end
+	local hubGroup = nil
+	if not g.noHub then
+		local hub = model.groupHub(m, g)
+		hubGroup = hub and hub.group ~= nil and tostring(hub.group) or nil
+		if hubGroup and type(hub.name) == "string" then names[hubGroup] = hub.name end
+	end
+	return function(group)
+		local key = group ~= nil and tostring(group) or nil
+		if key == nil then return "–", nil end
+		if hubGroup and key == hubGroup then return "H", names[key] end
+		return byGroup[key] or "–", names[key]
+	end
+end
+
+-- The line k's stops as the game has them now (station groups in order;
+-- m.live.lineStops), nil when not read.
+local function liveLineGroups(m, g, k)
+	local ls = m.live and m.live.lineStops and m.live.lineStops[g.id]
+	local stops = type(ls) == "table" and ls[k] or nil
+	if type(stops) ~= "table" or #stops == 0 then return nil end
+	local out = {}
+	for j, st in ipairs(stops) do
+		if type(st) ~= "table" or st.group == nil then return nil end
+		out[j] = st.group
+	end
+	return out
+end
+
+-- What a row's field shows (spec 11.40 5-9, S12): nil for a row with no
+-- line, else
+--   { line, k, note = nil | "unread" | "off" | "stale" | "fresh" | "none"
+--     (the first that holds, in this order: 6-8), blank (the values are
+--     drawn "–": every note but off, and off with no record shown), laps (the head's "記録 {n} 回": the
+--     legs' least passes, KEEP at most), trip (an out-and-back drawn as
+--     the way out over the way back), cols (the legs' columns), rows (on
+--     how many rows they go, perRow = model.recordLegsPerRow() a row),
+--     legs = { { leg (the line's, 1-based), col, dir "go" | "back", from,
+--       to (station groups), num, toNum (their labels), pct (the average,
+--       rounded; nil with no pass), band, full (full passes), n } } (an
+--       out-and-back: its pairs, the way out then back, of one col),
+--     stops = { { group, num, name (the tag's tooltip; nil none), wait (the average waiting, rounded; an
+--       out-and-back's stop twice on the line: the two summed), col (the
+--       stop before leg col), turn (the far end of an out-and-back),
+--       again (a loop's first stop once more at its end) } } }.
+-- The stops are the game's line's now (m.live.lineStops), else the
+-- record's. A record turned against them (the hub put first: the GUI
+-- script turns it at its next list) is shown turned; one of another order
+-- is stale until the GUI script takes it again. The row's occupancy
+-- number is not from here (model.lineRows' present.average: spec 11.40 4).
+function model.recordRows(m, g, k)
+	local line = type(g) == "table" and type(g.lines) == "table" and g.lines[k] or nil
+	if line == nil then return nil end
+	local R = m.recRead
+	local rec = R and type(R.lines) == "table" and R.lines[line] or nil
+	local stops = liveLineGroups(m, g, k)
+	local shown, stale = rec, false
+	if rec and stops then
+		local how, by = occlog.sameSig(rec.stops, stops)
+		if how == "rotated" then
+			shown = occlog.rotate(rec, by)
+		elseif how ~= "same" then
+			shown, stale = nil, true
+		end
+	end
+	if not stops and rec then stops = rec.stops end
+	stops = stops or {}
+	local unread = R ~= nil and R.unread == true
+	if unread then shown = nil end
+	local out = { line = line, k = k, legs = {}, stops = {}, laps = shown and occlog.laps(shown) or 0, cols = 0, rows = 0,
+		perRow = model.recordLegsPerRow() }
+	-- anyPass: a leg has a pass. A line's row with none is fresh too (spec
+	-- 11.40 f: "作った・作り直した直後"): the GUI script keeps an empty row
+	-- for a line taken again (resets, laps 0), not none until a pass
+	local anyEmpty, anyPass = false, false
+	if shown then
+		for i = 1, #shown.stops do
+			if #(shown.legs[i] or {}) == 0 then anyEmpty = true else anyPass = true end
+		end
+	end
+	if unread then out.note = "unread"
+	elseif R and R.off then out.note = "off"
+	elseif stale then out.note = "stale"
+	elseif not rec or not anyPass then out.note = "fresh"
+	elseif anyEmpty then out.note = "none" end
+	-- (off with a record that is stale or not there: no values to keep)
+	out.blank = shown == nil or (out.note ~= nil and out.note ~= "off")
+	local n = #stops
+	if n == 0 then return out end
+	local label = recordLabeller(m, g)
+	local function leg(i, dir, col)
+		local from, to = stops[i], stops[i % n + 1]
+		local pct, cnt, full = nil, 0, 0
+		if shown then
+			pct, cnt = occlog.legAvg(shown, i)
+			full = occlog.fullCount(shown, i)
+		end
+		return { leg = i, col = col, dir = dir, from = from, to = to, num = (label(from)), toNum = (label(to)), pct = pct,
+			band = model.recordBand(pct), full = full, n = cnt }
+	end
+	local function wait(i)
+		if not shown then return nil end
+		return (occlog.waitAvg(shown, i))
+	end
+	local trip = g.kind == "p2p" and occlog.roundTrip(stops) or nil
+	if trip then
+		out.trip = true
+		for c, p in ipairs(trip.pairs) do
+			out.legs[#out.legs + 1] = leg(p.go, "go", c)
+			out.legs[#out.legs + 1] = leg(p.back, "back", c)
+		end
+		out.cols = #trip.pairs
+		for j = 1, trip.turn do
+			local w = wait(j)
+			if j > 1 and j < trip.turn then
+				-- its two calls, the way out's and the way back's
+				local w2 = wait(n + 2 - j)
+				if w and w2 then w = w + w2 else w = w or w2 end
+			end
+			local num, name = label(stops[j])
+			out.stops[j] = { group = stops[j], num = num, name = name, wait = w, col = j, turn = j == trip.turn or nil }
+		end
+	else
+		for i = 1, n do out.legs[i] = leg(i, "go", i) end
+		out.cols = n
+		for i = 1, n do
+			local num, name = label(stops[i])
+			out.stops[i] = { group = stops[i], num = num, name = name, wait = wait(i), col = i }
+		end
+		-- the line runs back to its first stop: drawn once more at the end
+		local num1, name1 = label(stops[1])
+		out.stops[n + 1] = { group = stops[1], num = num1, name = name1, wait = wait(1), col = n + 1, again = true }
+	end
+	out.rows = math.ceil(out.cols / out.perRow)
+	return out
+end
+
+------------------------------------------------------------------------
+-- the warnings' record (the logging policy, D-20261209-14: "プレイヤーに注
+-- 意・警告を出したとき、その判定のもとの値")
+------------------------------------------------------------------------
+
+-- What a group is warned of now, and the values the warnings come from:
+-- { on = { names }, why = { values } } (why flat: the record keeps three
+-- tables deep). The names, and their values in why:
+--   noRoad: stops with a leg that has no way (stops; legs: the legs with no
+--     way, line k, leg i, from, to, the search's source);
+--   hubNoRoad: the hub has such a leg (hubOff: the hub is on no street);
+--   noWayLegs: legs with no way (noWayLegs: how many; legs);
+--   missing: the ends of an out-and-back with no place to turn back the
+--     planner found (missing: key, the stop, why "nosnap" = on no street
+--     of the tram's graph / "noturn" = no dead end or ring within reach,
+--     the reach in m);
+--   missingTurns: those of them the section warns of (model.turnWarnings;
+--     missingTurns: their keys);
+--   noDepot: no tram depot in the town; depotNoWay: none reaches the
+--     lines' streets (depotTried: each depot's id, entries = the nodes it
+--     was searched from, all = they were looked for among all its nodes
+--     near it, its own streets giving none);
+--   lineNoDepot: the game finds no tram depot for a built line (the
+--     section's BHP_SEC_TRAM_NODEPOT; line: the line asked);
+--   noPath: the lines the build found no way on (noPath: their k);
+--   oneWay: the one-way streets the first line runs on (oneWay: their ids).
+-- Pure Lua on what the window worked out (routeInfo, track: kept).
+function model.warnState(m, g)
+	local on, why = {}, {}
+	local okI, info = pcall(model.routeInfo, m, g)
+	if okI and type(info) == "table" then
+		local noRoad = {}
+		for id in pairs(info.noRoad or {}) do noRoad[#noRoad + 1] = id end
+		table.sort(noRoad, function(a, b) return tostring(a) < tostring(b) end)
+		local legs = {}
+		for k, list in ipairs(info.legs or {}) do
+			for i, lg in ipairs(list) do
+				if not lg.w and lg.source ~= "pending" then
+					legs[#legs + 1] = { k = k, i = i, from = lg.from, to = lg.to, source = lg.source }
+				end
+			end
+		end
+		if #legs > 0 then why.legs = legs end
+		if #noRoad > 0 then
+			on[#on + 1] = "noRoad"
+			why.stops = noRoad
+		end
+		if info.hubNoRoad then
+			on[#on + 1] = "hubNoRoad"
+			why.hubOff = info.hubOff == true
+		end
+		if (info.noWayLegs or 0) > 0 then
+			on[#on + 1] = "noWayLegs"
+			why.noWayLegs = info.noWayLegs
+		end
+	end
+	if planMod.mode(g) == "tram" then
+		local okT, t = pcall(model.track, m)
+		local tg = okT and t and t.groups and t.groups[g.id] or nil
+		if tg then
+			if #(tg.missingTurns or {}) > 0 then
+				local list = {}
+				for _, mt in ipairs(tg.missingTurns) do
+					list[#list + 1] = { key = mt.key, stop = mt.name, why = mt.why, reach = roads.TURN_REACH }
+				end
+				on[#on + 1] = "missing"
+				why.missing = list
+				local okW, warned = pcall(model.turnWarnings, m, g)
+				if okW and #warned > 0 then
+					local keys = {}
+					for _, mt in ipairs(warned) do keys[#keys + 1] = mt.key end
+					on[#on + 1] = "missingTurns"
+					why.missingTurns = keys
+				end
+			end
+			if tg.noDepot then on[#on + 1] = "noDepot" end
+			if tg.depotNoWay then
+				on[#on + 1] = "depotNoWay"
+				why.depotTried = tg.depotTried or {}
+			end
+		end
+		if model.noTramDepot(m, g) then
+			on[#on + 1] = "lineNoDepot"
+			why.line = g.lines and g.lines[1] or nil
+		end
+		local np = model.noPath(m, g)
+		if #np > 0 then
+			on[#on + 1] = "noPath"
+			why.noPath = np
+		end
+		-- the legs whose track is cut (spec 3.3, 8.1, 11.50)
+		local okC, cut = pcall(model.trackCut, m, g)
+		if okC and cut then
+			local list = {}
+			for _, l in ipairs(cut.legs) do
+				list[#list + 1] = { k = l.k, i = l.i, problem = l.problem, newTrack = #l.streets }
+			end
+			on[#on + 1] = "trackCut"
+			why.trackCut = list
+		end
+		-- why its 標準 is grey (spec 3.9, 8, 11.51 補った点 18): the reason
+		-- and how many legs, so a change of either is one entry. Not "new":
+		-- every tram group with no tram lines is so, no judgement of the
+		-- streets (an entry for each new tram group would say nothing)
+		local okV, vb = pcall(model.vanillaBlocked, m, g)
+		if okV and vb and vb.why ~= "new" then
+			on[#on + 1] = "vanillaBlocked"
+			why.vanillaBlocked = { why = vb.why, legs = #(vb.legs or {}) }
+		end
+	end
+	local okO, ways = pcall(model.oneWay, m, g)
+	if okO and #ways > 0 then
+		on[#on + 1] = "oneWay"
+		why.oneWay = ways
+	end
+	return { on = on, why = why }
+end
+
+-- one text of plain values, the keys sorted (to tell a change)
+local function sigOf(v)
+	if type(v) ~= "table" then return tostring(v) end
+	local keys = {}
+	for k in pairs(v) do keys[#keys + 1] = k end
+	table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+	local parts = {}
+	for _, k in ipairs(keys) do parts[#parts + 1] = tostring(k) .. "=" .. sigOf(v[k]) end
+	return "{" .. table.concat(parts, ",") .. "}"
+end
+
+-- Records in the record (trace.lua) one entry "warn.change" for each group
+-- whose warnings or their values changed since the last call: { group,
+-- name, on (the names now), came, went (names), and warnState's why }. Nothing while they stay the same; a group seen first with none is
+-- no change. m.refreshLive calls it (every 2 s while the window is open).
+function model.noteWarnings(m)
+	if type(m) ~= "table" or type(m.state) ~= "table" then return 0 end
+	m.warnSeen = m.warnSeen or {}
+	local n = 0
+	for _, g in ipairs(m.state.groups or {}) do
+		local okW, w = pcall(model.warnState, m, g)
+		if not okW then
+			read.log("model:warnstate", "a group's warnings not worked out: " .. tostring(w), "warn",
+				{ what = "warnState (no warn.change for it)", group = g.id, got = tostring(w) })
+			w = nil
+		end
+		if w then
+		local sig = sigOf(w)
+		local before = m.warnSeen[g.id]
+		if (before and before.sig or sigOf({ on = {}, why = {} })) ~= sig then
+			local was = {}
+			for _, name in ipairs(before and before.on or {}) do was[name] = true end
+			local now, came, went = {}, {}, {}
+			for _, name in ipairs(w.on) do
+				now[name] = true
+				if not was[name] then came[#came + 1] = name end
+			end
+			for _, name in ipairs(before and before.on or {}) do
+				if not now[name] then went[#went + 1] = name end
+			end
+			local data = { group = g.id, name = g.name, on = w.on, came = came, went = went }
+			for k, v in pairs(w.why) do data[k] = v end
+			pcall(trace.add, "warn.change", data, { level = "info" })
+			n = n + 1
+		end
+		m.warnSeen[g.id] = { sig = sig, on = w.on }
+		end
+	end
+	return n
+end
+
+function model.liveVehicles(m, g)
+	return m.live and m.live.vehicles[g.id] or {}
+end
+
+model.DEPOT_EVERY = 10
+
+-- true when no tram depot reaches a built tram group's line
+-- (model.refreshLive).
+function model.noTramDepot(m, g)
+	return m.live and m.live.noDepot and m.live.noDepot[g.id] == true or false
+end
+
+-- The lines (k: 1 clockwise, 2 anticlockwise) of a tram group whose
+-- stops the game found no way to at the group's last build, in order.
+-- Only the build checks them (game_build's read.lineProblems), so they are
+-- told until the group is built again: a build changes g.built, and the
+-- answer kept is for the g.built it was found with. In memory only, as the
+-- track's failures (model.trackFailed). A bus group is never checked.
+function model.noPath(m, g)
+	local p = m.noPath and m.noPath[g.id]
+	if not p or p.sig == nil or p.sig ~= g.built or planMod.mode(g) ~= "tram" then return {} end
+	local out = {}
+	for _, k in ipairs(p.lines) do out[#out + 1] = k end
+	table.sort(out)
+	return out
+end
+
+-- The ends of a tram group's out-and-back with no place to turn back
+-- (model.track's missingTurns, { {key, name} }) that its section warns
+-- of. A built group whose lines have a path (no model.noPath) runs in the
+-- game already: the trams turn back somewhere the planner did not find
+-- (the user's play, 2026-12-09: nothing was wrong with the line), so it is
+-- not warned of (spec 5.6, 11.33). A group not built or changed is: the
+-- warning says where the build lays no track to turn back. Nor is a built
+-- one left out whose line BHP made by its own way (spec 5.6 11.44).
+function model.turnWarnings(m, g)
+	local tg = model.track(m).groups[g.id]
+	local list = tg and tg.missingTurns or {}
+	if #list == 0 then return {} end
+	if planMod.status(m.state, g) == "built" and g.routeMark ~= true and #model.noPath(m, g) == 0 then return {} end
+	return list
+end
+
+-- The game's problems of a built group's lines read now (read.
+-- lineProblemInfo; model.refreshLive's every 2 s, and the build's press for
+-- the groups whose track is cut, spec 4.5, 11.50): the rows model.
+-- lineWarnings keeps, and the window's sig parts. Main thread.
+function model.readProblems(g)
+	local warns, sig = {}, {}
+	for k, line in ipairs(type(g) == "table" and g.lines or {}) do
+		local w = read.lineProblemInfo and read.lineProblemInfo(line) or nil
+		if type(w) == "table" and type(w.legs) == "table" and #w.legs > 0 then
+			local pl = type(w.problemLegs) == "table" and w.problemLegs or {}
+			warns[#warns + 1] = { line = line, k = k, n = #pl, legs = w.legs, problemLegs = pl,
+				stops = type(w.stops) == "table" and w.stops or {} }
+			local parts = {}
+			for _, l in ipairs(w.legs) do parts[#parts + 1] = tostring(l.stop) .. tostring(l.problem or l.kind) end
+			sig[#sig + 1] = "w" .. line .. ":" .. table.concat(parts, ",")
+		end
+	end
+	return warns, sig
+end
+
+-- The base game's problems of a built group's lines (model.refreshLive):
+-- { {line, k, n (entries with a problem), legs (present.lineLegs),
+-- problemLegs (present.problemLegs), stops ({ name, group })} }, a line
+-- with none left out; empty when its lines have none.
+function model.lineWarnings(m, g)
+	return m.live and m.live.warnings and m.live.warnings[g.id] or {}
+end
+
+------------------------------------------------------------------------
+-- spec 11.50 (BHP-107): the legs of a built tram line whose track is cut,
+-- and the section's short rows of the lines' problems
+------------------------------------------------------------------------
+
+-- The game's problems that are a leg without a path (present.lineLegs'
+-- problem): only these make a cut leg (spec 3.3; the alternatives' too,
+-- bhp's choice A, 11.50 補った点 21).
+model.CUT_PROBLEMS = { noPath = true, noPathFromAlternative = true, noPathToAlternative = true }
+
+-- The BHP leg each leg of a game line is (spec 3.3, 11.50 補った点 6), by
+-- the station groups at its two ends: the n-th leg of the game line from
+-- A to B is the n-th leg of BHP's from A to B (an out-and-back's way back
+-- has its own pair; a pair twice in a line, one to one in order).
+--   lineGroups: the game line's stops' station groups in order (its last
+--     leg back to its first)
+--   bhpPairs: BHP's legs in order, { from, to } (station groups)
+--   hubAlias: { [group] = true } read as one stop, the hub (the hub's
+--     station and the bus stop its lines start at)
+-- Returns { [game stop s] = BHP leg i } (nil: no such leg). Pure Lua; nil,
+-- junk and userdata give {}.
+function model.matchProblemLegs(lineGroups, bhpPairs, hubAlias)
+	local out = {}
+	if type(lineGroups) ~= "table" then return out end
+	local function norm(x)
+		if type(hubAlias) == "table" and x ~= nil and hubAlias[x] then return "hub" end
+		return x
+	end
+	local idx, seen = {}, {}
+	for i, p in ipairs(type(bhpPairs) == "table" and bhpPairs or {}) do
+		if type(p) == "table" then
+			local key = tostring(norm(p.from)) .. ">" .. tostring(norm(p.to))
+			seen[key] = (seen[key] or 0) + 1
+			idx[key .. "#" .. seen[key]] = i
+		end
+	end
+	local groups = {}
+	for _, x in ipairs(lineGroups) do groups[#groups + 1] = x end
+	local n = #groups
+	local at = {}
+	for s = 1, n do
+		local key = tostring(norm(groups[s])) .. ">" .. tostring(norm(groups[s % n + 1]))
+		at[key] = (at[key] or 0) + 1
+		out[s] = idx[key .. "#" .. at[key]]
+	end
+	return out
+end
+
+-- The game's problems of line k of a group as model.refreshLive read them
+-- (model.lineWarnings' row), nil when it has none.
+local function problemsOf(m, g, k)
+	for _, w in ipairs(model.lineWarnings(m, g)) do
+		if w.k == k then return w end
+	end
+	return nil
+end
+
+-- The hub's station groups as one stop (model.matchProblemLegs): the
+-- hub's, and the first stop of a line that starts at the hub when it is no
+-- stop of the plan (the hub's bus stop the build placed).
+local function hubAliasOf(m, g, hub, groups)
+	local alias = {}
+	if hub and hub.group ~= nil then alias[hub.group] = true end
+	if not g.noHub and type(groups) == "table" and groups[1] ~= nil then
+		local isStop = false
+		for _, s in ipairs(planMod.groupStops(m.state, g.id)) do
+			if s.entity ~= nil and s.entity == groups[1] then isStop = true end
+		end
+		if not isStop then alias[groups[1]] = true end
+	end
+	return alias
+end
+
+-- The legs of a group's lines with a game problem, set against BHP's legs
+-- of each line (model.matchProblemLegs): { [k] = { [game stop s] = BHP
+-- leg i }, seq = { [k] = the line's stops (route.lineStops) } }.
+local function matchedLegs(m, g)
+	local info = model.routeInfo(m, g)
+	local hub = model.groupHub(m, g)
+	local out, seqs = {}, {}
+	for k, order in ipairs(info.orders or {}) do
+		local seq = route.lineStops(g.kind, hub, order, g.noHub)
+		seqs[k] = seq
+		local p = problemsOf(m, g, k)
+		if p then
+			local ents = seqEntities(seq, hub)
+			local pairsK = {}
+			for i = 1, #seq do pairsK[i] = { from = ents[i], to = ents[i % #seq + 1] } end
+			local groups = {}
+			for s, st in ipairs(p.stops or {}) do groups[s] = type(st) == "table" and st.group or nil end
+			out[k] = model.matchProblemLegs(groups, pairsK, hubAliasOf(m, g, hub, groups))
+		end
+	end
+	return out, seqs, info
+end
+
+-- A built tram group's legs whose track is cut (spec 3.3, 4.5, 11.50; the
+-- user, 2026-12-15: show where the track is missing): a group
+-- built and unchanged with BHP's mark (markedLine), a leg the game tells
+-- a path problem of (model.CUT_PROBLEMS) that is a leg of BHP's own way
+-- found ("bhp", or "lineBhp" between the game's terminals; not bhpMiss)
+-- running on streets without track (newTrack). { legs = { {k, i, from, to
+-- (the leg's stop ids, the hub "hub"), line, stop (the game line's stop
+-- the leg leaves), problem, streets (newTrack's ids: the red)} },
+-- streets (how many, each once), inBuild (the next 路線を作る takes it:
+-- the group can be built, 4.5) }; nil for any other group or none cut.
+-- Pure Lua: the recipes ask it.
+function model.trackCut(m, g)
+	if type(m) ~= "table" or type(g) ~= "table" or type(m.state) ~= "table" or not markedLine(m, g) then return nil end
+	if #model.lineWarnings(m, g) == 0 then return nil end
+	local match, _, info = matchedLegs(m, g)
+	local out = { legs = {}, streets = 0 }
+	local seen = {}
+	for k = 1, #(info.orders or {}) do
+		local p = problemsOf(m, g, k)
+		local kept = info.legs and info.legs[k] or {}
+		for _, pl in ipairs(p and p.legs or {}) do
+			local i = match[k] and match[k][pl.stop] or nil
+			local lg = i and kept[i] or nil
+			if type(lg) == "table" and model.CUT_PROBLEMS[pl.problem] and (lg.source == "bhp" or lg.source == "lineBhp")
+				and not lg.bhpMiss and type(lg.newTrack) == "table" and #lg.newTrack > 0 then
+				local streets = {}
+				for _, id in ipairs(lg.newTrack) do
+					-- (a street of newTrack that has track in the streets read
+					-- now is none: the build laid it, BUG.md BHP-108; one not
+					-- read stays, as the way said)
+					local e = type(m.streetById) == "table" and m.streetById[id] or nil
+					if not (type(e) == "table" and track.satisfies(e.track or "none", "plain")) then
+						streets[#streets + 1] = id
+						if not seen[id] then
+							seen[id] = true
+							out.streets = out.streets + 1
+						end
+					end
+				end
+				if #streets > 0 then
+					out.legs[#out.legs + 1] = { k = k, i = i, from = lg.from, to = lg.to, line = g.lines and g.lines[k] or nil,
+						stop = pl.stop, problem = pl.problem, streets = streets }
+				end
+			end
+		end
+	end
+	if #out.legs == 0 then return nil end
+	-- (fixable: the build can rewrite it on the game line's platforms of
+	-- now, model.relayFix; not: no 作り直し, the player lays the track)
+	local fix = m.live and type(m.live.relayFix) == "table" and m.live.relayFix[g.id] or nil
+	out.fixable = fix == nil
+	out.why = fix and fix.why or nil
+	out.inBuild = out.fixable and planMod.buildable(m.state, g)
+	return out
+end
+
+-- Whether the build can rewrite a built marked tram group's lines on the
+-- game line's platforms of now (spec 4.5, 11.50; bhp's decision 2026-12-15,
+-- so a stop the player put in the line is not taken off and a way is not
+-- written over platforms it does not meet): nil when it can, or { k, why
+-- ("notSame": the line's stops are not the plan's; "noNode": a platform's
+-- node does not read) } for the first line that cannot. A line not read
+-- ("noLine") is no reason: the build searches the planned platforms then.
+-- warns: the group's problems as just read (model.readProblems); none,
+-- nil. Main thread (read.lineStops, read.lineNodes).
+function model.relayFix(m, g, warns)
+	if type(m) ~= "table" or type(g) ~= "table" or not markedLine(m, g) then return nil end
+	if type(warns) ~= "table" or #warns == 0 then return nil end
+	local info = model.routeInfo(m, g)
+	local hub = model.groupHub(m, g)
+	for k, order in ipairs(info.orders or {}) do
+		local seq = route.lineStops(g.kind, hub, order, g.noHub)
+		local _, why = model.lineFixed(g.lines and g.lines[k] or nil, seqEntities(seq, hub), g.noHub)
+		if why == "notSame" or why == "noNode" then return { k = k, why = why } end
+	end
+	return nil
+end
+
+-- One record entry when a group's model.relayFix answer changes (info:
+-- relay.fix { group, fixable, k, why }), none while it stays.
+function model.noteRelayFix(m, g, fix)
+	m.relayFixSeen = type(m.relayFixSeen) == "table" and m.relayFixSeen or {}
+	local key = fix and (tostring(fix.k) .. ":" .. tostring(fix.why)) or "ok"
+	local before = m.relayFixSeen[g.id]
+	if before == key or (before == nil and key == "ok") then return end
+	m.relayFixSeen[g.id] = key
+	pcall(trace.add, "relay.fix", { group = g.id, fixable = fix == nil, k = fix and fix.k or nil,
+		why = fix and fix.why or nil }, { level = "info" })
+end
+
+-- The game's problem of each BHP leg of a built group's lines (paths'
+-- problem, spec 8, 11.50): { [k] = { [i] = the problem (present.lineLegs'
+-- problem, or its kind) } }, by model.matchProblemLegs; {} when none.
+-- Pure Lua.
+function model.legProblems(m, g)
+	local out = {}
+	if type(m) ~= "table" or type(g) ~= "table" or not g.built or #model.lineWarnings(m, g) == 0 then return out end
+	local match = matchedLegs(m, g)
+	for k, at in pairs(match) do
+		local p = problemsOf(m, g, k)
+		for _, pl in ipairs(p and p.legs or {}) do
+			local i = at[pl.stop]
+			if i ~= nil then
+				out[k] = out[k] or {}
+				out[k][i] = out[k][i] or pl.problem or pl.kind
+			end
+		end
+	end
+	return out
+end
+
+-- The groups the next 路線を作る rewrites for their cut track (spec 4.5,
+-- 11.50): { [gid] = true } of the groups with model.trackCut that can be
+-- built. Pure Lua.
+function model.relayGroups(m)
+	local out = {}
+	for _, g in ipairs(type(m) == "table" and type(m.state) == "table" and m.state.groups or {}) do
+		local okC, cut = pcall(model.trackCut, m, g)
+		if okC and cut and cut.inBuild then out[g.id] = true end
+	end
+	return out
+end
+
+-- Whether the build makes or rewrites a group (spec 4.5 対象, 11.50: the
+-- one judgement of the build side): new or changed, or built with its
+-- track cut (relay: model.relayGroups' set; nil: none), and buildable.
+function model.inBuild(m, g, relay)
+	if not planMod.buildable(m.state, g) then return false end
+	-- (a tram group on 標準 with a leg without track, or not asked: left
+	-- out, spec 3.9 4.5 11.51)
+	-- (while a build runs, its own set as judged at the press: the streets
+	-- read again since drop the ways asked, m.buildSkip)
+	if m.buildSkip then
+		if m.buildSkip[g.id] then return false end
+	elseif model.buildBlock(m, g) then
+		return false
+	end
+	if planMod.status(m.state, g) ~= "built" then return true end
+	return type(relay) == "table" and relay[g.id] == true
+end
+
+-- The groups the build leaves out though changed (model.buildBlock): {
+-- [gid] = its buildBlock }. Pure Lua.
+function model.buildBlocks(m)
+	local out = {}
+	for _, g in ipairs(type(m) == "table" and type(m.state) == "table" and m.state.groups or {}) do
+		local okB, b = pcall(model.buildBlock, m, g)
+		if okB and b and planMod.buildable(m.state, g) then out[g.id] = b end
+	end
+	return out
+end
+
+-- The build button's counts (plan.buildCounts with the cut groups as
+-- rebuilt, spec 4.5, 11.50; the groups model.buildBlock leaves out not
+-- counted, 11.51): new, rebuild, relay (the set).
+function model.buildCounts(m)
+	local relay = model.relayGroups(m)
+	local skip = {}
+	for gid in pairs(model.buildBlocks(m)) do skip[gid] = true end
+	local new, rebuild = planMod.buildCounts(m.state, relay, skip)
+	return new, rebuild, relay
+end
+
+-- Why 標準 cannot be chosen for a tram group now (spec 3.9, 11.51; the
+-- grey 標準): nil when it can, and for a bus group; else { why, legs }:
+--   "new": its lines are no tram lines (none yet, or a bus group's it was
+--     made a tram from, plan.tramLines): it is カスタム;
+--   "noSearch": the game's search cannot be asked (m.vanillaOn false);
+--   "wait": the TRAM search of its stops as they are now not asked yet
+--     (model.prepareWays: the next working out of the ways);
+--   "noTrack": a leg the TRAM search found no way for by the track there
+--     is (not "vanilla": none, or a stop without a vehicle node), legs = {
+--     {k, i, from, to} } (the leg's stop ids, the hub "hub"), the lines in
+--     order.
+-- The search is the one the map draws a 標準 group by (its lineKey) and,
+-- on カスタム, the game's way of its lines (its gameKey, model.prepareWays):
+-- from the line's terminals while its stops and order are as built, else
+-- from the stops (補った点 1・3). Pure Lua: the recipes ask it.
+function model.vanillaBlocked(m, g)
+	if type(m) ~= "table" or type(g) ~= "table" or type(m.state) ~= "table" or planMod.mode(g) ~= "tram" then
+		return nil
+	end
+	if not planMod.tramLines(g) then return { why = "new", legs = {} } end
+	if not m.vanillaOn then return { why = "noSearch", legs = {} } end
+	local info = model.routeInfo(m, g)
+	local hub = model.groupHub(m, g)
+	local own = model.ownWays(m, g)
+	local out = { why = "noTrack", legs = {} }
+	for k, order in ipairs(info.orders or {}) do
+		local seq = route.lineStops(g.kind, hub, order, g.noHub)
+		if #seq > 0 then
+			local key = own and model.gameKey(m, g, k, seq, hub) or model.lineKey(m, g, k, seq, hub)
+			local vl = type(m.vlines) == "table" and m.vlines[key] or nil
+			if type(vl) ~= "table" or type(vl.legs) ~= "table" then return { why = "wait", legs = {} } end
+			local function idOf(s)
+				if s == nil then return nil end
+				if s == hub or s.id == nil then return "hub" end
+				return s.id
+			end
+			for i = 1, #seq do
+				local lg = vl.legs[i]
+				if type(lg) ~= "table" or lg.source ~= "vanilla" then
+					out.legs[#out.legs + 1] = { k = k, i = i, from = idOf(seq[i]), to = idOf(seq[i % #seq + 1]) }
+				end
+			end
+		end
+	end
+	if #out.legs == 0 then return nil end
+	return out
+end
+
+-- The section's rows of a group's planned ways (spec 6.1, 11.52), in
+-- order: { key, text, tip, warn (yellow; else grey) }:
+--   BHP_HUB_NOROAD: the hub is on no street (hubOff, BHP-22);
+--   BHP_NOROAD_N: stops with a leg off the roads (routeInfo's noRoad; a
+--     tram group on 標準's legs without track not among them, 11.52 6);
+--   BHP_NOTRACK_STD: a tram group on 標準 has a leg the TRAM search
+--     found no track for (source "none"; not while it waits, 補った点 8);
+--   BHP_ROUTE_AUTO_CUSTOM (grey): the group was switched to カスタム by
+--     itself after an edit (model.applyAutoCustom), until the next edit.
+-- The window draws them (ui.lua) and the e2e reads them
+-- (state.groups[].routeNotes). Pure Lua.
+function model.routeNotes(m, g)
+	local out = {}
+	if type(m) ~= "table" or type(g) ~= "table" or type(m.state) ~= "table" then return out end
+	local info = model.routeInfo(m, g)
+	if info.hubOff then
+		out[#out + 1] = { key = "BHP_HUB_NOROAD", text = T("BHP_HUB_NOROAD"), tip = T("BHP_HUB_NOROAD_TIP"), warn = true }
+	end
+	local noRoad = 0
+	for _ in pairs(info.noRoad or {}) do noRoad = noRoad + 1 end
+	if noRoad > 0 then
+		out[#out + 1] = { key = "BHP_NOROAD_N", text = T("BHP_NOROAD_N", { n = noRoad }), warn = true }
+	end
+	if (info.noTrackLegs or 0) > 0 and standardTram(g) then
+		out[#out + 1] = { key = "BHP_NOTRACK_STD", text = T("BHP_NOTRACK_STD"), warn = true }
+	end
+	if type(m.autoNote) == "table" and m.autoNote[g.id] then
+		out[#out + 1] = { key = "BHP_ROUTE_AUTO_CUSTOM",
+			text = T("BHP_ROUTE_AUTO_CUSTOM", { group = tostring(g.name or g.id) }), warn = false }
+	end
+	return out
+end
+
+-- A tram group on 標準 whose legs a player's edit changed (g.autoCustom,
+-- model.act; spec 3.9, 11.52) is switched to カスタム once the TRAM search
+-- answers noTrack: its tramMode becomes bhp and the mark goes. Every leg
+-- on the track (no answer of model.vanillaBlocked), noSearch or none on
+-- 標準 any more: the mark goes, nothing switched. wait: the mark stays
+-- for the next read. Not while a build or a purchase runs (補った点 7:
+-- judged at the read after it). No Undo step (the edit's step brings back
+-- 標準 with no mark), the last choice untouched (補った点 4). A switch
+-- notes the group for the section's grey row (m.autoNote, until the next
+-- edit, Undo, Redo, build or close: 5), one record entry route.set {
+-- group, from, to, auto = true, op (the edit's name), legs (the noTrack
+-- legs) } and saves the plan. Main thread: model.refreshLive and the
+-- window's refresh after an edit (its join, before the draw). Returns
+-- whether a group was switched.
+function model.applyAutoCustom(m)
+	if type(m) ~= "table" or type(m.state) ~= "table" or type(m.state.groups) ~= "table" then return false end
+	if model.isBusy(m) then return false end
+	local switched = false
+	for _, g in ipairs(m.state.groups) do
+		if type(g) == "table" and g.autoCustom then
+			local vb = nil
+			if planMod.mode(g) == "tram" and planMod.tramMode(g) == weights.VANILLA then
+				local okB, r = pcall(model.vanillaBlocked, m, g)
+				vb = okB and r or { why = "noSearch", legs = {} }
+			end
+			if vb and vb.why == "wait" then
+				-- (the answer to come: the next read)
+			elseif vb and vb.why == "noTrack" then
+				local was = planMod.routeKey(g)
+				local by = g.autoCustomBy
+				g.tramMode = weights.BHP
+				g.autoCustom, g.autoCustomBy = nil, nil
+				m.autoNote = m.autoNote or {}
+				m.autoNote[g.id] = true
+				pcall(trace.add, "route.set", { group = g.id, from = was, to = planMod.routeKey(g), auto = true,
+					op = by or "edit", legs = #(vb.legs or {}), status = planMod.status(m.state, g) }, { level = "info" })
+				switched = true
+			else
+				g.autoCustom, g.autoCustomBy = nil, nil
+			end
+		end
+	end
+	if switched then
+		m.autoCustomRev = (m.autoCustomRev or 0) + 1
+		m.mapRev = (m.mapRev or 0) + 1
+		model.save(m)
+	end
+	return switched
+end
+
+-- A stop id of model.vanillaBlocked's legs by the stop list's name (the
+-- hub's for "hub").
+local function blockedName(m, g, id)
+	if id == "hub" then
+		local okH, hub = pcall(model.groupHub, m, g)
+		return okH and type(hub) == "table" and hub.name or "?"
+	end
+	local s = planMod.stop(m.state, id)
+	return s and s.name or "?"
+end
+
+-- The grey 標準's reason (spec 6.2, 11.51): one line, of
+-- model.vanillaBlocked's answer vb; nil for none.
+function model.vanillaBlockedTip(m, g, vb)
+	if type(vb) ~= "table" then return nil end
+	if vb.why == "new" then return T("BHP_TIP_ROUTE_VANILLA_NEW") end
+	if vb.why == "wait" then return T("BHP_TIP_ROUTE_VANILLA_WAIT") end
+	if vb.why == "noSearch" then return T("BHP_TIP_ROUTE_VANILLA_NOSEARCH") end
+	local first = type(vb.legs) == "table" and vb.legs[1] or {}
+	local text = T("BHP_TIP_ROUTE_VANILLA_NOTRACK", { from = blockedName(m, g, first.from), to = blockedName(m, g, first.to) })
+	if #(vb.legs or {}) > 1 then text = text .. T("BHP_LINE_MORE", { n = #vb.legs - 1 }) end
+	return text
+end
+
+-- Why the build leaves a changed tram group on 標準 out (spec 3.9, 4.5,
+-- 11.51 補った点 4・17): model.vanillaBlocked's { why ("noTrack", "wait",
+-- "noSearch"), legs } for such a group, nil for any other (カスタム, a bus
+-- group, built and unchanged). Pure Lua.
+function model.buildBlock(m, g)
+	if type(m) ~= "table" or type(g) ~= "table" or type(m.state) ~= "table" or not standardBuild(m, g) then
+		return nil
+	end
+	local vb = model.vanillaBlocked(m, g)
+	if not vb then return nil end
+	return { why = vb.why, legs = vb.legs }
+end
+
+-- What the build button tells of the groups model.buildBlock leaves out
+-- (spec 4.5, 6.2, 11.51 補った点 17; as model.needStops): label, the first
+-- one's "{group}: 線路の無い区間があります" / "経路を調べています" / "ゲームの経路を
+-- 調べられません", for when nothing else is to build; tip, every one's but a
+-- "wait" on a line of its own, for the button's tooltip (nil: none).
+-- nil, nil when none.
+local BLOCK_TEXT = { noTrack = "BHP_BUILD_NOTRACK", wait = "BHP_BUILD_WAIT", noSearch = "BHP_BUILD_NOSEARCH" }
+function model.buildBlockNote(m)
+	if type(m) ~= "table" or type(m.state) ~= "table" then return nil, nil end
+	local blocks = model.buildBlocks(m)
+	local label, lines = nil, {}
+	for _, g in ipairs(m.state.groups) do
+		local b = blocks[g.id]
+		if b and BLOCK_TEXT[b.why] then
+			local text = T(BLOCK_TEXT[b.why], { group = tostring(g.name or g.id) })
+			label = label or text
+			if b.why ~= "wait" then lines[#lines + 1] = text end
+		end
+	end
+	return label, #lines > 0 and table.concat(lines, "\n") or nil
+end
+
+-- The TRAM search of a changed tram group on 標準 asked again now, at the
+-- press (spec 4.5 11.51: "作る直前に…もう一度聞き"): each line's way under
+-- the key the map and model.vanillaBlocked read (its lineKey). Main thread
+-- (the game's search).
+function model.askVanillaAgain(m, g)
+	if not (m.vanillaOn and standardBuild(m, g)) then return end
+	local info = model.routeInfo(m, g)
+	local hub = model.groupHub(m, g)
+	m.vlines = m.vlines or {}
+	for k, order in ipairs(info.orders or {}) do
+		local seq = route.lineStops(g.kind, hub, order, g.noHub)
+		if #seq > 0 then
+			m.vlines[model.lineKey(m, g, k, seq, hub)] = model.searchLine("tram", seqEntities(seq, hub), #seq,
+				model.builtLine(m, g, k))
+		end
+	end
+	m.vrev = (m.vrev or 0) + 1
+end
+
+-- The streets drawn red for cut track on the lines tab (spec 3.3, 11.50):
+-- the street records of every group's model.trackCut, each once, in order.
+function model.cutStreets(m)
+	local out, seen = {}, {}
+	for _, g in ipairs(type(m) == "table" and type(m.state) == "table" and m.state.groups or {}) do
+		local okC, cut = pcall(model.trackCut, m, g)
+		for _, l in ipairs(okC and cut and cut.legs or {}) do
+			for _, id in ipairs(l.streets) do
+				local e = m.streetById and m.streetById[id]
+				if e and not seen[e] then
+					seen[e] = true
+					out[#out + 1] = e
+				end
+			end
+		end
+	end
+	return out
+end
+
+-- The map lines' key of the red of cut track (BUG.md BHP-108): the ids of
+-- model.cutStreets in order, "" when none. The red comes from the live
+-- read (m.live), which redraws no map by itself.
+function model.cutKey(m)
+	local ids = {}
+	for i, e in ipairs(model.cutStreets(m)) do ids[i] = tostring(e.id) end
+	return table.concat(ids, ",")
+end
+
+-- The section's rows of a group's lines' problems (spec 6.1, 11.50; the
+-- user, 2026-12-15: one kind of warning, BHP's own): a line at most
+-- one row (present.lineNote), { k, kind, from, to, more, legs, text, tip }.
+-- The legs: (a) the game's problems (model.refreshLive); a cut leg
+-- (model.trackCut) "cut", first; (b) a built tram group's line the game
+-- tells none of: the legs the TRAM search found no way for (model.
+-- lineTramLegs' "none", BHP-69: a line with no tram, which the game does
+-- not check). The build's own "no path" (model.noPath) is no row. The
+-- names: the stop list's (the plan's stop, the hub's name), a stop not in
+-- the plan the game's. Pure Lua: the recipes ask it.
+function model.lineNotes(m, g)
+	local out = {}
+	if type(m) ~= "table" or type(g) ~= "table" or not g.built or type(m.state) ~= "table" then return out end
+	local tram = planMod.mode(g) == "tram"
+	-- (the hub not read, model.hub nil: its stops named "?", no error)
+	local okH, hub = pcall(model.groupHub, m, g)
+	if not okH or type(hub) ~= "table" then hub = {} end
+	local byEntity = {}
+	for _, s in ipairs(planMod.groupStops(m.state, g.id)) do
+		if s.entity ~= nil then byEntity[s.entity] = s.name end
+	end
+	local cutAt = {}
+	local okC, cut = pcall(model.trackCut, m, g)
+	for _, l in ipairs(okC and cut and cut.legs or {}) do cutAt[l.k .. ":" .. l.stop] = true end
+	local cutFixable = nil
+	if okC and cut then cutFixable = cut.fixable end
+	local okM, match, seqs = pcall(matchedLegs, m, g)
+	if not okM then match, seqs = {}, {} end
+	-- (the lines: the group's in the game, and for (b) its ways' lines)
+	local nLines = math.max(#(g.lines or {}), #(seqs or {}))
+	local two = nLines > 1
+	local built = planMod.status(m.state, g) == "built"
+	for k = 1, nLines do
+		local legs, cuts = {}, {}
+		local p = problemsOf(m, g, k)
+		if p then
+			local stops = p.stops or {}
+			local alias = hubAliasOf(m, g, hub, (function()
+				local gs = {}
+				for s, st in ipairs(stops) do gs[s] = type(st) == "table" and st.group or nil end
+				return gs
+			end)())
+			local function name(s)
+				local st = stops[s]
+				if type(st) ~= "table" then return "?" end
+				if st.group ~= nil and alias[st.group] then return hub.name or "?" end
+				return byEntity[st.group] or st.name or "?"
+			end
+			for _, pl in ipairs(p.legs or {}) do
+				local kind = cutAt[k .. ":" .. pl.stop] and "cut" or pl.kind
+				local row = { kind = kind, from = name(pl.stop), to = name(pl.stop % math.max(#stops, 1) + 1), src = "game" }
+				if kind == "cut" then cuts[#cuts + 1] = row else legs[#legs + 1] = row end
+			end
+		elseif tram and built then
+			local seq = seqs[k] or {}
+			local function name(s)
+				if s == nil then return "?" end
+				if s.id == nil or s == hub then return hub.name or "?" end
+				return s.name or "?"
+			end
+			-- (its ways not worked out, e.g. the hub not read: no legs)
+			local okT, tl = pcall(model.lineTramLegs, m, g, k)
+			for i, lg in ipairs(okT and type(tl) == "table" and tl or {}) do
+				if type(lg) == "table" and lg.source == "none" then
+					legs[#legs + 1] = { kind = "noPath", from = name(seq[i]), to = name(seq[i % math.max(#seq, 1) + 1]),
+						src = "tram" }
+				end
+			end
+		end
+		for i = #cuts, 1, -1 do table.insert(legs, 1, cuts[i]) end
+		local dir = two and (T(k == 1 and "BHP_DIR_CW" or "BHP_DIR_CCW") .. ": ") or ""
+		-- (a tram group on 標準: カスタム lays the track, spec 6.1 11.51 補った点 12)
+		local note = present.lineNote(legs, { T = T, dir = dir, tram = tram,
+			cutTip = cutFixable == false and "BHP_LINE_CUT_TIP_TOOL" or nil,
+			customTip = tram and standardTram(g) and "BHP_LINE_NOPATH_TIP_CUSTOM" or nil })
+		if note then
+			note.k = k
+			out[#out + 1] = note
+		end
+	end
+	return out
+end
+
+-- A built line's name in the game, as model.refreshLive last read it; nil
+-- when it was not read (the line is gone, its name is empty).
+function model.lineName(m, line)
+	return m.live and m.live.names and m.live.names[line] or nil
+end
+
+-- A built line's frequency in seconds as model.refreshLive last read it
+-- (read.lineFrequency; 0: the game's "--"); nil when not read (the line
+-- is gone, a call failed, no read yet).
+function model.lineFrequency(m, line)
+	return m.live and m.live.freqs and m.live.freqs[line] or nil
+end
+
+function model.liveWaiting(m, g)
+	return m.live and m.live.waiting[g.id] or {}
+end
+
+model.PALETTE = present.PALETTE
+
+return model
