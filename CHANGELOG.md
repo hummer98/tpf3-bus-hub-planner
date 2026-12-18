@@ -7,6 +7,8 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-18
+
 ### Added
 - The planner is now available in 11 more languages: German, Spanish, French,
   Italian, Korean, Dutch, Polish, Portuguese (Brazil), Russian and Chinese
