@@ -4,8 +4,8 @@
 -- Why: the plan kept the groups it built (their order, vehicles and hub)
 -- and showed those, so a line reordered in the Line Manager or given
 -- vehicles elsewhere was shown as it had been built (Newent: group 2's
--- order was not the game's, its vehicles 0 against 2 [計測]). The user
--- (2026-11-30): the state at open is what there is, only what changes after
+-- order was not the game's, its vehicles 0 against 2 [計測]). Since
+-- 2026-11-30 the state at open is what there is, only what changes after
 -- it is a change, and a line is a group. So the groups are the town's bus and
 -- tram lines as the game has them when the window opens, and nothing of them
 -- is saved.
@@ -32,8 +32,8 @@ end
 -- The form of a line's stops (station groups in the game's order):
 --   { kind = "p2p", way, order } when they go out and come back the same
 --   way, from wherever the game's list starts: A, B, C, B as the planner
---   writes one (route.lineStops), and B, C, B, A too, turned round (the
---   user's list of 2026-11-30, 11: an out-and-back that turns elsewhere than
+--   writes one (route.lineStops), and B, C, B, A too, turned round (an
+--   out-and-back that turns elsewhere than
 --   at its start is a group too, its start only moved along); also a line of
 --   one or
 --   two stops. way: the stops from one end to the other, from the end met
@@ -63,7 +63,7 @@ function linegroups.shape(seq)
 	return nil
 end
 
--- Whether b is a turned round, started anywhere (the user: compared turned
+-- Whether b is a turned round, started anywhere (compared turned
 -- round, A→B→C and B→A→C run opposite ways). Two stops or more.
 function linegroups.reverseOf(a, b)
 	if type(a) ~= "table" or type(b) ~= "table" or #a ~= #b or #a < 2 then return false end
@@ -114,7 +114,7 @@ end
 --   pos(sg): { x, y } or nil, for the direction of a loop
 --   emptyMode(line, info): for a line with no vehicles, { mode = "bus" |
 --     "tram", why, ... } (model.readGroups: bus, a tram when a tram depot
---     of the town reaches its stops; the user's list of 2026-11-30, 12);
+--     of the town reaches its stops);
 --     nil or none: bus
 -- Returns groups = { { lines = {line 1[, line 2]}, kind = "p2p" | "loop1"
 -- | "loop", mode = "bus" | "tram", start = where line 1 starts (its first
@@ -127,10 +127,10 @@ end
 -- line 1 with no vehicles } } in the order of their first line's id, and
 -- skipped = { [line] = why } for the lines of the list that are no group:
 -- "nostops", "outside", "notroad", "shape", "start", "stop".
---   A line without the hub is a group that does not stop at the hub (the
--- user's list of 2026-11-30, 7: a game line without the hub is read as a
+--   A line without the hub is a group that does not stop at the hub (a
+-- game line without the hub is read as a
 -- group with the toggle on): it starts at its first stop, an
--- out-and-back turns at its two ends (8). A line through the hub starts
+-- out-and-back turns at its two ends. A line through the hub starts
 -- there when the hub is its first stop (an out-and-back's end), else at its
 -- own first stop (start; the hub is then one of its stops).
 --   A loop's two lines are one group both ways when their stops without
@@ -140,7 +140,7 @@ end
 -- stop (route.signedArea), or, nearly on one line with one end clearly
 -- nearer, the one that runs from that end (nearly on one line with both
 -- ends about as near: clockwise; route.orient, as the planner turns its
--- loops, measured from the hub when the line stops there: BUG.md BHP-112),
+-- loops, measured from the hub when the line stops there: BHP-112),
 -- the lower id when that does not tell. Such a pair does not stop at the
 -- hub only when neither line does; one of them through the hub keeps the
 -- group a group of the hub, line 1's first stop its own start (as before

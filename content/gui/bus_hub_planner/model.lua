@@ -21,7 +21,7 @@ local routestore = require "hummer_bus_hub_planner::/gui/bus_hub_planner/routest
 -- refreshLive reads what its button needs and closes it when its line goes
 local terminal = require "hummer_bus_hub_planner::/gui/bus_hub_planner/terminal.lua"
 -- the occupancy record (spec 11.40): read here through occlog only (its
--- save data key is named there alone, aom-master's condition)
+-- save data key is named there alone)
 local occlog = require "hummer_bus_hub_planner::/gui/bus_hub_planner/occlog.lua"
 
 local model = {}
@@ -36,12 +36,12 @@ local T = model.T
 
 -- What goes between two sentences of one message: strings.json's
 -- BHP_SENTENCE_SEP (ja "": "。" ends a sentence and a space after it
--- shows as a gap, aom-ui's review of E-20261208-bhp-ui4; en " "). Only
+-- shows as a gap; en " "). Only
 -- one or more spaces are taken from it as they are: how the game's _
 -- hands back an empty value (the key, "", or a space trimmed) is not on
 -- record [推測], so anything else, "" included, lets the sentence before
--- decide (a Japanese full stop or bracket: none, else a space). ja's
--- sentences end in 。, so both ways give the same.
+-- decide (a full-width full stop, ！, ？ or bracket: none, else a space).
+-- ja's and zh's sentences end in 。 (or ！ ？), so both ways give the same.
 function model.sentenceSep(before)
 	local tr = nil
 	pcall(function() tr = _ end)
@@ -50,7 +50,9 @@ function model.sentenceSep(before)
 		if ok and type(s) == "string" and s:match("^%s+$") then return s end
 	end
 	local tail = type(before) == "string" and before:sub(-3) or ""
-	if tail == "。" or tail == "）" or tail == "」" then return "" end
+	-- (！ U+FF01 and ？ U+FF1F as bytes: a literal of a glyph Lato lacks
+	-- fails test_glyphs, though these are never drawn from here)
+	if tail == "。" or tail == "\239\188\129" or tail == "\239\188\159" or tail == "）" or tail == "」" then return "" end
 	return " "
 end
 
@@ -70,7 +72,7 @@ local join = model.joinSentences
 
 -- A cost as the sentences put it after what was done: "（$311,210）" /
 -- " ($311,210)" (BHP_COST_PAREN), and nothing for none, as the build's
--- button drops it (aom-ui's review of E-20261208-bhp-ui4: "（$0）").
+-- button drops it (no "（$0）").
 function model.costParen(v)
 	if type(v) ~= "number" or v ~= v or v <= 0 then return "" end
 	return T("BHP_COST_PAREN", { cost = present.money(v) })
@@ -142,13 +144,13 @@ end
 -- The stops the placement options build on: the town's stops as read, and
 -- the plan's stops placed since (the stops tab's button), so the options
 -- after a placing count them as there, not as stops to add. Not a stop the
--- plan has excluded (BHP-56, the user 2026-12-08: excluding keeps a stop out
+-- plan has excluded (BHP-56: excluding keeps a stop out
 -- of the coverage and off the lines tab): the options count without it,
 -- as the coverage beside the tabs does (model.coverage), and fill what it
 -- reached with stops elsewhere (plan.excludedPlaces keeps them off its
 -- street). Before, the options counted an excluded stop in the game and
 -- the tooltip's numbers were not the stops tab's row nor the coverage
--- after the option was chosen [計測 E-20261208-bhp-reopen: 95 % option 15
+-- after the option was chosen [計測: 95 % option 15
 -- stops, 0.9613; the row 6 + 8, the coverage 94 %]. The cargo's only
 -- (cargoOut) are left out too: the coverage leaves them out, and no bus
 -- stops there. Only the counting: the groups still run through an
@@ -194,7 +196,7 @@ end
 -- Whether the town has lines: a line of the player stops at one of its
 -- stops, or the plan has a built group. While it has none, the stops new
 -- to the plan join the first group, a loop one way (spec 11.61), so the
--- build makes the town's first loop, one line (D-20261129-26); once it
+-- build makes the town's first loop, one line; once it
 -- has, they join no group and the player sorts them on the lines tab.
 function model.hasLines(m)
 	return m.townLines == true or planMod.anyBuilt(m.state)
@@ -258,7 +260,7 @@ function model.stopLines(m, s)
 end
 
 -- How far from a train station a stop of the town may be to stand for it
--- as the hub (m). The user's list of 2026-11-30, 1.
+-- as the hub (m).
 model.HUB_STOP_REACH = 200
 
 local function num(v) return type(v) == "number" and v or 0 end
@@ -270,7 +272,7 @@ local function placedAt(p) return type(p) == "table" and type(p.x) == "number" a
 -- model.hubStreetStop, game_build's hubStep; street = true says so, and
 -- such a hub is not chosen again at the next open, the list's 5). A stop
 -- the player took out of the plan is none to stand for it (plan.setHub
--- refuses one), nor a stop only cargo stops at (the user, 2026-11-30: left
+-- refuses one), nor a stop only cargo stops at (left
 -- out; read at open, model.cargoStops, so a new plan, whose
 -- cargo stops are excluded only after the hub is chosen, leaves them out
 -- too). Returns the hub and { rule = 1 | 2, station, stationDist (m to the
@@ -298,16 +300,14 @@ function model.hubNearStation(m, c)
 end
 
 -- The hub a new plan starts with (and one whose hub left the game, and a
--- saved plan's train station hub: sync), by the list the user agreed to on
--- 2026-11-30 (fcf199e made the train station itself the hub, a misreading
+-- saved plan's train station hub: sync), by this order (fcf199e made the train station itself the hub, a misreading
 -- of the order wanted: nearest the town's middle, passenger stations only,
 -- else any stop):
 --   0. the town's passenger bus or tram terminal with the most platforms;
 --      a tie goes to more passenger lines, then to the first found (the
 --      order of snap.hubs);
 --   1. else the town's passenger train station (with the most platforms;
---      a tie goes to the one nearer the centre, then to the lower id: the
---      user's agreement, 2026-11-30) stands for the hub through the nearest
+--      a tie goes to the one nearer the centre, then to the lower id) stands for the hub through the nearest
 --      stop within 200 m of it that is not only cargo's;
 --   2. none there: a stop placed on the street beside the station (it
 --      counts among the stops Place stops adds);
@@ -337,8 +337,7 @@ function model.defaultHub(m)
 			elseif c.kind == "rail" then
 				pick.stations[#pick.stations + 1] = entry(c)
 				-- a platform tie: the one nearer the centre, then the lower
-				-- id (how the train station was chosen before; the user
-				-- agreed, 2026-11-30)
+				-- id (how the train station was chosen before)
 				local better = not station
 				if station then
 					local pc, ps = num(c.platforms), num(station.platforms)
@@ -388,7 +387,7 @@ local defaultHub = model.defaultHub
 -- showed stops deleted long ago and old names. Whether a stop is still
 -- there is read from the stops the window read now (the snapshot), then
 -- from its components, not from entityExists alone: a removed entity's id
--- may be handed out again [計測: the user's game gave lines of a group
+-- may be handed out again [計測: a played game gave lines of a group
 -- entityExists true and then asserted in getDetailedLineProblems on a
 -- missing component of them; that the ids were reused is 推測].
 local function sync(m)
@@ -489,7 +488,7 @@ end
 
 -- The window's hub for a group's lines: the plan's hub (model.hub), or
 -- the group's own first stop when its game line starts at another one
--- (g.start, model.readGroups; the user, 2026-11-30: the first stop is
+-- (g.start, model.readGroups: the first stop is
 -- shown as the game has it). Same form as model.hub.
 function model.groupHub(m, g)
 	local st = type(g) == "table" and g.start
@@ -547,8 +546,7 @@ end
 
 -- the grey of a placed stop in no group, on both tabs (bhp.css.lua's
 -- bhp-stop-loose and bhp-stop-nogroup, the round marks): the kit's
--- NeutralMedium #808080, the user's choice C of the mock
--- bhp_stop_colour_mock_20261212 (spec 3.3, 2026-12-12 "地図の停留所の色": a
+-- NeutralMedium #808080 (spec 3.3: a
 -- new colour for a placed stop without a line, that is, one in no group). The
 -- lines tab's #99a1ad of before was near the stops tab's colour 0 of the
 -- stops in a group, so the two were not told apart. (present.LOOSE_RGB: the
@@ -607,7 +605,7 @@ end
 -- (the e2e's colourFrom of series' stopRect and marker rows):
 --   "current": s is in the current group, also as one of its other groups
 --     (alsoIn): it is drawn as the current group's stop, its colour and
---     size (the user, 2026-12-12: only the chosen line's stops matter, not
+--     size (only the chosen line's stops matter, not
 --     whether other lines stop there; before, a stop
 --     shared with group 1 was drawn in group 1's colour whichever group was
 --     chosen)
@@ -719,7 +717,7 @@ end
 
 -- The number badges of the lines tab's map (spec 3.3, 11.24): stop id ->
 -- { n, group } (present.stopNumbers), the current group's stops, whether
--- its stop list is open or not (spec 11.45, the user 2026-12-12: the chosen
+-- its stop list is open or not (spec 11.45: the chosen
 -- group has them, an open list no longer matters; before, every group with
 -- its list open had them). Another group's stops keep their rectangles,
 -- its list open or not; a stop it shares with the current group has the
@@ -732,7 +730,7 @@ function model.stopNumbers(m)
 	-- changed), also as a row of a group whose lines start elsewhere
 	-- (g.start); an excluded stop a game line runs through (plan.counts:
 	-- a row of its list, numbered there) has no badge: the lines tab shows
-	-- no excluded stop (the user: excluded stops are hidden on the lines tab).
+	-- no excluded stop (excluded stops are hidden on the lines tab).
 	-- The others keep the list's numbers (an excluded row's number is not
 	-- given to the next one)
 	-- (the numbers the 3D view gives them, spec 11.29 1: the list's rows
@@ -749,15 +747,14 @@ end
 -- The groups as the game has them now (linegroups.read): each bus or tram
 -- line of the player whose stops are all the town's is a group, a loop's
 -- two lines the other way round one, with the game's order, vehicles,
--- first stop and colour (the user's list of 2026-11-30, which said yes
--- to it). Nothing of the groups comes from the save: a group made in the
+-- first stop and colour. Nothing of the groups comes from the save: a group made in the
 -- window and not built is gone once the window is closed (a plan may be lost
 -- with the window). Each group starts "built" (its signature now), so
 -- "changed" is only what the window changes after this; origin keeps what the
 -- game had (plan.originDiff, the e2e). A stop of two lines is in both groups
 -- (alsoIn). A town without such lines gets the first group of a fresh plan:
--- every stop in it while the town has no lines at all (plan.newStopGroup,
--- D-20261129-26), none when it has. The lines that are no group are kept in
+-- every stop in it while the town has no lines at all (plan.newStopGroup),
+-- none when it has. The lines that are no group are kept in
 -- m.readSkipped (line -> why) and drawn grey as the other lines. Main thread
 -- (read.name, groupPosition).
 -- The plan's stops a game line may run through, by station group: every
@@ -785,6 +782,16 @@ local function joinGroup(s, gid)
 	end
 end
 
+-- The trace's line for each kind plan.autoKind set by itself (spec 11.64 5):
+-- the group, the kinds before and after, its stops, the stops a loop needs
+-- and what brought it (op: the edit's name, "open", "reopen", "replan").
+local function traceAutoKinds(list, op)
+	for _, c in ipairs(type(list) == "table" and list or {}) do
+		pcall(trace.add, "plan.autoKind", { group = c.group, from = c.from, to = c.to, stops = c.stops,
+			need = c.need, op = op }, { level = "info" })
+	end
+end
+
 function model.readGroups(m)
 	local st = m.state
 	for _, s in ipairs(st.stops) do
@@ -793,8 +800,7 @@ function model.readGroups(m)
 	st.groups, st.nextGroup = {}, 0
 	local hub = model.hub(m)
 	-- the stops a line may run through: every stop of the plan in the game,
-	-- the terminals among them, the excluded ones too (the user's list of
-	-- 2026-11-30, 10: a stop excluded by hand is in the group's order, the
+	-- the terminals among them, the excluded ones too (a stop excluded by hand is in the group's order, the
 	-- exclusion counts for the coverage plan only)
 	local byEntity = stopsByEntity(st)
 	local terminals = {}
@@ -841,8 +847,7 @@ function model.readGroups(m)
 		g.veh = r.veh
 		g.lines = {}
 		for k, l in ipairs(r.lines) do g.lines[k] = l end
-		-- a line without the hub: the group does not stop there (the
-		-- user's list of 2026-11-30, 7); its order holds every stop
+		-- a line without the hub: the group does not stop there; its order holds every stop
 		g.noHub = r.noHub == true or nil
 		if not g.noHub and r.start ~= hub.group then
 			local s = byEntity[r.start]
@@ -887,6 +892,10 @@ function model.readGroups(m)
 		st.nextGroup = 1
 		if not model.hasLines(m) then
 			for _, s in ipairs(st.stops) do s.group = 0 end
+			-- its kind follows its stops (spec 11.64): out-and-back in a town
+			-- too small for a loop. Not in a town whose lines made no group:
+			-- its stops are not in #1, the player sorts them
+			st.groups[1].kindAuto = true
 		end
 	end
 	st.current = st.groups[1].id
@@ -895,22 +904,22 @@ end
 ------------------------------------------------------------------------
 -- a loop through the hub starts at the hub (spec 11.26 11b)
 ------------------------------------------------------------------------
--- The user (D-20261208-06 11b): a loop through the hub always lists the hub
+-- A loop through the hub always lists the hub
 -- first, lines opened from the game too, as turning a loop's order changes
--- nothing, and 追記 3 (案 B): the window turns such a line round
+-- nothing: the window turns such a line round
 -- when it opens and writes it back to the game at once; the Undo history
 -- starts after the turn (no Undo takes it back), and the turn alone makes
--- no group "changed". E-20261208-bhp-rotate [計測]: a running vehicle's
+-- no group "changed". [計測]: a running vehicle's
 -- next stop stays the same station group, the people waiting go with
 -- their stop. A loop whose list has a station group twice, an
 -- out-and-back and a group that does not stop at the hub are left as the
--- game has them (統括's condition, 追記 4: until the e2e covers them).
+-- game has them (until the e2e covers them).
 -- m.rotations[line] = { state, why, from, to, k, group }: what the open
 -- did with each line of a group through the hub that did not start there
 -- (state "pending" while its command runs, "done", "refused" (the game
 -- refused it or it was not sent: why), "skipped" (not to be turned: why);
 -- from / to the station group it started at and the hub's) — the e2e's
--- state.groups[].rotated (D-20261130-15).
+-- state.groups[].rotated.
 
 -- The groups whose game lines are to be turned to start at the hub: a
 -- loop (one way or both ways) that stops at the hub, read from the game
@@ -977,7 +986,7 @@ end
 -- A group's "as built" taken again after its order or start changed with
 -- the game's line (a turn, or a turn taken back): what the game has now
 -- is what the group was read as, so it stays "built" and its changes
--- empty (追記 3: "回しただけでは「変更あり」にならない").
+-- empty (a turn alone does not make it "changed").
 local function settleBuilt(st, g)
 	g.built = planMod.signature(st, g)
 	local ids, again = {}, {}
@@ -1090,7 +1099,7 @@ function model.rotateLoops(m, buildMod, refresh)
 		if finished then return end
 		finished = true
 		m.busy, m.rotating, model.running = false, nil, false
-		-- the history starts after the turn (追記 3)
+		-- the history starts after the turn
 		m.history = planMod.history()
 		m.rotateRev = (m.rotateRev or 0) + 1
 		m.mapRev = (m.mapRev or 0) + 1
@@ -1186,8 +1195,7 @@ end
 -- Bus or tram for a game line with no vehicles (linegroups.read's
 -- emptyMode; info: its read.lines entry): a bus, but a tram when a tram
 -- depot of the town (m.depots, read.tramDepots: within the town's radius
--- and DEPOT_EXTRA) reaches one of the line's stops by tram (the user's
--- list of 2026-11-30, 12: a tram when a tram depot in the town is connected).
+-- and DEPOT_EXTRA) reaches one of the line's stops by tram (a tram when a tram depot in the town is connected).
 -- Whether one does is the base game's own path search on the track
 -- (read.tramPath, findPathNodeToNode with TRAM: it takes only
 -- streets with track [計測: 2026-11-30, Newent's tram line, the path matched
@@ -1213,7 +1221,7 @@ end
 
 -- Bus or tram for a group the planner makes: the double click's (and the
 -- menu's) new group and the first group "#1" of a plan with none (spec
--- 11.22, the user: the depots looked for within the town's circle + 300 m).
+-- 11.22: the depots looked for within the town's circle + 300 m).
 -- A tram when the town has a tram depot of any company (m.depots, the list
 -- read last), else a bus. The track to the stops is not looked at:
 -- "路線を作る" lays it to the depot and along the lines (spec 5.6). Nor are
@@ -1239,7 +1247,7 @@ function model.pathProbe(m)
 end
 
 -- How far beyond the town's radius a stop may be and still count for the
--- view the window opens at (model.viewPoints; spec 11.22, the user: stops
+-- view the window opens at (model.viewPoints; spec 11.22: stops
 -- farther than the town's circle + 300 m are left out; the tram depots are
 -- looked for as far)
 model.VIEW_EXTRA = 300
@@ -1248,7 +1256,7 @@ model.VIEW_EXTRA = 300
 -- town's buildings and the plan's stops, but not a stop only cargo stops
 -- at (model.cargoStops, as read at open: one the player put back too) nor
 -- one, the hub too, farther from the town's centre than its radius and
--- VIEW_EXTRA, cargo's or not (spec 11.22, the user: stops only cargo uses,
+-- VIEW_EXTRA, cargo's or not (spec 11.22: stops only cargo uses,
 -- and stops farther than the town's circle + 300 m, cargo's or not). Before,
 -- a far industry's stop moved the view off the town. Only the view: the stops
 -- stay in the plan, on the map and in the tabs. A station hub is not one of
@@ -1308,10 +1316,10 @@ function model.open(town)
 	m.stopInfo = stopInfo(snap)
 	m.buildings = coverage.cleanBuildings(snap.buildings)
 	-- the people living in each home, read once with the buildings (spec
-	-- 11.19, D-20261205-20): every count of people (the stops' tooltips and
+	-- 11.19): every count of people (the stops' tooltips and
 	-- "範囲 {n} 人", the people beside the tabs) is of residents from here;
-	-- not read, the homes' capacity as before. One call, 3 ms [計測
-	-- E-20261205-bhp-pax f], at the same open the buildings are read at, not
+	-- not read, the homes' capacity as before. One call, 3 ms [計測],
+	-- at the same open the buildings are read at, not
 	-- on a draw. peopleBy: "residents" or "capacity" (the e2e's reads)
 	-- peopleMs: the read's ms (the whole map's destinations: measured on a
 	-- town of 2246 people only), for the e2e
@@ -1335,7 +1343,7 @@ function model.open(town)
 	-- (model.prepareWays, the list of 2026-11-30, 1); vlines keeps them
 	m.vanillaOn = read.canFindPath ~= nil and read.canFindPath() == true
 	-- what the window sees of that search, measured once here (the e2e
-	-- state's pathProbe, D-20261130-15: the probe's eval wraps what it
+	-- state's pathProbe: the probe's eval wraps what it
 	-- reads, so only the window can tell)
 	m.pathProbe = read.pathProbe and read.pathProbe() or nil
 	m.vlines, m.vrev = {}, 0
@@ -1394,6 +1402,9 @@ function model.open(town)
 		m.reopen = nil
 		if m.hubPick and m.hubPick.from == "reopen" then m.hubPick.from = "fresh" end
 	end
+	-- the first group's kind by its stops (spec 11.64), also when the
+	-- reapply above returned early and no change ran plan.tidyOrders
+	traceAutoKinds(planMod.autoKind(m.state), "open")
 	m.history = planMod.history()
 	-- the lane graph, once the groups and their routes are known (spec 5.7
 	-- 1: only with a BHP bus group), before the ways are worked out
@@ -1497,7 +1508,7 @@ end
 
 -- Which streets each kind of vehicle may use (roads.graph's accept). A
 -- tram group takes the streets a bus may take: its track is laid where its
--- lines run (the user's decision B), so a street without track yet is one
+-- lines run, so a street without track yet is one
 -- it can have.
 model.MODES = {
 	bus = function(e) return e.road ~= false end,
@@ -1588,13 +1599,13 @@ end
 local lanesMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/lanes.lua"
 
 -- A read of the lanes this slow (ms) or slower is one info line (spec 5.7
--- 1: 200 ms [仮]; a town of 222 streets read in 47..102 ms, E-20261208-
--- route-hub 4).
+-- 1: 200 ms [仮]; a town of 222 streets read in
+-- 47..102 ms).
 model.LANES_SLOW_MS = 200
 
 -- Whether a group's ways are BHP's: a group whose route is カスタム, a bus
 -- group's or a tram group's (spec 1 【補った点 1】, 11.44, 11.51; plan.
--- routeUsed: a tram group with no tram lines is カスタム, D-20261210-04).
+-- routeUsed: a tram group with no tram lines is カスタム).
 -- The build puts BHP's waypoints and platforms on its lines.
 function model.bhpRoute(g)
 	return type(g) == "table" and planMod.routeUsed(g).mode == weights.BHP
@@ -1703,8 +1714,8 @@ end
 -- What the lane graph is read of (game_read.readLanes' req): the streets
 -- read (m.snap.streets' ids) and the junctions at their ends, and the
 -- station groups whose stations' lanes go in: the hub's when it is a
--- terminal buses stop at, and every terminal stop of the plan (spec 5.7 1,
--- D-20261130-22), whatever its group: a terminal is a few lanes, and a
+-- terminal buses stop at, and every terminal stop of the plan (spec 5.7 1),
+-- whatever its group: a terminal is a few lanes, and a
 -- stop moved into a BHP group later is in the graph read already
 -- [補った点]. Each id once: the hub's, then the terminals of the groups
 -- whose ways are BHP's, then the rest (game_read.LANE_SEARCHES may stop
@@ -1898,7 +1909,7 @@ local function routeKey(m, g, hub, stops)
 	-- how the lines' platforms are picked (platforms.choice, spec 5.8):
 	-- switched, model.lineKey asks the ways again under the new choice's
 	-- key, and what is kept here must be worked out again to take them
-	-- (BUG.md BHP-104: the old choice's ways stayed until the planner was
+	-- (BHP-104: the old choice's ways stayed until the planner was
 	-- opened again)
 	parts[#parts + 1] = "pc:" .. tostring(platformsMod.choice())
 	-- a group whose ways are BHP's: its weights, the bus's top speed and the
@@ -1912,7 +1923,7 @@ local function routeKey(m, g, hub, stops)
 		-- Also a table with no costs (no lane graph): the order by the
 		-- metres worked out while it was to come was not recorded
 		-- (model.bhpOrderPending), so it is worked out again once it is
-		-- tried (BUG.md BHP-113, the review of 4956453)
+		-- tried (BHP-113, the review of 4956453)
 		local ot = model.bhpOrderTried(m, g, hub, stops)
 		if ot then parts[#parts + 1] = "order:" .. tostring(ot.serial) end
 	end
@@ -1951,8 +1962,8 @@ end
 -- (or the hub) works anything out. What is kept holds stop ids, not the
 -- stops: Undo and Redo put copies of the stops in the plan, and the build
 -- writes where a placed stop ended up into the plan's own stop.
--- The record of a loop's automatic order (BUG.md BHP-112; the user,
--- 2026-12-16: a debug log to follow the algorithm's choice by):
+-- The record of a loop's automatic order (BHP-112:
+-- a debug log to follow the algorithm's choice by):
 -- one debug entry "route.order" when the group's order (or how it was
 -- chosen) is not the one worked out last for it in this window, or when
 -- 「おすすめの順に並べ直す」 was pressed (model.autoOrder) — not at each
@@ -1964,7 +1975,7 @@ end
 -- orderBy and the record's fields (dir: how the way it runs was set; ms:
 -- the count's real time). Returns whether it wrote one. A BHP group's
 -- order by the metres while its costs are still to come is not given
--- here (routeInfo, BUG.md BHP-113).
+-- here (routeInfo, BHP-113).
 function model.noteOrder(m, g, ev, orderBy)
 	if type(m) ~= "table" or type(g) ~= "table" or type(ev) ~= "table" then return false end
 	m.orderSeen = m.orderSeen or {}
@@ -2014,7 +2025,7 @@ function model.routeInfo(m, g)
 		-- how a loop's automatic order was chosen (route.evalRecord; nil
 		-- for an out-and-back and a fixed order)
 		orderEval = kept.orderEval,
-		-- each line's platforms' record (the e2e's paths, spec 5.8; BUG.md
+		-- each line's platforms' record (the e2e's paths, spec 5.8;
 		-- BHP-103: it was worked out and kept, not handed on)
 		platformChoice = kept.platformChoice }
 end
@@ -2107,7 +2118,7 @@ end
 
 -- The track the planner lays where it lays any (spec 5.6, 11.12): with the
 -- catenary from 1910 (track.want), or before that when the tram consist
--- chosen needs it (the user, 2026-12-03: the catenary is put up unasked where
+-- chosen needs it (the catenary is put up unasked where
 -- it is needed and missing). A line row's buttons put the catenary on track
 -- that has none only for such a consist (model.wireStreets), not by the year.
 function model.trackWanted(m)
@@ -2158,8 +2169,8 @@ model.DEPOT_SNAP = 80
 -- (model.searchBhp's missWhy): the lane graph or the costs not made.
 model.UNREAD_WAY = { noGraph = true, noCosts = true }
 
--- The track a tram group needs besides its lines' streets (the user's
--- decisions: track to the tram depot, and where an out-and-back turns back):
+-- The track a tram group needs besides its lines' streets
+-- (track to the tram depot, and where an out-and-back turns back):
 --   r: the tram router (roads.router); at: the hub's point { x, y, snap,
 --     name, turn = false for a station the buses stop at, whose own streets
 --     are where the trams turn [推測] }; order: the stops after the hub
@@ -2186,8 +2197,8 @@ model.UNREAD_WAY = { noGraph = true, noCosts = true }
 -- entries were looked for among all its nodes near it) }. A loop of either kind runs through the hub and does
 -- not turn back. An end at a terminal (a stop with terminal = true, read
 -- from the game as a bus station; the hub with turn = false) is not
--- looked at: the trams turn inside it, on its own streets (the user's
--- play, 2026-12-09: an out-and-back to a terminal with one way in ran with
+-- looked at: the trams turn inside it, on its own streets (in a
+-- played game an out-and-back to a terminal with one way in ran with
 -- no warning from the game, spec 5.6, 11.33), so it gets no turn track
 -- and no warning.
 function model.extras(m, g, r, at, order, lineWays, legs)
@@ -2426,7 +2437,7 @@ function model.lineTramLegs(m, g, k)
 end
 
 -- What a built tram group's section and the map tell of its track while
--- nobody has touched it (the user, 2026-11-30: a group just opened is a line
+-- nobody has touched it (a group just opened is a line
 -- already built, so "streets without track" told nothing, and the "could not
 -- be laid" row was to be put right). The planner does not build a built group
 -- again, so no street of it is one it failed to lay unless a build in this
@@ -2659,7 +2670,7 @@ end
 -- streets and the extras (model.extras: to the depot, to turn back). A
 -- built group nothing changed on gets neither track nor catenary from
 -- another group's build: the button tells none and it would be paid
--- (spec 5.6, 11.60, BUG.md BHP-120). The lines start at the hub's bus stop
+-- (spec 5.6, 11.60, BHP-120). The lines start at the hub's bus stop
 -- (hubGroup, placed by then): the ways start there, not at the station the
 -- map shows. The stops keep the order the lines get (model.orders). Main
 -- thread only.
@@ -2871,7 +2882,7 @@ function model.orderDist(m, g, hub, stops, ot)
 	local function way(a, b) return r.way(pt(a), pt(b)) end
 	-- the order: the same both ways (a loop runs both directions), so the
 	-- mean of the two ways where a street is one-way. The second value: no
-	-- way either way, the straight line guessed (the order's record, BUG.md
+	-- way either way, the straight line guessed (the order's record,
 	-- BHP-112)
 	local function metres(a, b)
 		local w1, w2 = way(a, b), way(b, a)
@@ -2941,12 +2952,12 @@ compute = function(m, g, hub, stops, key)
 		end
 	else
 		local ev
-		-- (the count's real time, BUG.md BHP-113: getApplicationTime does
-		-- not move within a frame [計測 E-20261216-bhp-order])
+		-- (the count's real time, BHP-113: getApplicationTime does
+		-- not move within a frame [計測])
 		local watch = read.stopwatch and read.stopwatch() or function() return nil end
 		info.orders, ev = route.orders(g.kind, hub, stops, both)
 		local orderMs = watch()
-		-- how a loop's order was chosen (BUG.md BHP-112): paths' orderEval,
+		-- how a loop's order was chosen (BHP-112): paths' orderEval,
 		-- and the record when it changed
 		info.orderEval = route.evalRecord(ev)
 		if info.orderEval then
@@ -2954,7 +2965,7 @@ compute = function(m, g, hub, stops, key)
 			-- a BHP group whose costs are still to be worked out for these
 			-- stops is ordered by the streets' metres for now, and again in
 			-- the same frame once model.bhpOrderCosts has the table: only
-			-- that one is recorded (BUG.md BHP-113: each join wrote two)
+			-- that one is recorded (BHP-113: each join wrote two)
 			if not (info.orderBy == nil and model.bhpOrderPending(m, g, hub, stops)) then
 				model.noteOrder(m, g, info.orderEval, info.orderBy)
 			end
@@ -3058,13 +3069,13 @@ compute = function(m, g, hub, stops, key)
 		info.lengths[k] = L
 	end
 	-- what the map draws of the first line: every leg of its round, as the
-	-- loop always was, the out-and-back's way back too (spec 11.7, BUG.md
+	-- loop always was, the out-and-back's way back too (spec 11.7,
 	-- BHP-37: drawing it only to its far end, as when the way back was the
 	-- way out reversed, hid a tram's turn round a block, and a bus's way
 	-- back on the other side of the street); a group that does not stop at
 	-- the hub from its first stop.
 	-- Each leg ends where the map draws the mark (geometry.markAt: a
-	-- station hub's middle, the user's choice A, 2026-11-30), so the line meets
+	-- station hub's middle), so the line meets
 	-- its mark; the ways and lengths above are worked out from x, y
 	local function markPoint(p)
 		local x, y = geometry.markAt(p)
@@ -3268,7 +3279,7 @@ end
 -- has as many stops as the plan. Else from the vehicle nodes of every
 -- terminal of the stop (read.stopNodes), and each next leg from the node
 -- the leg before arrived at (a vehicle leaves a stop the way it came in).
--- A tram's is asked with TRAM alone (spec 5.5, 11.44, D-20261210-04: the base
+-- A tram's is asked with TRAM alone (spec 5.5, 11.44: the base
 -- game's point to point search is of no use for a tram line): BUS answered
 -- with streets the trams were not to take and U-turns no tram makes. A leg of
 -- a line with a gap in its track is "none".
@@ -3360,8 +3371,7 @@ end
 -- end of many, so one search a pair), each pair asked once of the game
 -- (read.findPath from one platform to one, mode ask), the cost the way's
 -- metres (its lanes' EdgeGeometry.length, read.findPath's length; the
--- game's way is not BHP's to weigh: bhp's choice 1 of the plan, as the
--- user spoke of distance), the one platform a stop with the least round
+-- game's way is not BHP's to weigh: the plan weighs distance), the one platform a stop with the least round
 -- (platforms.solve). When a pick is not greedy's every leg is put in
 -- place by the game's way between the picks (a leg with no way for any
 -- pair keeps greedy's). Fills pf (searches, ms, dpMs, round, greedy (m),
@@ -3393,7 +3403,7 @@ end
 -- The pairs one recalculation of the ways may ask the game for the
 -- standard bus groups' rounds (model.prepareWays' budget; spec 5.8, plan
 -- §4): the plan's 200 ms for opening (model.ROUTE_SEARCH_SLOW_MS) at the
--- measured median 0.10 ms a search (E-20261213-bhp-relaid3, Q3) is 2000;
+-- measured median 0.10 ms a search is 2000;
 -- half of it is left for the BHP groups' walks and the slow searches
 -- (1.76 ms the slowest measured): 1000. The lines past it keep greedy's
 -- platforms (why tooManyAll).
@@ -3531,8 +3541,8 @@ function model.legPlaces(legs, ents, n)
 end
 
 ------------------------------------------------------------------------
--- a built BHP group's legs off the plan's terminals (spec 11.47 R7, 5.3 of
--- the plan bhp_terminal_button_plan_20261213): drawn as the game's line
+-- a built BHP group's legs off the plan's terminals (spec 11.47 R7): drawn
+-- as the game's line
 -- runs them, through its waypoints
 ------------------------------------------------------------------------
 
@@ -3545,8 +3555,8 @@ end
 -- from its from-node to its to-node, the lane itself a step) to the next
 -- stop's terminal, each piece the base game's search (read.findPath,
 -- mode "BUS" or "TRAM") [推測: a vehicle runs terminal -> waypoint's lane
--- -> next terminal; E-20261213-bhp-termspike T7 recorded such ways]. The
--- user (2026-12-13): a terminal changed is a change of the line as it is, so
+-- -> next terminal; an e2e recorded such ways]. A
+-- terminal changed is a change of the line as it is, so
 -- BHP only reads it again (goal 3: the line as it runs now, a detour shown as
 -- it is). The other legs stay BHP's.
 -- Such a leg: { source = "line", steps, ms, depart, arrive (node text),
@@ -3740,7 +3750,7 @@ end
 
 ------------------------------------------------------------------------
 -- the ways of a "BHP" bus group on the lane graph (spec 5.5, 5.7 3・4・6,
--- 11.36, D-20261208-08): its legs are BHP's own search (lanes.lua) with
+-- 11.36): its legs are BHP's own search (lanes.lua) with
 -- the group's weights, built or not; a leg the graph does not reach is the
 -- search above's (bhpMiss)
 ------------------------------------------------------------------------
@@ -4493,14 +4503,13 @@ function model.bhpRound(m, g, seq, ents, ctx, legs, hubPick, per, found, pf)
 	pf.dpMs = (type(total) == "number" and type(searchMs) == "number") and total - searchMs or nil
 end
 
--- The platform each stop of a BHP line takes (spec 4.5 5・5b, 11.37,
--- D-20261210-07 and 追記 1): vl = model.searchBhp's ways of the line, stops
+-- The platform each stop of a BHP line takes (spec 4.5 5・5b, 11.37): vl = model.searchBhp's ways of the line, stops
 -- = its stops in order (route.lineStops: the hub first unless noHub; a
 -- stop with terminal = true is a bus terminal). Returns { [i] = { node
 -- (the platform's vehicle node key), from ("arrive": the leg in's;
 -- "depart": the leg out's, when the leg in is bhpMiss), alts ("station":
 -- the other passenger bus platforms of its own station; "none": a bus
--- terminal that is not the hub, D-20261210-07 追記 1) } or { why =
+-- terminal that is not the hub) } or { why =
 -- "noLeg" (neither leg is BHP's way: the game's platform) } }. The hub
 -- stop is left out when its legs were paired (vl.hub: 4.5 5, the build's
 -- hub); a hub with no pair is as any stop (4.5 5 の末尾), its alternatives
@@ -4532,7 +4541,7 @@ function model.stopPlatforms(vl, stops, noHub)
 end
 
 ------------------------------------------------------------------------
--- the made ways against the plan (BUG.md BHP-71)
+-- the made ways against the plan (BHP-71)
 ------------------------------------------------------------------------
 
 -- What an id in a way's edges is (model.stepEdges gives the entities of
@@ -4982,8 +4991,8 @@ local function lineKeys(m, g)
 end
 
 -- Whether the group's waypoints are BHP's planned ones: a BHP group
--- that is "new" or "changed" (spec 4.5 10, the answer A to 11.36's question
--- 2: a built one shows and counts the game line's own).
+-- that is "new" or "changed" (spec 4.5 10: a built one shows and counts
+-- the game line's own).
 function model.bhpPlanned(m, g)
 	return model.bhpRoute(g) and planMod.status(m.state, g) ~= "built"
 end
@@ -4995,7 +5004,7 @@ end
 -- the warn as model.planWaypoints says. A tram group's: the trams' graph,
 -- the game asked with TRAM; a leg that needs new track has none while it
 -- lies not (why "newTrack": the game has no way there to set BHP's against
--- yet, D-20261212-22 の 1 = A), and one the game has no TRAM way for is why
+-- yet), and one the game has no TRAM way for is why
 -- "noEngineWay" (spec 4.5 2). At the build the track lies: every leg of
 -- BHP's is asked. Main thread.
 local function workOutWaypoints(m, g, vl, at, k)
@@ -5144,7 +5153,7 @@ local OFF_WAY = { capped = true, noEngine = true, noPath = true, noEngineWay = t
 --   a BHP group's first line (model.bhpRoute: a bus group's on "BHP", any
 --     tram group's), and a loop both ways'
 --     second line from its own BHP way (the reverse order searched by
---     5.7, every leg set against the engine, spec 4.5 6, 11.37, BUG.md
+--     5.7, every leg set against the engine, spec 4.5 6, 11.37,
 --     BHP-76): { mode = "replace",
 --     legs (waypoints.leg's answers by leg: each stop gets its leg's in
 --     place of all it had), count, asks, ms }, worked out again now on
@@ -5165,7 +5174,7 @@ local OFF_WAY = { capped = true, noEngine = true, noPath = true, noEngineWay = t
 -- answer has hub = { stop = 1 (the line's first stop), node (the platform
 -- picked: its vehicle node's key, lanes.nodeKey), terminal, same (the
 -- keys of the platforms of the same way; nil: not told), how } (spec 4.5
--- 5, 5.7 4, D-20261208-08 追記 4: the build's hub stop; the second line's
+-- 5, 5.7 4: the build's hub stop; the second line's
 -- picked on its own ways, the other way round). A BHP line's answer has
 -- platforms = model.stopPlatforms' (every other stop on the platform its
 -- BHP way arrives at, spec 4.5 5b, 11.37; the second line's by its own
@@ -5287,10 +5296,10 @@ end
 -- the build sends; model.searchLine with opts.round, not from the game's
 -- line: the build makes it anew), and a row a stop { node (the platform
 -- its leg in arrives at, else its leg out leaves from), alts = "station"
--- (the hub too: its station's, D-20261129-12; a bus terminal not the hub
+-- (the hub too: its station's; a bus terminal not the hub
 -- too, as before) } or { why = "noLeg" }; makeLine puts them in place of
 -- getBestLineAssignment's, also on a line that keeps the line manager's
--- waypoints (the user's answer A: no exception). nil with "greedy" (the
+-- waypoints (no exception). nil with "greedy" (the
 -- game's as before 11.49), for a BHP group, a tram group, no stops or no
 -- leg the game's search answered.
 -- Main thread (the game's search).
@@ -5357,8 +5366,8 @@ end
 -- stop's platforms with it, but the stop's two stations change places in
 -- their group [計測 2026-12-13: 8998:1 of station 1 -> 9177:1 of station 0,
 -- and so each of the stops read], so the station's number would name the
--- platform across the street, where no lane goes the planned way (BUG.md
--- BHP-95). No way is searched again (spec 4.5 【補った点 31】). A leg whose
+-- platform across the street, where no lane goes the planned way
+-- (BHP-95). No way is searched again (spec 4.5 【補った点 31】). A leg whose
 -- lanes are not found has no steps. relaid: how many of the line's streets
 -- have a new id. nil when the plan has no such line. Main thread.
 function model.relaidWays(m, plan, k)
@@ -5647,7 +5656,7 @@ local function lineOff(m, made, r)
 end
 
 -- What is to be put right on a tram line just made, before its vehicles
--- are bought (spec 4.5 9b, 11.44; the user, D-20261212-22 の 2 = A: waypoints
+-- are bought (spec 4.5 9b, 11.44: waypoints
 -- are added and the line put right once more; if it still differs, that is
 -- only recorded; game_build.run's ctx.refixFor): r = lineOff's. Returns { wp
 -- (what makeLine takes, nil: nothing to send), refix (the row's: { sent, legs
@@ -6176,13 +6185,13 @@ end
 -- the other lines along their streets (spec 11.29 2)
 ------------------------------------------------------------------------
 
--- The player's bus and tram lines that are no group's (the user's choice B: not
+-- The player's bus and tram lines that are no group's (not
 -- drawn on the stops tab, along the streets on the lines tab; the first
 -- spec's "手で引いた路線＝灰色の細い線（触らない）"): { { line, info
 -- (read.lines'), mode ("bus" / "tram", present.lineMode), groups (its stops'
 -- station groups in order), key (what its ways are kept by: mode, line,
--- groups) } }, by line id. Trains, ships and planes are not drawn (bhp's
--- choice: the map is the buses' and trams'). Pure Lua: the map's draw asks
+-- groups) } }, by line id. Trains, ships and planes are not drawn (the
+-- map is the buses' and trams'). Pure Lua: the map's draw asks
 -- it.
 function model.otherLines(m)
 	local out = {}
@@ -6266,7 +6275,7 @@ end
 -- (roads.stepsWay), edges, source } }, a leg on the streets only (the base
 -- game's search found it: "vanilla"; a tram line's with TRAM alone, spec 3.3
 -- 【補った点 14】). A leg with no way found, or not asked, is not drawn: no straight
--- line across the streets (the user: a straight line that ignores the streets
+-- line across the streets (a straight line that ignores the streets
 -- is not wanted). A stop whose place was not read ends no leg. {} on the
 -- stops tab.
 function model.otherLineDraws(m)
@@ -6300,7 +6309,7 @@ function model.otherLineDraws(m)
 end
 
 ------------------------------------------------------------------------
--- one-way streets (spec 11.28, D-20261208-10)
+-- one-way streets (spec 11.28)
 ------------------------------------------------------------------------
 
 -- The one-way streets of the group's first line (oneway.blockers): the
@@ -6329,9 +6338,9 @@ function model.oneWay(m, g)
 end
 
 -- Whether "両回りループ" cannot be chosen for the group: its first line runs
--- on a one-way street (the user's answer to question 1, A: any one-way
+-- on a one-way street (any one-way
 -- street of the legs or the waypoints). A group that is a loop both ways
--- already keeps it, the button grey (bhp's choice); the player turns it
+-- already keeps it, the button grey; the player turns it
 -- into a loop one way by pressing that.
 function model.kindBlocked(m, g)
 	return #model.oneWay(m, g) > 0
@@ -6340,13 +6349,13 @@ end
 -- The kind buttons the group cannot take now, { [value] = reason }, nil
 -- when none (the card's segment draws them grey, BHP-61; setKind and the
 -- e2e's kind refuse them):
--- - both loops while the group is short of stops for one (spec 11.38, the
---   user: the loop buttons should be disabled then;
+-- - both loops while the group is short of stops for one (spec 11.38: the
+--   loop buttons are disabled then;
 --   plan.loopNeed). A group that is a loop already keeps it, grey; the
 --   player turns it into an out-and-back by pressing that.
 -- - the loop both ways on a one-way street (spec 11.28, kindBlocked).
 -- Both on the loop both ways: the stops' reason first (adding stops is
--- the first thing to do; bhp's choice), the one-way one under it, so the
+-- the first thing to do), the one-way one under it, so the
 -- sentence on the yellow streets its hover draws stays.
 function model.kindRefused(m, g)
 	if type(m) ~= "table" or type(g) ~= "table" then return nil end
@@ -6381,11 +6390,10 @@ function model.needStops(m)
 end
 
 -- The one-way streets the lines tab's map draws now, and its legend names
--- (the user, 2026-12-09, during a test play: only while the mouse is on the
+-- (during a test play: only while the mouse is on the
 -- 両回りループ button): those of the group whose button it is on
 -- (m.onewayHover, controls.kindHover; model.oneWay), the current group or
--- not (the user's choice (a), 2026-12-09: the button's tooltip says they are
--- shown); none on the stops tab or with the mouse off every button. Sorted
+-- not (the button's tooltip says they are shown); none on the stops tab or with the mouse off every button. Sorted
 -- ids.
 function model.onewayDrawn(m)
 	if type(m) ~= "table" or m.tab == "stops" or type(m.state) ~= "table" then return {} end
@@ -6439,8 +6447,8 @@ function model.refreshTrams(m)
 	m.tramYear = m.year
 end
 
--- The list of a kind none of which runs in the game (spec 11.59,
--- D-20261217-02): the quietest model on sale as its one row, and the models
+-- The list of a kind none of which runs in the game (spec 11.59):
+-- the quietest model on sale as its one row, and the models
 -- it was picked from, the quietest first; {} and nil with none on sale, or
 -- when the models could not be read (a part of them may lack the quietest).
 local function saleList(m, kind, info)
@@ -6504,7 +6512,7 @@ refreshConsistsNow = function(m, force)
 		byLine[v.line] = byLine[v.line] or {}
 		table.insert(byLine[v.line], v)
 	end
-	-- the town's groups by their number (the user: the lower number first)
+	-- the town's groups by their number (the lower number first)
 	local groups = {}
 	for _, g in ipairs(m.state and m.state.groups or {}) do groups[#groups + 1] = g end
 	table.sort(groups, function(a, b) return (tonumber(a.id) or 0) < (tonumber(b.id) or 0) end)
@@ -6755,7 +6763,7 @@ end
 
 -- The sentence of what was done last (tab: the tab it was done in, by
 -- default the open one; the build's in the lines tab, placing's in the
--- stops tab), by kind (D-20261208-06 10: no sentence row under the tabs
+-- stops tab), by kind (no sentence row under the tabs
 -- any more; spec 6.3):
 --   "edit" (the default): an edit's answer (Undo's history); not shown.
 --   "progress": a press still running; shown as the label of the button
@@ -6765,8 +6773,7 @@ end
 --   "done": a press that ended as asked; not shown (the build's cost goes
 --     on its button, model.builtLabel).
 --   "fail", "partial": a press that did nothing, or only part of it;
---     shown in base's dialog with "閉じる" only (D-20261208-06 追記 2 の 1
---     = A): m.dialog { kind, text, tab, seq }, a new seq each time, which
+--     shown in base's dialog with "閉じる" only: m.dialog { kind, text, tab, seq }, a new seq each time, which
 --     the window opens once (ui.lua showDialog).
 -- m.message (the e2e's state.message) keeps the sentence of every kind.
 model.SAY_KINDS = { edit = true, progress = true, done = true, fail = true, partial = true }
@@ -6787,7 +6794,7 @@ function model.say(m, text, tab, kind)
 end
 
 -- The label of the "路線を作る" button once a build ended, until the next
--- change (D-20261208-06 追記 2 の 2): "作成済み（$n）" with what the build
+-- change: "作成済み（$n）" with what the build
 -- cost, "作成済み" when the money could not be read. nil when there is
 -- none (no build since the last change).
 function model.builtLabel(m)
@@ -6856,20 +6863,26 @@ function model.act(m, label, fn, op)
 	-- the state before and taken away before it is saved, so neither the
 	-- save nor the Undo history has it
 	local first = model.firstMode(m)
+	-- whether that group's kind follows its stops (spec 11.64: a town with
+	-- no lines), given and taken away as firstMode
+	local firstAuto = not model.hasLines(m)
 	-- the last route chosen, for a group the change makes (plan.newRoute):
 	-- given and taken away as firstMode, kept by the window (m.routeLast)
 	-- where a stop that comes into a line goes, whatever change brings it
 	-- (plan.tidyOrders), and what was worked out for it
 	local puts = {}
+	-- the kinds the change set by itself (plan.autoKind), for the trace
+	local kinds = {}
 	local changed = planMod.commit(m.history, m.state, label, function(st)
-		st.firstMode, st.routeLast = first, m.routeLast
+		st.firstMode, st.routeLast, st.firstAuto, st.kindLog = first, m.routeLast, firstAuto, kinds
 		st.placeOf = function(g, others, s) return placeFor(m, puts, g, others, s) end
 		local ok, r = pcall(fn, st)
-		st.firstMode, st.routeLast, st.placeOf = nil, nil, nil
+		st.firstMode, st.routeLast, st.placeOf, st.firstAuto, st.kindLog = nil, nil, nil, nil, nil
 		if not ok then error(r, 0) end
 		return r
 	end)
 	if changed then
+		traceAutoKinds(kinds, op or "edit")
 		-- a place still to be set is the last edit's only
 		model.closeInserts(m, "edited")
 		model.noteInserts(m, puts)
@@ -6903,7 +6916,7 @@ local function groupLabel(m, gid)
 end
 
 -- Where stop s goes into group g's line, the game's order of others kept
--- (route.insertEval; BUG.md BHP-115): the place that adds least by what the
+-- (route.insertEval; BHP-115): the place that adds least by what the
 -- automatic order weighs (model.orderDist): BHP's costs (t, made by
 -- model.fillOrderCosts) or the streets' metres (t nil, or with no costs).
 -- watch: a stopwatch started before. Returns the place and the record:
@@ -7078,7 +7091,7 @@ end
 
 -- A hub candidate's square on the lines tab's map: a terminal's makes the
 -- terminal itself the hub. A train station is shown on the map but is no
--- hub to choose (the user, 2026-11-30; 783d407 made its square choose the
+-- hub to choose (783d407 made its square choose the
 -- stop near it): nothing changes, false. The list's 1 and 2 still choose a
 -- train station's stop or street stop at open (model.defaultHub, sync).
 function model.pickStation(m, c)
@@ -7215,7 +7228,7 @@ local function applyColor(m, gid, rgb, ingame)
 	m.mapRev = (m.mapRev or 0) + 1
 end
 
--- The swatch's colour chooser (the user's plan A, 2026-12-05: a click on the
+-- The swatch's colour chooser (a click on the
 -- colour square opens a colour chooser): group gid takes colour rgb ({r, g,
 -- b} or a Vec3f, 0..1). No Undo step and no change to build (the colour is no
 -- part of the signature, so the frame and the build button stay as they
@@ -7270,8 +7283,8 @@ end
 -- while the game has not answered (model.syncColors)
 model.COLOR_WAIT = 5
 
--- Colours changed in the game (the line window, the Line Manager; the
--- user: a change made there shows at once on coming back):
+-- Colours changed in the game (the line window, the Line Manager: a
+-- change made there shows at once on coming back):
 -- model.refreshLive (every 2 s) reads the colour of each built group's
 -- lines. A line whose colour differs from what the last read saw (for the
 -- first line of a group read for the first time: from the group's own) was
@@ -7342,8 +7355,8 @@ function model.dropStop(m, gid, stopId, ontoId)
 end
 
 function model.autoOrder(m, gid)
-	-- the order worked out next is recorded whatever it was before (BUG.md
-	-- BHP-112: model.noteOrder). Set before the change, as the change may
+	-- the order worked out next is recorded whatever it was before
+	-- (BHP-112: model.noteOrder). Set before the change, as the change may
 	-- work it out at once (standard groups' legs, markAutoCustom)
 	m.orderForce = m.orderForce or {}
 	m.orderForce[gid] = true
@@ -7358,7 +7371,7 @@ end
 -- excluded marks and the town's stops stay (plan.changeOption). Choosing
 -- the option the plan has places it again when stops were excluded since:
 -- the option then has other stops in their place. Lines in the game do not
--- stop it (D-20261129-25: stops are added where the town lacks them); the
+-- stop it (stops are added where the town lacks them); the
 -- new stops join no group then.
 function model.changeOption(m, i)
 	model.refreshOptions(m)
@@ -7384,7 +7397,7 @@ end
 local reapply
 
 -- The saved option placed again at open, as its button would place it
--- (BHP-55, the user: the plan was not worked out again at open). The open
+-- (BHP-55: the plan was not worked out again at open). The open
 -- works the options out from the town as it is now, but a saved plan's new
 -- stops not placed yet are where the options put them when the plan was
 -- saved: before, only pressing the option's button (the same one again) moved
@@ -7434,11 +7447,13 @@ reapply = function(m, from)
 	for _, s in ipairs(loose()) do before[s.id] = { x = s.x, y = s.y } end
 	local nBefore = #loose()
 	-- as model.act gives it to the plan (plan.pruneEmpty's first group)
-	st.firstMode, st.routeLast = model.firstMode(m), m.routeLast
+	local kinds = {}
+	st.firstMode, st.routeLast, st.firstAuto, st.kindLog = model.firstMode(m), m.routeLast, not model.hasLines(m), kinds
 	local ok, r = pcall(planMod.changeOption, st, i, placedFor(m, i), planStops(m),
 		function(k) return stopName(m.snap, k) end, model.hasLines(m))
-	st.firstMode, st.routeLast = nil, nil
+	st.firstMode, st.routeLast, st.firstAuto, st.kindLog = nil, nil, nil, nil
 	if not ok then error(r, 0) end
+	traceAutoKinds(kinds, from)
 	local after = loose()
 	local kept = 0
 	for _, s in ipairs(after) do
@@ -7470,7 +7485,7 @@ function model.lostPlanned(m)
 end
 
 -- The stops to place whose street went while the window is open, placed
--- again (spec 3.3 2026-12-12, the user: the places should be looked for again
+-- again (spec 3.3: the places should be looked for again
 -- when that happens, by the same algorithm, as opening again does): the
 -- chosen option worked out from the streets as they are (the candidates read
 -- with them, reloadStreets) and placed as the open places it (reapply,
@@ -8031,7 +8046,7 @@ end
 
 -- The stops tab's button: places the plan's stops that are not in the game
 -- (game_build.placeAll), and the hub's stop; no line is made, no vehicle
--- bought (D-20261129-25). The window stays on the stops tab (the result is
+-- bought. The window stays on the stops tab (the result is
 -- said there); what was placed cannot be undone, so the history before it
 -- goes, as after a build.
 function model.placeStops(m, buildMod, refresh)
@@ -8124,7 +8139,7 @@ function model.toBuyOf(m, g)
 end
 
 -- The values of a group's section that the build would change, shown in
--- orange (spec 3.6, 11.8; the user, 2026-12-02: a changed number is orange),
+-- orange (spec 3.6, 11.8: a changed number is orange),
 -- in this order: "stops" (its number), "length" (the route: any change the
 -- "changed" status counts), "veh" (the build buys vehicles for it: the kind
 -- turned both ways while its first line runs some, 11.11), "mode", "kind",
@@ -8233,7 +8248,7 @@ function model.lineRows(m, g)
 		end
 		local common = busy and "busy" or (modeChanged and "mode") or (not row and "empty") or nil
 		-- the streets the buttons put the catenary on before they buy (spec
-		-- 3.7, 11.12: the user, 2026-12-03: the catenary is put up unasked where it
+		-- 3.7, 11.12: the catenary is put up unasked where it
 		-- is needed and missing). A changed group counts its new route, not the
 		-- line that runs (11.11): the buttons would pay for streets no tram
 		-- runs on yet, so they wait for the build, which puts it up
@@ -8241,7 +8256,7 @@ function model.lineRows(m, g)
 		local noWire = not common and r.wire > 0 and not planMod.routeBuilt(m.state, g)
 		-- the consist chosen the quietest on sale (none the lists take runs)
 		-- and vehicles on the line: a line only a monorail runs on; nothing
-		-- is added beside it, as before spec 11.59 (D-20261203-02). A line
+		-- is added beside it, as before spec 11.59. A line
 		-- with no vehicle gets its first
 		local addWhy = common or (row.quietest and all > 0 and "empty") or (noWire and "nowire") or nil
 		r.add = { disabled = addWhy ~= nil, why = addWhy }
@@ -8325,7 +8340,7 @@ function model.groupNames(m, g)
 	return out
 end
 -- The group name's tooltip: new and changed, the state's sentence and the
--- names under it; built, the names alone (the user, 2026-12-12: "作成済み"
+-- names under it; built, the names alone ("作成済み"
 -- read odd, the state is the frame's colour), and nil (no tooltip) when no
 -- name is read.
 function model.nameTip(m, g)
@@ -8722,8 +8737,8 @@ function model.vehicles(m, g)
 	for k, line in ipairs(g.lines or {}) do
 		for _, v in ipairs(read.lineVehicles(line)) do
 			-- no direction word on the vehicle: each list is under its own
-			-- line's row since 68e598b, which names the direction (the user,
-			-- 2026-12-09: the direction on every row had no use)
+			-- line's row since 68e598b, which names the direction (the
+			-- direction on every row had no use)
 			-- the line's number in the group (model.toBuy counts per line)
 			v.k = k
 			-- the row prints these, so only numbers get there (BHP-2)
@@ -8747,7 +8762,7 @@ model.HUB_ROW = "hub"
 -- station group, its first place on the line; spec 3.6 11b 5, 9.2-2: the
 -- list's i-th row is no longer the line's i-th stop once a list is
 -- turned or changed), so a changed group's stops still on the game's
--- lines keep the game's numbers too (D-20261208-06 10 item 7). A loop
+-- lines keep the game's numbers too. A loop
 -- both ways runs two lines, one each way, and a stop has people waiting
 -- on both, so the two are added; an out-and-back and a loop one way have
 -- one line (an out-and-back's way back is the same stops: their first
@@ -8936,7 +8951,7 @@ local function waypointKeyOf(key, w)
 end
 
 -- The stop list's numbers as the game's 3D view numbers the line's stops
--- (spec 3.3, 3.6, 11.29 1; the user: the hub is 1, so the stops start at 2,
+-- (spec 3.3, 3.6, 11.29 1: the hub is 1, so the stops start at 2,
 -- the hub stays H, waypoints counted, as in the 3D view):
 -- stop id -> n for the stops of the list (model.orderIds), n = the stops
 -- before its first stop on the line + the waypoints after them + 1, as
@@ -9013,8 +9028,8 @@ end
 -- whose waypoints the stop list shows (spec 3.6, 11.30 "出す通過点"): {
 -- [visit j] = true } for the first visit of each station group, as the
 -- numbers count them (11.29 1). Not an out-and-back's far end: its
--- waypoints are the way back (bhp's choice after the user's no for
--- the way back); a second visit of a station group (a loop that stops there
+-- waypoints are the way back (the way back's are not
+-- listed); a second visit of a station group (a loop that stops there
 -- twice, or an out-and-back's way back) is not its first. The kind is the
 -- one the game's line was built as (g.built), the shape of the line read.
 -- (firstVisits: the same on a list of station groups, for a game line
@@ -9287,12 +9302,12 @@ local function groupWaypoints(m, g)
 	return out, rows
 end
 
--- The stop list's waypoint rows (spec 3.6, 11.30; the user, 2026-12-09:
+-- The stop list's waypoint rows (spec 3.6, 11.30:
 -- folding the waypoints up was harder to read than listing them, so one
 -- numbered row each right under the stop before them): { [stop (model.HUB_ROW
 -- or a stop id)] = { the groupWaypoints entries under that stop's row, in the
 -- order drawn } }. Only the first line's (an out-and-back's way out, a loop
--- both ways' first line: the user's no for the others).
+-- both ways' first line: not the others).
 function model.waypointListRows(m, g)
 	local _, rows = groupWaypoints(m, g)
 	return rows or {}
@@ -9309,9 +9324,8 @@ function model.waypointAt(m, g, stop, index)
 end
 
 -- The waypoints of the group's game lines as marks on the lines tab's map
--- (the user, 2026-12-09: the waypoints in the stop list, to be deleted there;
--- and bhp's proposal the user agreed to: marks on the map too, removed one by
--- one): the groupWaypoints entries whose place was read, with x, y
+-- (the waypoints in the stop list, to be deleted there;
+-- and marks on the map too, removed one by one): the groupWaypoints entries whose place was read, with x, y
 -- (geometry.waypointAt) and hot (its list row has the mouse: m.wpHover,
 -- controls.wpRowHover). n: the number its list row has (spec 11.30; nil for
 -- one of no row or one the build takes off), drawn in the mark whether the
@@ -9333,7 +9347,7 @@ function model.waypointMarks(m, g)
 end
 
 -- The groups whose waypoints the lines tab's map marks: the current one
--- only, built (bhp's choice: the marks are base's neutral grey, with no
+-- only, built (the marks are base's neutral grey, with no
 -- group colour to tell whose they are, and the other groups' lines are
 -- drawn darker as not the ones worked on), or a BHP group not built yet
 -- whose marks are BHP's planned ones (model.waypointsPlanned, spec 3.6
@@ -9410,8 +9424,8 @@ function model.waypointStopName(m, g, e)
 	return s and s.name or e.name or e.key
 end
 
--- One waypoint taken off the game's line at once (spec 3.3, 3.6, 11.48;
--- the user, 2026-12-13, D-20261213-08: a deletion only planned has no use):
+-- One waypoint taken off the game's line at once (spec 3.3, 3.6, 11.48:
+-- a deletion only planned has no use):
 -- the stop list's waypoint row's × and the map mark's "この通過点を削除" (the
 -- same function), any group's, Vanilla, BHP or tram, built or changed, the
 -- current one or not. sel: the waypoint pressed, { line (k), visit (j), q,
@@ -9423,7 +9437,7 @@ end
 -- (model.refreshLive: this runs on the main thread, a click or the
 -- command's answer) and refresh() draws. The plan is not changed: no Undo
 -- step, the status and g.built as they were (the line read again, as a
--- turn of the terminal, D-20261213-06; bhp's 追記 1 (1): no Undo, no
+-- turn of the terminal: no Undo, no
 -- confirmation). m.wpDelete: the last one sent or not sent, { group, line
 -- (the entity), k, stop (j), q, wp, state ("sent", "done", "refused",
 -- "error", "gone", "noLine"), at }. A failure but gone: one warn (read.log,
@@ -9515,8 +9529,8 @@ function model.dropWaypoint(m, buildMod, gid, sel, refresh)
 	return true, nil
 end
 
--- Whether model.refreshLive reads the streets again for a group (BUG.md
--- BHP-109, BHP-111, spec 11.50): a built tram group (BHP's mark or not,
+-- Whether model.refreshLive reads the streets again for a group
+-- (BHP-109, BHP-111, spec 11.50): a built tram group (BHP's mark or not,
 -- Custom or Standard: a Standard one's TRAM answers, m.vlines, are keyed
 -- without the streets, so the old answer stayed until the planner was
 -- opened again, BHP-111; a bus group never) whose game
@@ -9552,7 +9566,7 @@ end
 -- What the window shows of the running game (vehicles and waiting people of
 -- the built groups), read here and kept in m.live. The window's recipes
 -- only read m.live: they also run on react's worker threads, where game
--- calls are not safe (remote probe KNOWN_BEHAVIOR.md). Call this on the
+-- calls are not safe. Call this on the
 -- main thread (react.enqueueJoin, a click, ui.open). Returns a short text
 -- that changes when a built group or its number of vehicles changes, a
 -- line's warning or name changes, or a tram depot comes or goes for a
@@ -9629,7 +9643,7 @@ function model.refreshLive(m, buildMod)
 			for _, x in ipairs(wsig) do sig[#sig + 1] = x end
 			live.warnings[g.id] = warns
 			-- a path problem new on a built tram line, BHP's mark or not
-			-- (BUG.md BHP-109, BHP-111): its track taken off with the window
+			-- (BHP-109, BHP-111): its track taken off with the window
 			-- open, the streets read again below, so its cut legs and its
 			-- TRAM answers (a Standard line's) are worked out on them
 			if model.cutReadDue(m, g, warns, cutFirst) then cutDue[#cutDue + 1] = g.id end
@@ -9721,7 +9735,7 @@ function model.refreshLive(m, buildMod)
 				sig[#sig + 1] = "q" .. line .. ":" .. (f and (f > 0 and "v" or "0") or "")
 			end
 			-- a tram group with lines: whether a tram depot reaches its line
-			-- (the user's decision D: say so and wait). Whatever it runs
+			-- (say so and wait). Whatever it runs
 			-- (11.11: a group with lines keeps no planned number to fall
 			-- short of). Searched at most every DEPOT_EVERY seconds: a
 			-- search may be costly [推測], and a depot is not built in a moment
@@ -9742,7 +9756,7 @@ function model.refreshLive(m, buildMod)
 		end
 	end
 	-- the streets and the ways on them read again for a cut new since the
-	-- last read (BUG.md BHP-109; spec 11.50): as at open, the streets, the
+	-- last read (BHP-109; spec 11.50): as at open, the streets, the
 	-- lanes with them (model.reloadStreets) and the ways (model.prepareWays).
 	-- Not while a build or a purchase runs: it reads them itself between
 	-- its steps, and the next read with the same problem does not ask again
@@ -9829,9 +9843,9 @@ function model.refreshLive(m, buildMod)
 end
 
 -- The line rows' numbers (the frequency, the occupancy) are drawn again
--- for themselves at most this often (s, the application's time; BUG.md
+-- for themselves at most this often (s, the application's time;
 -- BHP-116). One redraw is the whole window's and the map's, about 20 ms
--- of Lua with 5 groups [計測 E-20261216-bhp-shots].
+-- of Lua with 5 groups [計測].
 model.ROWS_EVERY = 10
 
 -- The numbers the line rows show of m.live, as one text: each line's
@@ -10042,7 +10056,7 @@ end
 
 -- 【仮】 a field's legs on one row at most, then the next row (spec 11.40 5).
 -- 4, not 8: at 7 legs a row a leg's column was 25 UI px and its "100%" was
--- cut, small and large (BHP-83) [計測 E-20261211-bhp-occ3s0 A27, B13]; 4
+-- cut, small and large (BHP-83) [計測]; 4
 -- leave some 65 (section.recordCellWidth), past "100%" at large (47
 -- estimated) [ソース: tests "BHP-83"]
 model.RECORD_LEGS_PER_ROW_PROVISIONAL = 4
@@ -10232,8 +10246,8 @@ function model.recordRows(m, g, k)
 end
 
 ------------------------------------------------------------------------
--- the warnings' record (the logging policy, D-20261209-14: "プレイヤーに注
--- 意・警告を出したとき、その判定のもとの値")
+-- the warnings' record (the logging policy: when the player is warned,
+-- the values the warning was judged on)
 ------------------------------------------------------------------------
 
 -- What a group is warned of now, and the values the warnings come from:
@@ -10431,7 +10445,7 @@ end
 -- (model.track's missingTurns, { {key, name} }) that its section warns
 -- of. A built group whose lines have a path (no model.noPath) runs in the
 -- game already: the trams turn back somewhere the planner did not find
--- (the user's play, 2026-12-09: nothing was wrong with the line), so it is
+-- (in a played game nothing was wrong with the line), so it is
 -- not warned of (spec 5.6, 11.33). A group not built or changed is: the
 -- warning says where the build lays no track to turn back. Nor is a built
 -- one left out whose line BHP made by its own way (spec 5.6 11.44).
@@ -10478,7 +10492,7 @@ end
 
 -- The game's problems that are a leg without a path (present.lineLegs'
 -- problem): only these make a cut leg (spec 3.3; the alternatives' too,
--- bhp's choice A, 11.50 補った点 21).
+-- 11.50 補った点 21).
 model.CUT_PROBLEMS = { noPath = true, noPathFromAlternative = true, noPathToAlternative = true }
 
 -- The BHP leg each leg of a game line is (spec 3.3, 11.50 補った点 6), by
@@ -10567,8 +10581,8 @@ local function matchedLegs(m, g)
 	return out, seqs, info
 end
 
--- A built tram group's legs whose track is cut (spec 3.3, 4.5, 11.50; the
--- user, 2026-12-15: show where the track is missing): a group
+-- A built tram group's legs whose track is cut (spec 3.3, 4.5, 11.50:
+-- show where the track is missing): a group
 -- built and unchanged with BHP's mark (markedLine), a leg the game tells
 -- a path problem of (model.CUT_PROBLEMS) that is a leg of BHP's own way
 -- found ("bhp", or "lineBhp" between the game's terminals; not bhpMiss)
@@ -10595,7 +10609,7 @@ function model.trackCut(m, g)
 				local streets = {}
 				for _, id in ipairs(lg.newTrack) do
 					-- (a street of newTrack that has track in the streets read
-					-- now is none: the build laid it, BUG.md BHP-108; one not
+					-- now is none: the build laid it, BHP-108; one not
 					-- read stays, as the way said)
 					local e = type(m.streetById) == "table" and m.streetById[id] or nil
 					if not (type(e) == "table" and track.satisfies(e.track or "none", "plain")) then
@@ -10624,7 +10638,7 @@ function model.trackCut(m, g)
 end
 
 -- Whether the build can rewrite a built marked tram group's lines on the
--- game line's platforms of now (spec 4.5, 11.50; bhp's decision 2026-12-15,
+-- game line's platforms of now (spec 4.5, 11.50,
 -- so a stop the player put in the line is not taken off and a way is not
 -- written over platforms it does not meet): nil when it can, or { k, why
 -- ("notSame": the line's stops are not the plan's; "noNode": a platform's
@@ -10958,7 +10972,7 @@ function model.cutStreets(m)
 	return out
 end
 
--- The map lines' key of the red of cut track (BUG.md BHP-108): the ids of
+-- The map lines' key of the red of cut track (BHP-108): the ids of
 -- model.cutStreets in order, "" when none. The red comes from the live
 -- read (m.live), which redraws no map by itself.
 function model.cutKey(m)
@@ -10967,8 +10981,8 @@ function model.cutKey(m)
 	return table.concat(ids, ",")
 end
 
--- The section's rows of a group's lines' problems (spec 6.1, 11.50; the
--- user, 2026-12-15: one kind of warning, BHP's own): a line at most
+-- The section's rows of a group's lines' problems (spec 6.1, 11.50:
+-- one kind of warning, BHP's own): a line at most
 -- one row (present.lineNote), { k, kind, from, to, more, legs, text, tip }.
 -- The legs: (a) the game's problems (model.refreshLive); a cut leg
 -- (model.trackCut) "cut", first; (b) a built tram group's line the game

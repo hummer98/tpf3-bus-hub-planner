@@ -7,6 +7,21 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+### Added
+- The planner is now available in 11 more languages: German, Spanish, French,
+  Italian, Korean, Dutch, Polish, Portuguese (Brazil), Russian and Chinese
+  (Simplified and Traditional).
+
+### Changed
+- In a town with no lines yet and only one stop besides the hub, the first
+  group now starts as an out-and-back line, so "Build lines" makes a line there
+  too (it starts as a one-way loop when there are enough stops for one).
+
+### Fixed
+- Dragging stops in the list of a group that is not the selected group no
+  longer selects that group when you let go of the stop inside the group's
+  section (this happened on the game's stable build).
+
 ## [1.0.0] - 2026-12-17
 
 ### Added

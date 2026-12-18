@@ -34,13 +34,13 @@ geometry.MIN_ZOOM, geometry.MAX_ZOOM = 0.5, 8
 -- sizes them): the hub's yellow "HUB" tag {w, h} and the font of its text,
 -- the hub's name under it {w, h}, a stop as the hub (square).
 -- 36 holds "HUB" at 11 px with room (an upper-case letter at font 10 is
--- about 6 screen px = 4 px at UI scale 1 wide on bhp5b.png, BUG.md BHP-5).
+-- about 6 screen px = 4 px at UI scale 1 wide on bhp5b.png, BHP-5).
 geometry.HUB_TAG, geometry.HUB_FONT = { 36, 20 }, 11
 -- the hovered stop's label (spec 11.26 2, 3b; the hub's name went into
 -- it): its height in px, its width from section.labelWidth. 20 for its
 -- line (12 px bold and the 12 px person icon), and its ground's padding 4
 -- and edge 1 above and below (section.LABEL_PAD_V, LABEL_BORDER) since the
--- review of E-20261208-bhp-ui1
+-- look review
 geometry.LABEL_H = 20 + 2 * (4 + 1)
 geometry.HUB_STOP = 22
 -- a train station's mark (a display, no hub to choose): the station icon
@@ -87,13 +87,13 @@ end
 -- as ellipses off their marks, the cause not known). It is the zoom's upper
 -- limit (geometry.zoom: the + button, the wheel, the e2e's zoom) and caps
 -- the view a town opens at (geometry.fit, also the whole town button), so
--- the discs show at every zoom the player can reach (the user: a limit of 1.4
+-- the discs show at every zoom the player can reach (a limit of 1.4
 -- times is fine); ui.lua still places no disc past it, for a view below
 -- it that MIN_ZOOM holds (below). Within MIN_ZOOM..MAX_ZOOM:
 -- a view less than about 348 m high (geometry.fit's least is 220 m) would
 -- want less than MIN_ZOOM, and the lower limit wins: such a small town
 -- opens at MIN_ZOOM without its discs, as the plan put the lower limit
--- first (BUG.md BHP-33).
+-- first (BHP-33).
 -- MAX_ZOOM for an h that is no positive number.
 function geometry.discZoom(h)
 	if not finite(h) or h <= 0 then return geometry.MAX_ZOOM end
@@ -217,18 +217,18 @@ function geometry.labelBox(v, x, y, w, lh, atX, atY, dy)
 	return { h = (lx - w / 2) / (W - w), v = (ly - lh / 2) / (H - lh), px = px, py = py, lx = lx, ly = ly }
 end
 
--- The hovered stop's label right over its mark (the e2e
--- E-20261208-bhp-ui1: placed over the range disc's top edge it was some 95
--- px off its stop and read as another stop's name; aom-ui's U1-U7
--- review): centred on the mark (x, y) across, its bottom LABEL_LIFT px
+-- The hovered stop's label right over its mark (an e2e: placed over the
+-- range disc's top edge it was some 95 px off its stop and read as
+-- another stop's name; the look review): centred on the mark (x, y)
+-- across, its bottom LABEL_LIFT px
 -- above the top of what the stop shows (top: map px from the mark's middle
 -- up, its mark's half height or its rectangles' reach up). Kept inside the
 -- map as labelBox keeps it; nil when the mark is off the map.
 -- down: map px from the mark's middle down to its bottom (its half
 -- height). Given, a label that does not fit over the mark (it would be
 -- pushed down onto the mark at the map's top edge) goes under it instead:
--- its top LABEL_LIFT px under the mark's bottom (D-20261208-06 10 item 5;
--- kept down on the mark it hid the stop). The box then has below = true.
+-- its top LABEL_LIFT px under the mark's bottom (kept down on the mark
+-- it hid the stop). The box then has below = true.
 geometry.LABEL_LIFT = 2
 function geometry.labelAbove(v, x, y, w, lh, top, down)
 	if not finite(lh) then return nil end
@@ -274,7 +274,7 @@ end
 ------------------------------------------------------------------------
 -- the calibration (the e2e's calib and maprect commands): the map's lines
 -- (the Chart) and its marks (the FloatingLayout's children) were seen
--- apart on the screen (the user, 2026-12-01: the discs looked stretched into
+-- apart on the screen (the discs looked stretched into
 -- ellipses). These draw both at the same points and turn what the
 -- game measures into numbers, to find which of the two moves (nothing here
 -- is a fix).
@@ -353,7 +353,7 @@ end
 -- screen px, half a pixel of play: inScroll = all of it; topInScroll = its
 -- top within the list and above its bottom edge (a section taller than
 -- the list fits only so; a top on the bottom edge is out of sight, the
--- place a double click's new group was left in, BUG.md BHP-40).
+-- place a double click's new group was left in, BHP-40).
 function geometry.cardInScroll(card, list)
 	if type(card) ~= "table" or type(list) ~= "table" or not (num(card.y0) and num(card.y1) and num(list.y0) and num(list.y1)) then
 		return nil, nil
@@ -363,10 +363,10 @@ function geometry.cardInScroll(card, list)
 end
 
 -- Whether a section taller than the list stopped short of the list's top
--- with room left to scroll (BUG.md BHP-62: a group with its vehicle list
+-- with room left to scroll (BHP-62: a group with its vehicle list
 -- open, the stops list opened; one ensureVisible moved the list 96 px, the
 -- room the list had before the open, and left the section's top 240 px
--- below the list's, with 733 px of room left [計測 E-20261209-bhp-ui7 F17]).
+-- below the list's, with 733 px of room left [計測]).
 -- card, list: screen px rects; room: the content's h less the list's;
 -- scrolled: the list's top less the content's; slack: screen px of the
 -- gap above the top that counts as at the top (ensureVisible leaves one:
@@ -381,7 +381,7 @@ function geometry.topShort(card, list, room, scrolled, slack)
 	return card.y0 - list.y0 > slack and room - scrolled > 0.5
 end
 
--- What follows from the e2e's layoutrect rectangles (BUG.md BHP-34,
+-- What follows from the e2e's layoutrect rectangles (BHP-34,
 -- BHP-32, BHP-35): r = { left, topbar, legend, bottombar, side, tabs, tab,
 -- scroll, content, foot, head } in screen px (any may be missing), scale: screen px per UI px
 -- (nil: no UI px). Each value is { px, ui } (ui nil without a scale), nil
@@ -397,7 +397,7 @@ end
 --     padding when nothing is spare)
 --   footInTab: the tab's column's bottom below the foot's
 --   scrollRoom: the list's content's height less the list's (how far it
---     can scroll; 0 or less: all of it shows, BUG.md BHP-35)
+--     can scroll; 0 or less: all of it shows, BHP-35)
 --   scrolled: the list's top less its content's (how far it is scrolled)
 --   rows: the bars over and under the map (spec 11.26 5a): top and
 --     bottom (each one's height), legend (the legend in the bottom bar),
@@ -445,7 +445,7 @@ function geometry.layoutGaps(r, scale)
 end
 
 -- A row's parts read against what was reckoned for them (the e2e's
--- layoutrect row1, BUG.md BHP-46): order = the parts' names left to right,
+-- layoutrect row1, BHP-46): order = the parts' names left to right,
 -- r = { name = rect in screen px, row = the row's, inner = the rect whose
 -- right edge is the row's inside (the next row) } (any may be missing),
 -- scale: screen px per UI px (nil: no UI px), est = { parts = { name = UI
@@ -522,7 +522,7 @@ end
 -- h, v the FloatingLayoutChild's place by marker()'s rule (its left side at
 -- h * (WIDTH - d), its top at v * (HEIGHT - d)), which puts the middle at
 -- px, py for any d: h runs below 0 or past 1 when the square crosses the
--- map's edge (the map cuts it there, E-20261130-14). ui.lua places no disc
+-- map's edge (the map cuts it there). ui.lua places no disc
 -- wider than present.FILL.MAX_SIZE (a wider one was drawn as an ellipse,
 -- BHP-33); a square exactly as wide (or high) as the map has no fraction
 -- at all: 0 then. clipped: a part
@@ -542,7 +542,7 @@ function geometry.fillBox(v, x, y, d)
 end
 
 -- The mean of the points {x, y} (a station's catchment points: its mark
--- goes in the middle of the station, the user, 2026-11-30). Points
+-- goes in the middle of the station). Points
 -- without finite x and y are left out; nil when none is left.
 function geometry.centroid(points)
 	local sx, sy, n = 0, 0, 0
@@ -560,7 +560,7 @@ end
 -- range disc goes; spec 11.5) when it has one, else its mark point (mx,
 -- my: a station's middle, read.stationCentre; the hubs and the train
 -- stations), else the point the window works with (x, y). The ways, the
--- stops' spacing and the hub's nearness keep x, y (the user, 2026-11-30: only
+-- stops' spacing and the hub's nearness keep x, y (only
 -- the drawn place moves); the coverage counts from cx, cy (coverage.at). The
 -- lines drawn from a mark start here too, so they meet it.
 function geometry.markAt(p)
@@ -653,7 +653,7 @@ geometry.MITER_LIMIT = 2
 -- normals a (the piece before) and b (the piece after), u the unit direction
 -- of the piece before, same whether both pieces move to one side of their
 -- way, added to out. Both moved pieces stay parallel to their street at d
--- (the user, 2026-12-12: the lines did not look parallel to
+-- (the lines did not look parallel to
 -- the street; the mean of a and b moved by d gave a 90 degree bend's corner
 -- 0.71 d off its pieces): the point where the two moved pieces meet,
 -- (a + b) d / (1 + a.b), d / cos(theta / 2) from p (theta the bend's angle).
@@ -689,7 +689,7 @@ end
 -- d > 0), each piece parallel to its own at d; a bend's point as joinAt
 -- (one point, or two at a sharp bend). Pieces of no length are skipped;
 -- fewer than two distinct points give an empty list. (The map drew a
--- street's track so, as two rails, until the user's 2026-11-30 decision: it
+-- street's track so, as two rails, until 2026-11-30: it
 -- colours the street's own line now; no caller in the mod since, the tests
 -- keep it as sideOffset's twin.)
 function geometry.offset(points, d)
@@ -721,8 +721,8 @@ function geometry.offset(points, d)
 	return out
 end
 
--- A route moved off the street's middle to the side its lanes are on (the
--- user, 2026-11-30): sides[i] is the side of piece i (points[i] -> points[i +
+-- A route moved off the street's middle to the side its lanes are on:
+-- sides[i] is the side of piece i (points[i] -> points[i +
 -- 1]) as roads.stepsWay gives it, 1 = left of the way's direction, -1 =
 -- right, nil = not known (no lane read: a piece from a mark to its street,
 -- between two streets inside a station). A piece not known takes the side of
@@ -1173,7 +1173,7 @@ end
 -- Chart's 0..1 axes), as one LINE series' points: a zigzag of horizontal
 -- strokes step pixels apart. A Chart LINE is about 2 px thick whatever its
 -- lineWidth (bhp5b.png: lineWidth 3 to 7 all drew 2 to 3 px at UI scale
--- 1.5, BUG.md BHP-5), so one thick stroke drew a short flat dash; rows
+-- 1.5, BHP-5), so one thick stroke drew a short flat dash; rows
 -- closer than that thickness fill the square, drawn at lineWidth 3 (the
 -- streets' width, measured about 2 screen px = 1.3 px at UI scale 1). Kept a
 -- half dot inside the edges, so the chart's clip cuts none; free leaves the
@@ -1203,7 +1203,7 @@ end
 -- size that fits (doubling, then a bisection: about ten passes over the
 -- buildings), rather than dropping the smallest. Cutting the list dropped
 -- the cells of low-level houses first, and those buildings vanished from
--- the map (BUG.md BHP-13: 719 read, 350 drawn); a coarser grid keeps every
+-- the map (BHP-13: 719 read, 350 drawn); a coarser grid keeps every
 -- building in some dot. A town that fits keeps the cellPx grid as it was.
 --   buildings: { {x, y, cap, use = "R"|"C"|"I", level} }
 -- hint (optional): a size in pixels at this view, of the cells drawn before
@@ -1338,12 +1338,12 @@ geometry.CHART_FONT, geometry.CHART_SCALE = 1, 2
 
 -- The box a Chart draws its axis range in, cut from its own rectangle (its
 -- padding's inside) [ソース: disassembly of src/Lib/UI/Chart.cpp; 計測
--- E-20261130-08 within 1.5 px]: left = maxLabel + 2 + 6, right = (lastX +
+-- within 1.5 px]: left = maxLabel + 2 + 6, right = (lastX +
 -- 1) / 2 + 2, top = H, bottom = H + (H + 1) / 2 - 6, in screen pixels,
 -- the halves cut to whole pixels. H: the height of the Chart's font's
 -- characters; maxLabel: the widest axis label's width; lastX: the last x
 -- label's width. The bottom is never below 0: the map does not draw past
--- its box to make up for a negative one (BUG.md BHP-31's plan). Returns {
+-- its box to make up for a negative one (BHP-31's plan). Returns {
 -- left, right, top, bottom }, or nil when an input is no finite number.
 function geometry.chartInsets(H, maxLabel, lastX)
 	if not (finite(H) and finite(maxLabel) and finite(lastX)) then return nil end
@@ -1354,7 +1354,7 @@ end
 -- H (screen px) of a Chart's font of fontSize at the UI scale. The font's
 -- size on the screen is taken as floor(fontSize x scale + 0.5) and H as
 -- twice that: at fontSize 1 and scale 2 that is 4, which the measure fits
--- (E-20261130-10: the lines 3.7 to 4.7 screen px below the marks at the
+-- (measured: the lines 3.7 to 4.7 screen px below the marks at the
 -- top, 0 to 1 at the bottom, so top 4 and bottom 0). The rule itself is a
 -- guess fitted to that one scale [推測: other scales not measured].
 function geometry.chartFontH(fontSize, scale)
@@ -1423,7 +1423,7 @@ geometry.STOP_RECT = { length = 9, width = 3, currentLength = 13, minOffset = 3.
 	pieceWidth = { current = 6, other = 4 }, border = 1 }
 
 -- A street stop's platform drawn as a short thick line along its street
--- (spec 11.7, the user: rectangles on both sides of the street, not a round
+-- (spec 11.7: rectangles on both sides of the street, not a round
 -- mark): its size in map pixels whatever the zoom (the platform's own 7.6 m
 -- is about 6 px at the closest zoom, so a size in metres would be a dot at
 -- most zooms).
@@ -1513,12 +1513,12 @@ function geometry.pointSegDist(px, py, ax, ay, bx, by)
 	return math.sqrt(qx * qx + qy * qy)
 end
 
--- Where a waypoint of a game line is on the map (the user, 2026-12-09:
--- the waypoints drawn as marks on the lines tab's map): its edgePos as
+-- Where a waypoint of a game line is on the map (the waypoints are
+-- drawn as marks on the lines tab's map): its edgePos as
 -- read.lineStops reads it, wp = { param (0..1 along its lane), x0, y0,
 -- x1, y1 (its street's ends, node0 and node1, as read.streets), node0,
--- node1, from, to (its lane's conns: it runs from -> to, TF3ナレッジ
--- routing.md) }. The param runs from the lane's own start, so a lane
+-- node1, from, to (its lane's conns: it runs from -> to) }. The param
+-- runs from the lane's own start, so a lane
 -- from node1 to node0 counts from node1. On the straight line between the
 -- street's ends, as the map draws the street (a curved street's mark may
 -- lie off its curve, as its line does). A param past 0..1 is kept at the
@@ -1597,7 +1597,7 @@ end
 -- than SLOP_PX before its release is no click (a drag). NUDGE: added to
 -- the mouse's screen position before it is turned into the map's, the one
 -- place for a correction should the e2e's lastPick show the clicks off the
--- lines by a fixed amount (BUG.md BHP-31 found the Chart's own gaps that
+-- lines by a fixed amount (BHP-31 found the Chart's own gaps that
 -- way); 0 until something is measured.
 geometry.PICK = { TOL_PX = 6, TIE_PX = 1, SLOP_PX = 4, NUDGE = { x = 0, y = 0 } }
 

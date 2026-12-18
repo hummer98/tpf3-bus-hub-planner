@@ -12,7 +12,7 @@ local root = (arg and arg[0] or "tests/run_game.lua"):match("^(.*)/tests/[^/]*$"
 -- the test below reads the content for the rest LuaJIT has and the game not.
 table.maxn = nil
 -- The game's GUI Lua ("Lua 5.2") has a table.unpack that ignores i and j
--- and gives the whole table, and no global unpack (BUG.md IWB-1, measured
+-- and gives the whole table, and no global unpack (IWB-1, measured
 -- 2026-12-08). run.lua runs everything a second time with
 -- BHP_GAME_UNPACK=1, which puts that unpack here, so the content cannot
 -- lean on the range; the tests' own unpack is the real one (a global: this
@@ -32,6 +32,8 @@ end)
 
 -- the made-up towns of the trams (a global: this chunk is at 200 locals)
 tramtown = dofile(root .. "/tests/tramtown.lua")
+-- the tests' JSON reader (a global: this chunk is at 200 locals)
+testJson = dofile(root .. "/tests/json.lua")
 
 local failures, passes = 0, 0
 local function test(name, fn)
@@ -322,6 +324,19 @@ do
 		return out
 	end
 end
+-- The same for an out-and-back's occupancy record: "折り返し" drawn as its
+-- key "BHP_REC_TURN" is wider than any language's word, and would take
+-- fewer legs a row (section.recordTurnNeed) in every field. The window
+-- tests count no turn's need; the tests of it turn
+-- section.recordTurnNeedLive on (the real one: section.recordTurnNeedReal).
+do
+	local real = section.recordTurnNeed
+	section.recordTurnNeedReal = real
+	section.recordTurnNeed = function(turnW, tagW)
+		if section.recordTurnNeedLive then return real(turnW, tagW) end
+		return 0
+	end
+end
 -- the current group's blink (spike, present.FLOW) starts on in the game;
 -- off here, so the tests of the map see the line drawn as before (what
 -- "off" must keep). The blink's own tests turn it on and off again
@@ -373,7 +388,7 @@ test("regression BHP-68: the real game_read lists a node's streets from the stre
 	if not ok then error(err, 0) end
 end)
 
--- aom-ui's review of E-20261208-bhp-ui2: the rows follow the player's font
+-- the look review: the rows follow the player's font
 -- setting, read from base's api.util.getFontScaleClass (build 40456)
 test("the real game_read's fontScale: the enum's Small / Medium / Large, the numbers 0 / 1 / 2, small when missing or failing", function()
 	local f = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))
@@ -407,7 +422,7 @@ test("the real game_read's fontScale: the enum's Small / Medium / Large, the num
 end)
 
 -- build 40444 has no getFontScaleClass: its getAppConfig() has the setting
--- as a number (SMALL read 0 there, E-20261217-bhp-stable)
+-- as a number (SMALL read 0 there)
 test("regression BHP-121: fontScale without getFontScaleClass reads getAppConfig().fontScaleClass; with it, that alone; neither, a failing one or no field: small, no error", function()
 	local real = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
 	local oldUtil, enum = api.util, api.type.enum
@@ -481,7 +496,7 @@ test("regression BHP-2: lineVehicles reads the passengers from a table per cargo
 	eq(out[5].passengers, nil, "NaN is unknown")
 end)
 
--- the user, 2026-12-12: the same value as the Line Manager's: base's getAge
+-- the same value as the Line Manager's: base's getAge
 -- (vehicle_util.tl 297-313), formatAge from the oldest part's purchaseTime to
 -- the game's time now
 test("2026-12-12 age: lineVehicles reads each vehicle's age as base's getAge; none for no part, no time, a failed or empty formatAge", function()
@@ -792,7 +807,7 @@ test("spec 11.59 real read: buses and trams on sale have their noise; off sale, 
 end)
 
 test("regression: a monorail with carrier TRAM on ELECTRIC_TRAM_TRACK only is no tram choice", function()
-	-- the user's 1954 game: 4931 "Suspended monorail powered car" (41 seats,
+	-- a 1954 game: 4931 "Suspended monorail powered car" (41 seats,
 	-- engineTransportModes ELECTRIC_TRAM_TRACK) was the first tram bought
 	local real = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
 	local function lc(cap) return { cargoEntry = { capacity = cap, cargoTypeSet = { types = { 0 } } } } end
@@ -903,7 +918,7 @@ test("the stylesheet builds with every class the window uses", function()
 	truthy(wrap.maxSize[1] > 0 and wrap.maxSize[1] <= inner, "wraps at " .. tostring(wrap.maxSize[1]) .. " > " .. inner)
 end)
 
-test("regression E-20261127-06: the window is anchored at its left middle and fits beside a town window", function()
+test("regression: the window is anchored at its left middle and fits beside a town window", function()
 	local f = assert(loadfile(root .. "/content/gui/bus_hub_planner/bhp.css.lua"))
 	package.loaded["::/gui/main/stylesheetutil.lua"] = { makeAdder = function(r)
 		return function(sel, st) r[#r + 1] = { sel, st } end
@@ -1091,7 +1106,7 @@ test("a stop removed from the game leaves the plan, a removed line unbuilds its 
 	eq(#again.state.groups[1].lines, 0)
 end)
 
--- BHP-19: the user's game (Bewdley) showed stops deleted long ago on the map,
+-- BHP-19: a played game (Bewdley) showed stops deleted long ago on the map,
 -- and asked getDetailedLineProblems of two "lines" that passed entityExists
 -- but asserted on a missing component. A removed entity's id may be
 -- another entity's now: entityExists alone is no proof.
@@ -1396,7 +1411,7 @@ test("option change: the avoided places come back with the saved plan", function
 	eq(again.state.option, 1)
 end)
 
--- BHP-55: the user, 2026-12-08: opened on the stops tab, the new stops needed
+-- BHP-55: opened on the stops tab, the new stops needed
 -- were not updated until a button was pressed. The open works the options out
 -- anew, but the saved plan's new stops stayed where they were saved until the
 -- option's button was pressed.
@@ -1564,7 +1579,7 @@ test("regression BHP-55: an option's press does not take the hub station's own b
 end)
 
 -- Spec 3.3, 2026-12-12: a stop to place whose street goes while the window
--- is open. The user: the places should be looked for again when that happens,
+-- is open. The places should be looked for again when that happens,
 -- as opening again does. Before, the streets read again left it where it
 -- was, a round mark with no street (model.stopRectsOf: none within
 -- STOP_STREET_NEAR).
@@ -2334,7 +2349,7 @@ test("spec 3.7 replaceVehicle: base's replace command with the vehicle and the c
 	eq(a.why, "notime")
 end)
 
--- BUG.md BHP-70 (e2e E-20261210-bhp-log1): a vehicle the game would not
+-- BHP-70: a vehicle the game would not
 -- buy or send to its line left only the record's build.buy (debug):
 -- nothing in errors (the save data), no line with the setting off
 do
@@ -3276,7 +3291,7 @@ test("the real lineProblemInfo reads the stops, their station groups and the fla
 	truthy(ok, tostring(err))
 end)
 
--- the logging policy (D-20261209-14): with the setting off only error and
+-- the logging policy: with the setting off only error and
 -- warn reach stdout.txt; info and debug with it on
 test("regression: the real read.log: setting off, info and debug write no line, a warn one; on, info and debug go out as their entries", function()
 	local trace = require(P .. "trace.lua")
@@ -3882,7 +3897,7 @@ end
 -- What base's C++ react_transform takes as a recipe's root and as a
 -- Component's layout: a layout ("Recipe child must be a layout", "Item of
 -- Component must be a layout" in the game binary; AoM 01e8015 measured the
--- reload with a Component at a plugin's root; BUG.md BHP-1). A wrapper
+-- reload with a Component at a plugin's root; BHP-1). A wrapper
 -- recipe of builtin.Window gives the Window back, whose content is checked
 -- the same way. The stub raises where the game would fail the step.
 local LAYOUTS = { BoxLayout = true, FloatingLayout = true, FlowLayout = true, AbsoluteLayout = true,
@@ -3912,7 +3927,7 @@ end
 -- Every node a builtin or a recipe call makes, while createdNodes is a
 -- table: { node, by = the recipe whose body made it }. In the game each
 -- node made and not put into the tree is a "Preserved props ... not
--- attached to the tree" WARNING every frame (TF3 notes/gui; BUG.md BHP-67:
+-- attached to the tree" WARNING every frame (BHP-67:
 -- some 700 lines a second with the planner open). A global: this chunk is
 -- at LuaJIT's 200 locals.
 createdNodes = nil
@@ -4169,7 +4184,7 @@ function checkMapKinds(tree, seen, order, near)
 	end
 end
 -- The game's widgets over several draws, as far as they were seen to
--- differ from the tree of one draw (BUG.md BHP-82, BHP-92, BHP-93, BHP-96).
+-- differ from the tree of one draw (BHP-82, BHP-92, BHP-93, BHP-96).
 -- gameMount(old, node): the widgets after node is drawn over old (nil: the
 -- first draw), each { type, key, node, id (the same one while the widget
 -- is kept), kids (in their order), stack (bottom up), shown (a ComboBox:
@@ -4414,7 +4429,7 @@ test("regression BHP-2: a bus with an unknown count shows -, not 0 %; a known on
 end)
 
 ------------------------------------------------------------------------
--- errors and game calls in the recipes (e2e E-20261127-04: opening the
+-- errors and game calls in the recipes (an e2e: opening the
 -- planner reloaded the UI, "ReactFramework::Step() failed", no Lua error in
 -- the log)
 ------------------------------------------------------------------------
@@ -4556,8 +4571,8 @@ test("regression: an error in a recipe body stays in the window and is logged on
 	truthy(ok, err)
 end)
 
--- the logging policy (D-20261209-14), asked by aom-master 2026-12-10 (the
--- e2e E-20261210-bhp-log1 had no guard line to count): a recipe's render
+-- the logging policy (an e2e had no guard line to
+-- count): a recipe's render
 -- that fails, with guard's own way out (debugPrint, else print): one
 -- "[BHP] error" line an error, no "[BHP:d]" line, none past MAX_LOGS
 test("regression: a recipe body that fails writes one [BHP] error line through the real emit, no [BHP:d], none past MAX_LOGS", function()
@@ -4641,13 +4656,13 @@ test("the window recipe always gives a Window back, placed by screen fractions",
 	eq(w.widget, "Window")
 	truthy(w.params.initialX >= -1 and w.params.initialX <= 1, "initialX is not a fraction")
 	truthy(w.params.initialY >= -1 and w.params.initialY <= 1, "initialY is not a fraction")
-	-- regression E-20261127-06: at the left edge, middle height (the town
+	-- regression: at the left edge, middle height (the town
 	-- window it opens from is at the right edge), and focused on opening so
 	-- that it is drawn in front of the clicked town window
 	eq(w.params.initialX, 0)
 	eq(w.params.initialY, 0.5)
 	eq(w.params.autoFocusOnBecomingVisible, true)
-	-- the player sizes it by its edges (the user asked to; build 40456's
+	-- the player sizes it by its edges (build 40456's
 	-- resizable), between the CSS's least and widest
 	eq(w.params.resizable, true)
 	eq(w.params.movable, true)
@@ -4832,7 +4847,7 @@ test("guard: results, fallbacks, one line per error, the join", function()
 	clearLog()
 end)
 
--- BUG.md BHP-44 / IWB-1: with the game's table.unpack (no range) guard.wrap
+-- BHP-44 / IWB-1: with the game's table.unpack (no range) guard.wrap
 -- answered true (pcall's) first, so a mouse handler's false reached the
 -- game as true and the card kept the wheel from the list. Run in both
 -- passes of run.lua; the second has that unpack.
@@ -4870,7 +4885,7 @@ test("regression: guard.wrap gives a handler's answer as it is, false too, with 
 	clearLog()
 end)
 
-test("regression: the content calls no unpack (the game's ignores the range, BUG.md IWB-1)", function()
+test("regression: the content calls no unpack (the game's ignores the range, IWB-1)", function()
 	local fh = assert(io.popen('find "' .. root .. '/content" -name "*.lua"'))
 	local n = 0
 	for path in fh:lines() do
@@ -4887,7 +4902,7 @@ test("regression: the content calls no unpack (the game's ignores the range, BUG
 	truthy(n > 5, "no content files read")
 end)
 
--- spec 11.42 (D-20261211-05): the stop info and the residents' record are
+-- spec 11.42: the stop info and the residents' record are
 -- taken down whole; the way back is 061dc86
 test("spec 11.42: no content file requires stopinfo, reslog or recorder, and the modules are gone", function()
 	local fh = assert(io.popen('find "' .. root .. '/content" -name "*.lua"'))
@@ -5416,7 +5431,7 @@ test("menu: exclude, restore, and an entry the menu does not have", function()
 	local ext = loadExt()
 	local m = openPlanner()
 	local id = m.state.stops[1].id
-	-- the lines tab has no exclude (the stops tab's, the user 2026-12-08):
+	-- the lines tab has no exclude (the stops tab's):
 	-- leave instead
 	local r, err = call(ext, "menu", { stop = id, item = "exclude" })
 	eq(r, nil)
@@ -5553,7 +5568,7 @@ test("build: answers once started, busy until the build ends; the options stay o
 	alive[700] = true
 	pending({ new = 1, rebuilt = 0, bought = 0, missingBuses = 0 })
 	eq(m.messageTab, "lines", "the build's sentence is the lines tab's")
-	-- lines in the game do not lock the options (D-20261129-25)
+	-- lines in the game do not lock the options
 	r = assert(call(ext, "option", { option = 3 }))
 	truthy(not r.disabled, "the options are locked")
 	eq(r.changed, true)
@@ -5912,7 +5927,7 @@ test("the town section hosts the bridge (the open command needs its gameCtx)", f
 	truthy(ok, err)
 end)
 
--- the user: the section's open button had no border on the card's ground,
+-- the section's open button had no border on the card's ground,
 -- and the sentence above it was redundant
 test("the town section: only the open button, with the planner's bordered button classes", function()
 	local f = assert(loadfile(root .. "/content/gui/bhp_town_card.script.lua"))
@@ -5950,7 +5965,7 @@ test("the town section: only the open button, with the planner's bordered button
 end)
 
 ------------------------------------------------------------------------
--- finding what fails on the way to the window (BUG.md BHP-1): the marks,
+-- finding what fails on the way to the window (BHP-1): the marks,
 -- the errors, open's parts, the recipes registered at load
 ------------------------------------------------------------------------
 local diag = require(P .. "diag.lua")
@@ -6258,7 +6273,7 @@ test("bridge.host: an error in its step or its poll is caught and recorded", fun
 	diag.reset()
 end)
 
--- the logging policy (D-20261209-14): one line an error, through debugPrint
+-- the logging policy: one line an error, through debugPrint
 -- (the mod's debugPrint lines reach stdout.txt [計測]), no second [BHP:d]
 test("guard's line goes out once, as [BHP] error, through debugPrint (print only without it)", function()
 	diag.reset()
@@ -6284,7 +6299,7 @@ test("guard's line goes out once, as [BHP] error, through debugPrint (print only
 	diag.reset()
 end)
 
--- the logging policy (D-20261209-14): read.log's failures (error, warn) go
+-- the logging policy: read.log's failures (error, warn) go
 -- to diag.lua (the save data), with the values they name; info and debug
 -- do not; and the bridge writes them in a game the remote probe never
 -- asked (the player's)
@@ -6508,11 +6523,11 @@ test("the e2e state carries how the hub was chosen (hubPick): the rule, the cand
 	ui.close()
 end)
 
--- D-20261130-15: what the window sees of the base game's path search,
+-- what the window sees of the base game's path search,
 -- measured at open where the window runs (remote_probe's eval wraps what it
 -- reads: there findPathNodeToNode was a "table" whose getmetatable gave the
 -- text "eval: a read-only view", 2026-11-30)
-test("D-20261130-15: the e2e state's pathProbe: the search's type, its metatable's, BUS and TRAM, canFindPath, the last call", function()
+test("the e2e state's pathProbe: the search's type, its metatable's, BUS and TRAM, canFindPath, the last call", function()
 	reset()
 	local real = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
 	local U = api.engine.util
@@ -6580,7 +6595,7 @@ test("D-20261130-15: the e2e state's pathProbe: the search's type, its metatable
 	if not ok then error(err, 0) end
 end)
 
-test("D-20261130-15: read.pathProbe as eval saw it, with no search, with no enum, and with a plain function", function()
+test("read.pathProbe as eval saw it, with no search, with no enum, and with a plain function", function()
 	local real = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
 	local U = api.engine.util
 	local keep = { api.type.enum, U.pathfinding }
@@ -7773,11 +7788,16 @@ test("regression: the lines tab draws no mark for a stop not placed (not the hub
 	eq(#hubStops(tree), 1, "H marks on the lines tab")
 end)
 
--- the strings of one language in strings.json ("en" comes before "ja"),
--- for the widths below
+-- the strings of one language in strings.json, read as JSON (the game's
+-- reading: the escapes come out as the game sees them, a "\n" as a line
+-- break, and the order of the language blocks does not matter); a fresh
+-- table each time, so a test may change it
 -- With fn: fn run with the window's strings of that language (the global
 -- _ the window's T reads; fn gets the strings), the keys' own text back
 -- after it (the main chunk has no room for one more local).
+function readStrings(path)
+	return testJson.read(path or (root .. "/strings.json"))
+end
 local function langStrings(lang, fn)
 	if fn then
 		local strs = langStrings(lang)
@@ -7788,23 +7808,68 @@ local function langStrings(lang, fn)
 		if not ok then error(err, 0) end
 		return
 	end
-	local fh = assert(io.open(root .. "/strings.json"))
-	local text = fh:read("*a")
-	fh:close()
-	local at = assert(text:find('"' .. lang .. '"%s*:'), "no " .. lang .. " section")
-	local stop = lang == "en" and text:find('"ja"%s*:') or #text
+	local all = readStrings()
+	local block = all[lang]
+	truthy(type(block) == "table", "no " .. lang .. " section")
 	local out = {}
-	for k, v in text:sub(at, stop):gmatch('"(BHP_[%w_]+)"%s*:%s*"(.-)"%s*[,}]') do out[k] = v end
+	for k, v in pairs(block) do
+		if type(k) == "string" and k:find("^BHP_") then out[k] = v end
+	end
 	truthy(out.BHP_TAB_STOPS, "no BHP_TAB_STOPS in " .. lang)
 	return out
 end
+-- The languages the width tests go through: every language of
+-- strings.json, en and ja first; BHP_LANGS (a comma list, from
+-- tools/i18n_check.py) narrows them to those it names (only: that list
+-- instead; "" none narrowed).
+function testLangs(only)
+	local all = readStrings()
+	local out = {}
+	for _, l in ipairs({ "en", "ja" }) do
+		if all[l] then out[#out + 1] = l end
+	end
+	local rest = {}
+	for _, l in ipairs(testJson.keys(all)) do
+		if l ~= "en" and l ~= "ja" then rest[#rest + 1] = l end
+	end
+	table.sort(rest)
+	for _, l in ipairs(rest) do out[#out + 1] = l end
+	if only == nil then only = os.getenv("BHP_LANGS") end
+	if only and only ~= "" then
+		local keep = {}
+		for l in only:gmatch("[^,%s]+") do keep[l] = true end
+		local narrowed = {}
+		for _, l in ipairs(out) do if keep[l] then narrowed[#narrowed + 1] = l end end
+		out = narrowed
+	end
+	return out
+end
+-- Drawn with Noto Sans CJK (the test's names of CJK towns go with them)
+function cjkLang(lang)
+	return lang == "ja" or lang == "ko" or lang == "zh_CN" or lang == "zh_TW"
+end
+-- A language's vehicle ages as formatAge writes them at their widest
+-- (tests/fixtures/age_forms.json, from base.mo): section.rowWidths' ages
+function agesOf(lang)
+	ageForms = ageForms or testJson.read(root .. "/tests/fixtures/age_forms.json")
+	return ageForms[lang]
+end
 -- A width estimate in pixels at UI scale 1, measured on bhp4a.png (UI
--- scale 1.5): a CJK or full-width character 15, others 8, a button's
--- padding and margin 14, the hub list its maxSize.
+-- scale 1.5): a CJK or full-width character 15, others 8 (ASCII, and the
+-- Latin and Cyrillic letters and quotation marks section.textWidth counts
+-- as Lato's), a button's padding and margin 14, the hub list its maxSize.
 local function textWidth(s)
 	local w = 0
 	for ch in tostring(s or ""):gmatch("[%z\1-\127\194-\244][\128-\191]*") do
-		w = w + (#ch == 1 and 8 or 15)
+		local narrow = #ch == 1
+		if not narrow then
+			local a, b, c = ch:byte(1, 3)
+			local cp = #ch == 2 and (a - 0xC0) * 64 + (b - 0x80)
+				or #ch == 3 and (a - 0xE0) * 4096 + (b - 0x80) * 64 + (c - 0x80) or 0
+			narrow = (cp >= 0xA0 and cp <= 0x4FF and cp ~= 0xB7 and cp ~= 0xD7)
+				or (cp >= 0x2018 and cp <= 0x201E) or cp == 0x20AC
+		end
+		w = w + (narrow and 8 or 15)
 	end
 	return w
 end
@@ -7821,7 +7886,7 @@ end
 
 -- spec 11.26 items 4 and 12: the "dots only" display is gone; the dots are
 -- by use and level on both tabs, whatever an old m.bldMode says
--- BUG.md BHP-116: two built groups of 5 buses on lines 700 and 701, their
+-- BHP-116: two built groups of 5 buses on lines 700 and 701, their
 -- lists closed, the planner on the lines tab. w: tick(dt) lets dt s go by
 -- and runs the 2 s step, drawing only when a state was set (as the engine
 -- does), and answers whether it drew; values() what the rows show; set(f1,
@@ -8134,14 +8199,14 @@ test("spec 11.26: the map draws the buildings by use and level on both tabs, no 
 		eq(text:find("BHP_BLD_", 1, true), nil, f)
 		eq(text:find("bldMode", 1, true), nil, f)
 	end
-	for _, lang in ipairs({ "en", "ja" }) do
+	for _, lang in ipairs(testLangs()) do
 		local t = langStrings(lang)
 		eq(t.BHP_BLD_USE or t.BHP_BLD_PLAIN or t.BHP_BLD_KEY, nil, lang)
 	end
 end)
 
 -- spec 11.26 2, 3b: the hovered stop's label; 5a: the marks' tooltips end
--- with what the mouse does there; D-20261130-20 追記 2: an excluded stop a
+-- with what the mouse does there; an excluded stop a
 -- game line stops at says so
 test("ui: the hover label is the name and a person icon with the number; BHP_RANGE is not used", function()
 	reset()
@@ -8220,8 +8285,8 @@ test("ui: the hover label is the name and a person icon with the number; BHP_RAN
 			end
 		end
 		eq(n, 1, tab .. ": one label row")
-		-- right over its mark, on a ground (the review of
-		-- E-20261208-bhp-ui1: over the range's top edge it was about 95
+		-- right over its mark, on a ground (a look review:
+		-- over the range's top edge it was about 95
 		-- px off and read as another stop's name; no ground)
 		local mx, my = geometry.markAt(s)
 		eq(lb.markX, mx)
@@ -8254,7 +8319,7 @@ test("ui: the hover label is the name and a person icon with the number; BHP_RAN
 		end)
 		model.stopRectsOf = savedRects
 		if not okR then error(errR, 0) end
-		-- D-20261208-06 10 item 5: a stop at the map's top edge, where the
+		-- a stop at the map's top edge, where the
 		-- label does not fit over its mark: under it, its top LABEL_LIFT
 		-- under the mark's bottom (kept down on the mark before, it hid
 		-- the stop); the e2e's series says below
@@ -8320,7 +8385,7 @@ test("ui: the hover label is the name and a person icon with the number; BHP_RAN
 	end
 end)
 
--- aom-ui's choice after E-20261208-bhp-ui1 (spec 3.3's open point): the
+-- the choice after a look review (spec 3.3's open point): the
 -- hub's marks show the range and the name as every stop's; the HUB tag
 -- stays; a hub with no stop of its own (no range) its name only
 test("ui: the mouse over the hub's H or HUB tag shows its range and its name over the mark; no stop: the name only", function()
@@ -8525,7 +8590,7 @@ test("ui: the stop marks' tooltips end with the tab's actions line; an excluded 
 			eq(lastLine(e.tooltip), "BHP_ACT_MENU", st.id)
 			eq(tostring(e.tooltip):find("BHP_ACT_INFO", 1, true), nil, st.id)
 			if not st.excluded then
-				-- D-20261208-06 10 item 8: the name first, no range's
+				-- the name first, no range's
 				-- people (the hover label has them)
 				eq(lines(e.tooltip)[1], st.name, st.id)
 				eq(tostring(e.tooltip):find("BHP_STOP_TIP", 1, true), nil, st.id .. ": the range's people on the stops tab")
@@ -8575,7 +8640,7 @@ test("ui: the stop marks' tooltips end with the tab's actions line; an excluded 
 		local e = r["s" .. st.id]
 		if e and st.id ~= hubId then
 			-- (the lines tab: the stops tab's two numbers, second line;
-			-- the user, 2026-12-12: the same on both tabs)
+			-- the same on both tabs)
 			eq(lines(e.tooltip)[2], "BHP_STOP_TIP_TWO", st.id)
 			if st.group then
 				eq(lastLine(e.tooltip), "BHP_ACT_LINES", st.id)
@@ -8619,7 +8684,7 @@ end)
 
 test("present: stopTip on the stops tab: name, the two numbers' line, lines, actions (ja, en); none on the ×, a hub with no stop, the lines tab", function()
 	local present = require(P .. "present.lua")
-	for _, lang in ipairs({ "ja", "en" }) do
+	for _, lang in ipairs(testLangs()) do
 		local tr = langStrings(lang)
 		local key = present.reachKey("stops", "stop")
 		eq(key, "BHP_TIP_TWO_NUMBERS")
@@ -8930,7 +8995,7 @@ test("section: the rows are built of the parts section.rowWidths counts", functi
 					-- (the name: one TextView, or its lines in a column when
 					-- longer than its room; never cut)
 					-- (or its tag on a line of its own under the name: the
-					-- name and the tag in one column, aom-ui's answer to
+					-- name and the tag in one column, the look review of
 					-- 3bf3ac5 (b)); no empty place of ↑ ↓ (11.26 11a)
 					local tail = "bhp%-spacer,bhp%-person, bhp%-wait,Button,[%w%-]+$"
 					truthy(sh:find("^bhp%-grip%-none,bhp%-badge.-,TextView,TextView," .. tail)
@@ -8949,11 +9014,11 @@ test("section: the rows are built of the parts section.rowWidths counts", functi
 	end)
 end)
 
--- aom-ui's answer to 3bf3ac5 (c), as the window draws it: the stops tab's
+-- the look review of 3bf3ac5 (c), as the window draws it: the stops tab's
 -- excluded names at the font setting's sizes, never cut, the tag under a
 -- name past its room beside it; the e2e's excludedRows
-test("aom-ui's answer to 3bf3ac5 (c): the window: the stops tab's excluded list at the font setting's sizes, no \"...\", the tag under a long name; state excludedRows; ja and en", function()
-	for _, lang in ipairs({ "en", "ja" }) do
+test("the look review of 3bf3ac5 (c): the window: the stops tab's excluded list at the font setting's sizes, no \"...\", the tag under a long name; state excludedRows; ja and en", function()
+	for _, lang in ipairs(testLangs()) do
 		langStrings(lang, function(strs)
 			reset()
 			local ui = require(P .. "ui.lua").get()
@@ -8962,8 +9027,8 @@ test("aom-ui's answer to 3bf3ac5 (c): the window: the stops tab's excluded list 
 			local town
 			for _, st in ipairs(m.state.stops) do if st.existing then town = st end end
 			planMod.exclude(m.state, town.id)
-			local short = lang == "en" and "Bay" or "港"
-			local long = lang == "en" and "Yarmouth Central Station North Road Terminus East"
+			local short = not cjkLang(lang) and "Bay" or "港"
+			local long = not cjkLang(lang) and "Yarmouth Central Station North Road Terminus East"
 				or "ヤーマス中央駅前北口バスターミナル停留所東口"
 			for _, scale in ipairs({ "small", "medium", "large" }) do
 				local F = section.fonts(scale)
@@ -9049,7 +9114,7 @@ test("section: the stops tab lists the excluded stops, one row each, and a long 
 				section.textWidth(kids[3].params.text, section.FONT.annotation), backW), kids[1].params.text)
 		else
 			-- the name's lines and the tag under them in a column, spacer,
-			-- locate, back (aom-ui's answer to 3bf3ac5 (c)): no "..."
+			-- locate, back (the look review of 3bf3ac5 (c)): no "..."
 			eq(#kids, 4)
 			eq(kids[1].params.meta.class, "bhp-name-lines")
 			local col = kids[1].params.layout.params.children
@@ -9097,8 +9162,8 @@ test("section: the English labels the segments' widths come from are strings.jso
 	end
 end)
 
--- aom-text's strings for the sections as the user approved them
--- on 2026-11-29 (strings_section_20261129 (1) to (5)), word for word: key =
+-- the approved strings for the sections
+-- of 2026-11-29 (strings_section_20261129 (1) to (5)), word for word: key =
 -- { en, ja }
 local APPROVED_SECTION = {
 	-- (1) the three kinds and their tooltips
@@ -9141,17 +9206,16 @@ local APPROVED_SECTION = {
 	-- (1)'s note: Undo's words take the kinds' English (ja unchanged)
 	BHP_DID_LOOP1 = { "{group}: 1-way loop", "{group} を片回りのループにした" },
 	BHP_DID_LOOP = { "{group}: 2-way loop", "{group} を両回りのループにした" },
-	-- (2): the closing tooltips, the opening ones' "Hide the ..." (mod-keeper)
+	-- (2): the closing tooltips, the opening ones' "Hide the ..."
 	BHP_SEC_TIP_STOPS_CLOSE = { "Hide the stops", "停留所の一覧を閉じる" },
 	BHP_SEC_TIP_VEH_CLOSE = { "Hide the vehicles", "車両の一覧を閉じる" },
 }
 
--- the sections' strings bhp put in as working texts (the user, 2026-11-30:
--- the wording is left to bhp), for aom-text's pass at the next release:
+-- the sections' strings put in as working texts, for a text review at the
+-- next release:
 -- there, but not approved word for word yet
--- BHP_SEC_TRACK_FAILED_N: the row names what was not laid (the user,
--- 2026-11-30: the "敷けなかった道" row put right, the wording left to bhp;
--- bus_hub_planner_change_20261130_offset.md 3), no longer aom-text's
+-- BHP_SEC_TRACK_FAILED_N: the row names what was not laid (the
+-- "敷けなかった道" row put right), no longer the approved one
 -- BHP_SEC_TIP_TRACK_FAILED: "track or catenary" since + and 入れ替え put
 -- the catenary up (spec 6.1, 11.12), a working text again
 -- BHP_SEC_TIP_HEADWAY: base's line window's tooltip words since spec 11.39
@@ -9162,16 +9226,16 @@ local APPROVED_SECTION = {
 -- BHP_SEC_TIP_LANE_*, BHP_SEC_LANE_* (the direction icon's tooltip, with
 -- the line's name and without), BHP_SEC_TIP_ROUND* (the round and the
 -- average speed under the frequency's tooltip): spec 11.39 8, 10, the
--- forms bhp showed the user (agreed, 2026-12-11)
+-- forms agreed on 2026-12-11
 -- BHP_SEC_TIP_REC_OPEN, BHP_SEC_TIP_REC_CLOSE: the occupancy's tooltip
--- since it opens the occupancy record (spec 11.40 3; 文は仮, aom-text at
+-- since it opens the occupancy record (spec 11.40 3; a working text until
 -- the next release)
 local WORKING_SECTION = { BHP_SEC_TIP_REC_OPEN = true, BHP_SEC_TIP_REC_CLOSE = true, BHP_SEC_TRAM_NOROUTE = true, BHP_SEC_TIP_TRAM_NOROUTE = true, BHP_SEC_NOWIRE_N = true,
 	BHP_SEC_TIP_NOWIRE = true, BHP_SEC_TRACK_FAILED_N = true, BHP_SEC_TIP_TRACK_FAILED = true,
 	BHP_SEC_TIP_HEADWAY = true, BHP_SEC_FREQ = true, BHP_SEC_TIP_LANE_CW = true, BHP_SEC_TIP_LANE_CCW = true,
 	BHP_SEC_LANE_CW = true, BHP_SEC_LANE_CCW = true, BHP_SEC_TIP_ROUND = true, BHP_SEC_TIP_ROUND_SPEED = true }
 
-test("strings: the sections' strings are aom-text's approved ones, word for word", function()
+test("strings: the sections' strings are the approved ones, word for word", function()
 	local en, ja = langStrings("en"), langStrings("ja")
 	for k in pairs(WORKING_SECTION) do
 		truthy(type(en[k]) == "string" and #en[k] > 0 and type(ja[k]) == "string" and #ja[k] > 0, "working text " .. k)
@@ -9192,8 +9256,8 @@ test("strings: the sections' strings are aom-text's approved ones, word for word
 end)
 
 test("regression BHP-18: every row of a section fits its card in English and Japanese", function()
-	for _, lang in ipairs({ "en", "ja" }) do
-		local w = section.rowWidths(langStrings(lang))
+	for _, lang in ipairs(testLangs()) do
+		local w = section.rowWidths(langStrings(lang), nil, agesOf(lang))
 		-- (lineRow: a line's row of a group with lines, spec 3.6 11.11;
 		-- row3: a group with no lines, its - and +, no value: 11.39)
 		for _, k in ipairs({ "row1", "row3", "lineRow", "vehRow" }) do
@@ -9206,11 +9270,17 @@ test("regression BHP-18: every row of a section fits its card in English and Jap
 		-- stopwatch 5)
 		truthy(w.lineValues <= section.INNER, lang .. ": the values below fit")
 		truthy(w.stopRow <= section.SUB_INNER, lang .. " stopRow " .. w.stopRow)
-		-- a line row's direction: the two rows' buttons start at one place
+		-- a line row's direction: the two rows' buttons start at one place,
+		-- the column as wide as the language's wider word (laneColumn), so
+		-- no language shortens its words to LANE_W; en and ja keep LANE_W
 		local str = langStrings(lang)
+		local col = section.laneColumn(str.BHP_SEC_DIR_CW, str.BHP_SEC_DIR_CCW)
 		for _, k in ipairs({ "BHP_SEC_DIR_CW", "BHP_SEC_DIR_CCW" }) do
-			truthy(section.textWidth(str[k], section.FONT.body) <= section.LANE_W, lang .. " " .. k .. " wider than LANE_W")
+			truthy(section.textWidth(str[k], section.FONT.body) <= col, lang .. " " .. k .. " wider than its column " .. col)
 		end
+		truthy(col < section.LANE_W_MAX, lang .. ": the direction's column at its cap " .. col)
+		eq(cssRules()["TextView!bhp-lane!" .. section.laneClass(col)].minSize[1], col, lang .. ": the column's rule")
+		if lang == "en" or lang == "ja" then eq(col, section.LANE_W, lang .. ": the direction's column changed") end
 	end
 	eq(cssRules()["TextView!bhp-lane"].minSize[1], section.LANE_W, "the direction's least width")
 	-- a stop's name has room left beside the longest tag
@@ -9234,13 +9304,13 @@ test("regression BHP-18: every row of a section fits its card in English and Jap
 	eq(css["Window!bhp-window"].maxSize[1], section.WINDOW_MAX_W)
 end)
 
--- the user, 2026-11-30: the scroll bar lay over the groups' right end, and a
+-- the scroll bar lay over the groups' right end, and a
 -- horizontal scroll bar showed too. A CSS size is the box inside the
--- padding (the guideline's §4.3: size 24 + padding 4 measured 32), so the
+-- padding (size 24 + padding 4 measured 32), so the
 -- card at size CARD was CARD + 20 = 468 in the scroll's 464.
 test("regression 2026-11-30: a tab's sections leave the scroll bar its room and are no wider than the scroll shows", function()
 	local css = cssRules()
-	-- the room: the mock's 12 (bhp_section_mock_20261129), at least base's 8
+	-- the room: the mock's 12, at least base's 8
 	eq(section.SCROLL_BAR, 12)
 	local view = css["ScrollArea!bhp-groups"].maxSize[1]
 	eq(view, section.TAB_INNER)
@@ -9270,8 +9340,8 @@ test("regression 2026-11-30: a tab's sections leave the scroll bar its room and 
 	eq(section.outerWidth(nil), nil)
 	eq(section.outerWidth({}), nil)
 	-- the rows still fit the card's inside
-	for _, lang in ipairs({ "en", "ja" }) do
-		local w = section.rowWidths(langStrings(lang))
+	for _, lang in ipairs(testLangs()) do
+		local w = section.rowWidths(langStrings(lang), nil, agesOf(lang))
 		for _, k in ipairs({ "row1", "row3", "vehRow" }) do truthy(w[k] <= section.INNER, lang .. " " .. k) end
 		truthy(w.stopRow <= section.SUB_INNER, lang .. " stopRow")
 	end
@@ -9408,8 +9478,8 @@ test("2026-12-12 age: a vehicle row has its age at the right end before the came
 end)
 
 test("2026-12-12 occupancy icon: a vehicle row's occupancy is the line rows' icon before the numbers, no 人 in ja or en", function()
-	-- the user, 2026-12-12: the occupancy icon as elsewhere, no 人
-	for _, lang in ipairs({ "ja", "en" }) do
+	-- the occupancy icon as elsewhere, no 人
+	for _, lang in ipairs(testLangs()) do
 		local str = langStrings(lang)
 		eq(str.BHP_VEH_OCC:find("人", 1, true), nil, lang)
 		truthy(str.BHP_VEH_OCC:find("{pax}/{cap}", 1, true) and str.BHP_VEH_OCC:find("{pct}%", 1, true), lang)
@@ -9462,7 +9532,7 @@ test("2026-12-12 occupancy icon: a vehicle row's occupancy is the line rows' ico
 end)
 
 test("2026-12-12 vehicle window: a vehicle row's name is a secondary button that opens its window (selectEntity, stack), the camera's button kept; e2e vehwindow", function()
-	-- the user, 2026-12-12: a click on the name opens the vehicle window
+	-- a click on the name opens the vehicle window
 	reset()
 	local ui = require(P .. "ui.lua").get()
 	local controls = require(P .. "controls.lua")
@@ -9704,7 +9774,7 @@ test("regression 2026-11-30: both tabs' scrolls have no horizontal bar", functio
 	if not ok then error(err, 0) end
 end)
 
--- the user, 2026-11-30: the legend still told "□ 駅をハブにする" (the □ is gone:
+-- 2026-11-30: the legend still told "□ 駅をハブにする" (the □ is gone:
 -- a stop or terminal becomes the hub from the right-click menu). Since
 -- 2026-12-01 (too much text and explanation) the menu is named
 -- only, not what is in it; since spec 11.26 5a the legend is swatches and
@@ -9712,7 +9782,7 @@ end)
 -- tooltip (BHP_ACT_*)
 test("regression 2026-11-30: the legend and the marks' actions have no □ and tell the right-click menu", function()
 	local presentMod = require(P .. "present.lua")
-	for _, lang in ipairs({ "en", "ja" }) do
+	for _, lang in ipairs(testLangs()) do
 		local str = langStrings(lang)
 		for k, v in pairs(str) do
 			if k:find("^BHP_LEG_") or k:find("^BHP_ACT_") then
@@ -9724,27 +9794,46 @@ test("regression 2026-11-30: the legend and the marks' actions have no □ and t
 	end
 	truthy(langStrings("en").BHP_ACT_MENU:find("Right-click: menu", 1, true))
 	truthy(langStrings("ja").BHP_ACT_MENU:find("右クリック: メニュー", 1, true))
-	-- each legend word is short: one line of the bar, all of a tab's
-	-- entries within the map's width with their swatches
+	-- each legend word is short: in en and ja one line of the bar, all of
+	-- a tab's entries within the map's width with their swatches; another
+	-- language's words are not cut to fit (the translation review): there
+	-- the legend may take its second line (section.legendRows), which must
+	-- hold the rest, at every font setting
 	local W = require(P .. "geometry.lua").BASE_WIDTH
-	for _, lang in ipairs({ "en", "ja" }) do
+	local swW = {}
+	for _, e in ipairs(presentMod.legendSwatches()) do swW[e.class] = e.size[1] end
+	for _, lang in ipairs(testLangs()) do
 		local str = langStrings(lang)
 		for _, tab in ipairs({ "stops", "lines" }) do
-			local w = 0
-			for _, e in ipairs(presentMod.legend(tab, 1)) do
-				w = w + 28 + section.textWidth(str[e.text], section.FONT.annotation) + section.GAP
+			if lang == "en" or lang == "ja" then
+				local w = 0
+				for _, e in ipairs(presentMod.legend(tab, 1)) do
+					w = w + 28 + section.textWidth(str[e.text], section.FONT.annotation) + section.GAP
+				end
+				-- Undo / Redo (24 each) and their gaps at the right
+				truthy(w + 2 * 24 + 3 * section.GAP_TIGHT <= W, lang .. " " .. tab .. " legend " .. w .. " px")
+			else
+				for _, scale in ipairs({ "small", "medium", "large" }) do
+					local px = section.fonts(scale).annotation
+					local widths = {}
+					for i, e in ipairs(presentMod.legend(tab, 1, 1, 1)) do
+						widths[i] = section.legendItemWidth(swW[e.swatch], section.textWidth(str[e.text], px))
+					end
+					local plan = section.legendRowsReal(widths, W)
+					local w2 = 0
+					for j, i in ipairs(plan.rows[2] or {}) do w2 = w2 + widths[i] + (j > 1 and section.LEGEND_GAP or 0) end
+					truthy(w2 <= W, lang .. " " .. scale .. " " .. tab .. ": the legend's second line " .. w2 .. " px")
+				end
 			end
-			-- Undo / Redo (24 each) and their gaps at the right
-			truthy(w + 2 * 24 + 3 * section.GAP_TIGHT <= W, lang .. " " .. tab .. " legend " .. w .. " px")
 		end
 	end
 end)
 
 -- spec 11.19 (18): a click on the stops tab shows the stop info (11.13's
--- "nothing" replaced, D-20261205-19), so the stop marks tell it, and the
+-- "nothing" replaced), so the stop marks tell it, and the
 -- right-click menu still (since 11.26 5a in their tooltip's last line)
 
--- the user, 2026-12-01: too much text and explanation, and a
+-- 2026-12-01: too much text and explanation, and a
 -- train station cannot be the hub: no text tells the player to make another
 -- station the hub, and the shortened texts stay shorter than they were (their
 -- ja lengths before, in characters)
@@ -9759,9 +9848,9 @@ local SHORTENED_EN = {
 	BHP_WHY_NODEPOT = 117, BHP_WHY_TRAMNODEPOT = 117, BHP_SEC_TIP_NOWIRE = 140, BHP_SEC_TIP_TRAM_NOROUTE = 148,
 	BHP_TRACK_FAILED = 110, BHP_WHY_PLACE_STOP = 124, BHP_TIP_NOHUB = 126, BHP_WHY_HUBSTREET = 108,
 }
--- the user's text for it names what can be the hub instead of "the Lines
+-- the text for it names what can be the hub instead of "the Lines
 -- tab, another station": 2 characters longer than the 53 before, and 2
--- more for 「設置できる」 in place of 「置ける」 (spec 11.26 5b, D-20261208-05)
+-- more for 「設置できる」 in place of 「置ける」 (spec 11.26 5b)
 local HUBSTREET_JA_MAX = 53 + 2 + 2
 
 local function charCount(s)
@@ -9792,7 +9881,7 @@ test("regression 2026-12-01: no text sends the player to another station as the 
 	end
 end)
 
--- spec 11.26 5b (D-20261208-05, D-20261208-06 5b): the UI words. A new
+-- spec 11.26 5b: the UI words. A new
 -- stop is 「追加」 (its pair 「既存」), placing is 「設置」; 「足す」 and
 -- 「置く」 are spoken words, not the UI's (「足りない」 = short of, another
 -- word, stays). English: existing / new.
@@ -9878,7 +9967,7 @@ test("fix 6-2/3: the grey buttons' tooltips: the name as the pressable tooltip s
 	for _, lang in ipairs({ "en", "ja" }) do
 		local str = langStrings(lang)
 		-- 2: the one-way reason and where the map shows it, two lines
-		-- (meta.tooltip does not wrap past 800 px [計測 E-20261208-bhp-ui4])
+		-- (meta.tooltip does not wrap past 800 px [計測])
 		-- (langStrings keeps strings.json's escapes: its "\\n" is the
 		-- game's line break)
 		local tip = str.BHP_TIP_KIND_ONEWAY:gsub("\\n", "\n")
@@ -9886,12 +9975,12 @@ test("fix 6-2/3: the grey buttons' tooltips: the name as the pressable tooltip s
 		truthy(a and b, lang .. ": BHP_TIP_KIND_ONEWAY on two lines: " .. str.BHP_TIP_KIND_ONEWAY)
 		truthy(a:find(lang == "ja" and "一方通行" or "one-way", 1, true), lang .. " first line: the reason")
 		truthy(b:find(lang == "ja" and "地図" or "map", 1, true), lang .. " second line: the map")
-		-- the user, 2026-12-09: the map draws them only while the mouse is
+		-- the map draws them only while the mouse is
 		-- on the button, so the line says they are shown now, in yellow
 		-- (no "the current group's": the button is that group's)
 		eq(b, lang == "ja" and "一方通行の道路を地図に黄色で示しています。"
 			or "The one-way streets are shown in yellow on the map.", lang .. " second line")
-		-- D-20261208-05: no 足す / 置く in the UI's words
+		-- no 足す / 置く in the UI's words (追加 / 設置 instead)
 		truthy(not tip:find("足", 1, true) and not tip:find("置", 1, true), lang .. ": 足す / 置く in " .. tip)
 		-- 3: the names the grey buttons start with are the words of the
 		-- tooltips the pressable ones show (the kind's first line, the
@@ -9950,10 +10039,10 @@ test("spec 11.26 5b: the UI says 追加 and 設置, never 足す or 置く; Engl
 	end
 end)
 
--- spec 11.3 (the user, 2026-12-01: dark for "track laid" was hard to tell,
+-- spec 11.3 (dark for "track laid" was hard to tell,
 -- plan B chosen): the map draws no dark line, so the legend
 -- names no dark colour; nor orange since the streets to lay are not drawn
--- (the user, 2026-12-03: the orange goes for now); nor yellow since +
+-- (the orange goes for now); nor yellow since +
 -- and 入れ替え put the catenary up (spec 3.3, 11.12); red told
 test("spec 11.3: the track legend has no dark colour, orange or yellow and keeps red", function()
 	local presentMod = require(P .. "present.lua")
@@ -9981,7 +10070,7 @@ test("spec 11.3: the track legend has no dark colour, orange or yellow and keeps
 	eq(langStrings("ja").BHP_TRACK_LEGEND, nil, "the sentence is gone")
 end)
 
--- aom-ui's review of E-20261208-bhp-ui2 (en, large: an excluded stop's
+-- the look review (en, large: an excluded stop's
 -- row and a line row ran past the card): the sizes of base's
 -- font_scaling.css.lua per setting, the line rows' values below at large
 test("section: the font settings' sizes, their names from getFontScaleClass's value; the worst rows' halves fit at every size", function()
@@ -10011,7 +10100,7 @@ test("section: the font settings' sizes, their names from getFontScaleClass's va
 	eq(section.fontScaleName(newproxy(true), nil), "small")
 	-- (the "large only" rule, section.lineValuesBelow, is gone: the line
 	-- rows' values go below by width, section.lineValuesWrap, tested in
-	-- "aom-ui's answer to 9f9967c 1")
+	-- "the look review of 9f9967c 1")
 	eq(section.lineValuesBelow, nil, "the large-only rule is back")
 	-- the rows at each setting and language: the worst line row's two
 	-- halves each fit the card at every size (what lineValuesWrap falls
@@ -10020,13 +10109,13 @@ test("section: the font settings' sizes, their names from getFontScaleClass's va
 	-- one line at small and medium in both languages (en 388 / 411, ja
 	-- 397 / 430); at large ja (452) went below by width. With the
 	-- direction's icon (11.39) every size fits (below)
-	for _, lang in ipairs({ "en", "ja" }) do
+	for _, lang in ipairs(testLangs()) do
 		local str = langStrings(lang)
-		local small, none = section.rowWidths(str, "small"), section.rowWidths(str)
+		local small, none = section.rowWidths(str, "small", agesOf(lang)), section.rowWidths(str, nil, agesOf(lang))
 		for k, v in pairs(small) do eq(none[k], v, lang .. " " .. k .. ": nil is small") end
 		local prev
 		for _, scale in ipairs({ "small", "medium", "large" }) do
-			local w = section.rowWidths(str, scale)
+			local w = section.rowWidths(str, scale, agesOf(lang))
 			if prev then truthy(w.lineRow > prev.lineRow, lang .. " " .. scale .. ": wider with the font") end
 			prev = w
 			truthy(w.lineButtons <= section.INNER, lang .. " " .. scale .. " lineButtons " .. w.lineButtons)
@@ -10034,41 +10123,45 @@ test("section: the font settings' sizes, their names from getFontScaleClass's va
 			-- (the worst row on one line: within the card but at ja large,
 			-- 439 since the occupancy is the record's button with its
 			-- arrow, spec 11.40 3; that row's values go below by width)
-			if not (lang == "ja" and scale == "large") then
+			-- (the other languages: a row past the card puts its values
+			-- below by width, lineValuesWrap; the halves above must fit)
+			if lang == "en" or (lang == "ja" and scale ~= "large") then
 				truthy(w.lineRow <= section.INNER, lang .. " " .. scale .. " lineRow " .. w.lineRow)
 			end
 			-- a row as the e2e's (one-digit vehicles) stays one line
 			-- (with the direction's icon, as the game draws it since spec
 			-- 11.39: with its word ja large went past the card once the
 			-- occupancy became the record's button, spec 11.40 3)
-			eq((section.lineValuesWrap({ { laneIcon = "lane_cw", lane = str.BHP_SEC_DIR_CW, vehicles = "2",
-				headway = (str.BHP_SEC_FREQ:gsub("{n}", "272")), occ = "100%" } }, scale)), false,
-				lang .. " " .. scale .. ": a row as the e2e's stays one line")
+			if lang == "en" or lang == "ja" then
+				eq((section.lineValuesWrap({ { laneIcon = "lane_cw", lane = str.BHP_SEC_DIR_CW, vehicles = "2",
+					headway = (str.BHP_SEC_FREQ:gsub("{n}", "272")), occ = "100%" } }, scale)), false,
+					lang .. " " .. scale .. ": a row as the e2e's stays one line")
+			end
 			truthy(w.row3 <= section.INNER, lang .. " " .. scale .. " row3 " .. w.row3)
 			truthy(w.vehRow <= section.INNER, lang .. " " .. scale .. " vehRow " .. w.vehRow)
-			-- the vehicle row with its age (the user, 2026-12-12): within
+			-- the vehicle row with its age: within
 			-- its list's inside, the names keeping at least VEH_NAME_MIN
 			truthy(w.vehRow <= section.SUB_INNER, lang .. " " .. scale .. " vehRow in its list " .. w.vehRow)
 			truthy(w.vehName >= section.VEH_NAME_MIN and w.vehName <= section.VEH_NAME, lang .. " " .. scale .. " vehName " .. w.vehName)
 			eq(w.vehRow, w.vehName + section.vehRowRest(section.vehOccWidth(section.textWidth((str.BHP_VEH_OCC:gsub("{pax}", "999")
 				:gsub("{cap}", "999"):gsub("{pct}", "100")), section.fonts(scale).annotation)),
-				section.vehAgeWidth(section.fonts(scale).annotation)), lang .. " " .. scale .. ": the age counted")
+				section.vehAgeWidth(section.fonts(scale).annotation, agesOf(lang))), lang .. " " .. scale .. ": the age counted")
 		end
 		-- (since spec 11.39 the direction is a 24 px icon, not the word at
 		-- least LANE_W: the worst row was en 366 / 389 / 404, ja 375 / 399 /
 		-- 415; since spec 11.40 3 the occupancy's button adds its arrow and
 		-- padding, 24: en 390 / 413 / 428, ja 399 / 423 / 439, so ja large's
-		-- worst row goes below by width, as aom-ui's rule says)
+		-- worst row goes below by width, as the look review's rule says)
 		if lang == "en" then
-			truthy(section.rowWidths(str, "large").lineRow <= section.INNER, lang .. " large: the worst row past the card")
+			truthy(section.rowWidths(str, "large", agesOf(lang)).lineRow <= section.INNER, lang .. " large: the worst row past the card")
 		end
 	end
 end)
 
--- aom-ui's answer to 9f9967c, 1: a line row's values go under its buttons
+-- the look review of 9f9967c, 1: a line row's values go under its buttons
 -- by the row's estimated width (past INNER, 432), at every font size; a
 -- loop both ways' two rows together
-test("aom-ui's answer to 9f9967c 1: section.lineValuesWrap: past the card at small wraps, within it at large does not; two rows together; rows with no values", function()
+test("the look review of 9f9967c 1: section.lineValuesWrap: past the card at small wraps, within it at large does not; two rows together; rows with no values", function()
 	eq(section.INNER, 432)
 	-- a one-way line's row, short values: fits at large (no "large only")
 	local short = { vehicles = "2", headway = "272 s", occ = "50%" }
@@ -10131,12 +10224,12 @@ test("aom-ui's answer to 9f9967c 1: section.lineValuesWrap: past the card at sma
 	truthy(section.lineRowWidth(newproxy(true), "small") > 0)
 end)
 
--- aom-ui's answer to 3bf3ac5 (b): a stop's name and its tags on one line
+-- the look review of 3bf3ac5 (b): a stop's name and its tags on one line
 -- when the whole name fits beside them, else the tags under the name; the
 -- name wraps only when it is wider than the row without the tags; never
 -- cut. (The six characters' rule of 6c1d910 is gone: a name wrapped
 -- beside its tags made the small font's row higher than the large one's.)
-test("aom-ui's answer to 3bf3ac5 (b): section.stopRowLayout: one line when the name fits beside the tags, else the tags under an unwrapped name; the boundary; ja and en; nil and empty names", function()
+test("the look review of 3bf3ac5 (b): section.stopRowLayout: one line when the name fits beside the tags, else the tags under an unwrapped name; the boundary; ja and en; nil and empty names", function()
 	local S = section.fonts("small")
 	local L = section.fonts("large")
 	eq(section.nameMinWidth, nil, "the six characters' rule is gone")
@@ -10196,13 +10289,13 @@ test("aom-ui's answer to 3bf3ac5 (b): section.stopRowLayout: one line when the n
 	-- the real rooms, ja and en, at every font setting: never cut, the name
 	-- whole; under the tags only when it does not fit beside them, and then
 	-- not wrapped while it fits the whole room
-	for _, lang in ipairs({ "en", "ja" }) do
+	for _, lang in ipairs(testLangs()) do
 		local str = langStrings(lang)
 		-- the tags a row carries since spec 3.6 11b (the waiting people in
 		-- their column, no longer a tag): the longest is a tag and the road's
 		local tags = { "", str.BHP_TAG_PLANNED, str.BHP_TAG_PLANNED .. " · " .. str.BHP_TAG_NOROAD,
 			str.BHP_TAG_HUB .. " · " .. str.BHP_TAG_NOROAD }
-		local names = lang == "en"
+		local names = not cjkLang(lang)
 			and { "Bay", "Yarmouth Market Street", "Yarmouth Central Station North Road Terminus",
 				"Saint-Pierre-des-Corps-Gare-Routière-Nord", "Supercalifragilisticexpialidocious-Platz" }
 			or { "港", "ヤーマス中央市場通り", "ヤーマス中央駅前北口バスターミナル停留所東" }
@@ -10229,9 +10322,13 @@ test("aom-ui's answer to 3bf3ac5 (b): section.stopRowLayout: one line when the n
 			end
 		end
 		-- the longest tag at large leaves a long name no room beside it: under
-		local lay = section.stopRowLayout(names[2], tags[4], nil, L, section.waitWidth(3, L.annotation))
-		eq(lay.below, true, lang .. " large: the longest tag beside a long name")
-		eq(#lay.lines, 1)
+		-- (en and ja: the words this was measured with; a shorter tag of
+		-- another language may leave room)
+		if lang == "en" or lang == "ja" then
+			local lay = section.stopRowLayout(names[2], tags[4], nil, L, section.waitWidth(3, L.annotation))
+			eq(lay.below, true, lang .. " large: the longest tag beside a long name")
+			eq(#lay.lines, 1)
+		end
 		-- the excluded word counts with the tags
 		local ex = section.stopRowLayout("Bay", str.BHP_TAG_PLANNED, str.BHP_TAG_EXCLUDED, S)
 		eq(ex.room, section.stopNameRoom(section.textWidth(str.BHP_TAG_PLANNED, S.annotation)
@@ -10241,10 +10338,10 @@ test("aom-ui's answer to 3bf3ac5 (b): section.stopRowLayout: one line when the n
 	eq(section.stopRowLayout("Bay", "x").room, section.stopRowLayout("Bay", "x", nil, S).room)
 end)
 
--- aom-ui's answer to 3bf3ac5 (b): the small font's row is never higher than
+-- the look review of 3bf3ac5 (b): the small font's row is never higher than
 -- a larger one's (the six characters' rule wrapped a name beside its tags
 -- at small into more lines than the large font's name over its tags)
-test("aom-ui's answer to 3bf3ac5 (b): a stop row's lines at small are no more than at medium, no more than at large; ja and en, with and without the excluded word", function()
+test("the look review of 3bf3ac5 (b): a stop row's lines at small are no more than at medium, no more than at large; ja and en, with and without the excluded word", function()
 	local function count(lay)
 		return #lay.lines + (lay.below and #lay.tagLines or 0)
 	end
@@ -10252,7 +10349,7 @@ test("aom-ui's answer to 3bf3ac5 (b): a stop row's lines at small are no more th
 		return #lay.lines * F.body + (lay.below and #lay.tagLines * F.annotation or 0)
 	end
 	local checked = 0
-	for _, lang in ipairs({ "en", "ja" }) do
+	for _, lang in ipairs(testLangs()) do
 		local str = langStrings(lang)
 		-- (the tags since spec 3.6 11b: no waiting people's tag, their
 		-- column in the row instead)
@@ -10294,11 +10391,11 @@ test("aom-ui's answer to 3bf3ac5 (b): a stop row's lines at small are no more th
 	truthy(count(small) <= count(large), count(small) .. " > " .. count(large))
 end)
 
--- aom-ui's answer to 3bf3ac5 (c): the stops tab's excluded list as the
+-- the look review of 3bf3ac5 (c): the stops tab's excluded list as the
 -- lines tab's stop rows: no "...", the tag under the name when the whole
 -- name does not fit beside it, the name wrapped only past the whole room
-test("aom-ui's answer to 3bf3ac5 (c): section.excludedRowLayout: the stops tab's excluded names never cut; the tag under a long name; the font setting's sizes; ja and en; nil and empty", function()
-	for _, lang in ipairs({ "en", "ja" }) do
+test("the look review of 3bf3ac5 (c): section.excludedRowLayout: the stops tab's excluded names never cut; the tag under a long name; the font setting's sizes; ja and en; nil and empty", function()
+	for _, lang in ipairs(testLangs()) do
 		local str = langStrings(lang)
 		for _, scale in ipairs({ "small", "medium", "large" }) do
 			local F = section.fonts(scale)
@@ -10335,9 +10432,9 @@ test("aom-ui's answer to 3bf3ac5 (c): section.excludedRowLayout: the stops tab's
 	end
 end)
 
--- aom-ui's answer to 9f9967c, 4: the excluded stop's × on the map and in
+-- the look review of 9f9967c, 4: the excluded stop's × on the map and in
 -- the legend are the same icon at the same share of their squares
-test("aom-ui's answer to 9f9967c 4: section.xMark: about 0.7 of the square, an even margin; the legend's 14 and the map's 16", function()
+test("the look review of 9f9967c 4: section.xMark: about 0.7 of the square, an even margin; the legend's 14 and the map's 16", function()
 	local px, mg = section.xMark(14)
 	eq(px, 10)
 	eq(mg, 2)
@@ -10394,7 +10491,7 @@ test("section: wrapLines breaks at the last space or hyphen, CJK between charact
 		each(lines, room)
 		eq((table.concat(lines):gsub(" ", "")), (s:gsub(" ", "")), s)
 	end
-	-- hyphens (aom-ui's answer to 3bf3ac5 (b)): a break after the last
+	-- hyphens (the look review of 3bf3ac5 (b)): a break after the last
 	-- hyphen that fits, the hyphen kept at its line's end, nothing lost
 	local hy = "Saint-Pierre-des-Corps"
 	room = section.textWidth("Saint-Pierre-", B)
@@ -10435,9 +10532,9 @@ test("section: widths: nil, empty, ASCII, CJK, fit cuts with ...", function()
 	eq(section.fit("Yarmouth", 14, 0), "")
 	eq(section.fit(nil, 14, 50), "")
 	-- the widest choice sets W, the same for every button of the group
-	-- the kinds are icons (24): W 32, H 30 (aom-ui's 32 x 30); bus and
-	-- tram are base's HUD 24 ones, so the same 32 x 30 (the user,
-	-- 2026-12-05: the icons of the first row differed in size)
+	-- the kinds are icons (24): W 32, H 30 (the look review's 32 x 30); bus and
+	-- tram are base's HUD 24 ones, so the same 32 x 30 (the icons of the
+	-- first row differed in size)
 	eq(section.segWidth("kind"), 32)
 	eq(section.segHeight("kind"), 30)
 	eq(section.ICON.mode_bus[1], "::/gui/hud/icons/vehicle_bus.tga")
@@ -10475,12 +10572,20 @@ test("css: the word groups (options, the route switch) keep the kit's 8 left and
 		eq(r.padding[3], section.BUTTON_PADDING[3])
 		-- the game adds the padding outside minSize (BHP-46): the button is
 		-- segWidth + BUTTON_PAD at the small font, as before the padding
-		eq(r.minSize[1] + r.padding[2] + r.padding[4], section.segWidth(name) + section.BUTTON_PAD, name .. " width")
-		eq(r.minSize[2], section.segHeight(name))
+		-- the route switch: minSize in the class of its W only (the
+		-- language drawn's, put on by the window; en's and ja's here)
+		local ms = r.minSize
+		if section.SEG_BY_LANG[name] then
+			eq(r.minSize, nil, name .. ": minSize in its classes only")
+			ms = assert(rules["ToggleButtonGroup!bhp-seg-" .. name .. "!" .. section.segClass(section.segWidth(name))
+				.. " ToggleButton"], "no class of " .. name .. "'s W").minSize
+		end
+		eq(ms[1] + r.padding[2] + r.padding[4], section.segWidth(name) + section.BUTTON_PAD, name .. " width")
+		eq(ms[2], section.segHeight(name))
 		-- the English word fits minSize (the room is outside it)
 		for _, c in ipairs(section.SEG[name]) do
 			local w = section.textWidth(section.EN[c.label] or c.label, section.FONT.body)
-			truthy(w <= r.minSize[1], name .. " " .. tostring(c.label) .. " " .. w .. " > " .. r.minSize[1])
+			truthy(w <= ms[1], name .. " " .. tostring(c.label) .. " " .. w .. " > " .. ms[1])
 		end
 	end
 end)
@@ -10510,7 +10615,7 @@ test("section: bus / tram and the three kinds are Segmented Controls of the grou
 	eq(#row2[2].params.buttons, 3)
 	eq(row2[1].params.selected, 2, "tram")
 	eq(row2[2].params.selected, 2, "loop1")
-	-- bus and tram are icons, the kinds too (the user, 2026-11-30: icons again),
+	-- bus and tram are icons, the kinds too (icons again),
 	-- their names first in their tooltips; bus and tram keep their tooltips as
 	-- they were
 	eq(row2[1].params.buttons[1].content.params.path, section.ICON.mode_bus[1])
@@ -10550,7 +10655,7 @@ test("section: bus / tram and the three kinds are Segmented Controls of the grou
 	truthy(un.borderColor and on.borderColor, "no border colours")
 	for i = 1, 4 do eq(on.borderColor[i], un.borderColor[i], "the chosen button's border") end
 	truthy(un.borderColor[4] > 0, "the border is not invisible")
-	-- the game adds the padding outside minSize (BUG.md BHP-46: minSize 32
+	-- the game adds the padding outside minSize (BHP-46: minSize 32
 	-- with padding 4 + 4 was read 40 wide), so minSize + padding is the
 	-- button on the screen: segWidth x segHeight, 32 x 30, what
 	-- section.row1Parts counts
@@ -10586,7 +10691,7 @@ test("section: bus / tram and the three kinds are Segmented Controls of the grou
 	-- the first row's estimate counts each such button as segWidth
 	eq(section.row1Parts().mode, 2 * (css["ToggleButtonGroup!bhp-seg-mode ToggleButton"].minSize[1] + pad[2] + pad[4]))
 	eq(section.row1Parts().kind, 3 * (css["ToggleButtonGroup!bhp-seg-kind ToggleButton"].minSize[1] + pad[2] + pad[4]))
-	-- the kinds' icons: 24, white, BaseVeryDark on the chosen one (aom-ui's)
+	-- the kinds' icons: 24, white, BaseVeryDark on the chosen one
 	local ic, icOn = css["ToggleButtonGroup!bhp-seg-kind ToggleButton ImageView"],
 		css["ToggleButtonGroup!bhp-seg-kind ToggleButton!checked ImageView"]
 	eq(ic.size[1], 24)
@@ -10677,13 +10782,13 @@ test("spec 3.6 11.11: row 1 ends with the stops; the Line Manager is in each lin
 	eq(opened2[1][2], 701)
 end)
 
--- aom-ui's review of E-20261208-bhp-ui2 (en, large: the CW row's "2.7km
+-- the look review (en, large: the CW row's "2.7km
 -- ⏱4.4 min 100%" ran past the card's right edge): at the large font a
 -- line row's length, headway and occupancy go on a line of their own, at
 -- the right; small and medium keep one line
-test("regression E-20261208-bhp-ui2 D: a line row's values below its buttons when past the card (en: one line at small, below at large); state valuesBelow", function()
-	-- (the strings drawn: the rule is by the rows' widths now, aom-ui's
-	-- answer to 9f9967c; the keys would be wider than any word)
+test("regression: a line row's values below its buttons when past the card (en: one line at small, below at large); state valuesBelow", function()
+	-- (the strings drawn: the rule is by the rows' widths now, the look
+	-- review of 9f9967c; the keys would be wider than any word)
 	langStrings("en", function(strs)
 	reset()
 	local ui = require(P .. "ui.lua").get()
@@ -10810,11 +10915,11 @@ test("regression E-20261208-bhp-ui2 D: a line row's values below its buttons whe
 	end)
 end)
 
--- aom-ui's answer to 9f9967c, 1, as the window draws it: the line rows'
+-- the look review of 9f9967c, 1, as the window draws it: the line rows'
 -- values go below by width, at small too, and stay on one line at large
 -- when they fit; both rows of a loop both ways together; state
 -- valuesWidth
-test("aom-ui's answer to 9f9967c 1: the window: a row past the card wraps at small, a row within it stays at large, both rows together; state valuesWidth", function()
+test("the look review of 9f9967c 1: the window: a row past the card wraps at small, a row within it stays at large, both rows together; state valuesWidth", function()
 	langStrings("en", function(strs)
 	reset()
 	local ui = require(P .. "ui.lua").get()
@@ -10894,7 +10999,7 @@ test("aom-ui's answer to 9f9967c 1: the window: a row past the card wraps at sma
 	end)
 end)
 
--- spec 11.39 8, 9, 10 (the user, 2026-12-11: the direction's tooltip has the
+-- spec 11.39 8, 9, 10 (the direction's tooltip has the
 -- line's name, the group's both lines' names, the frequency's the distance
 -- and the average speed)
 test("spec 11.39 8, 10: model.lineRows: the line's name and the direction's tooltip, one round and the average speed (none with no vehicles, \"--\", the frequency not read, a changed route, pending ways); a speed past SPEED_WARN logged once a line", function()
@@ -11047,7 +11152,7 @@ test("spec 11.39 9: model.nameTip: built, the game's line names alone a line eac
 	langStrings("ja", function(strs)
 	local m, g = builtScene("loop", 2, { 2, 1 })
 	m.live.names = { [701] = "町 グループ 1 右回り", [702] = "町 グループ 1 左回り" }
-	-- the user (2026-12-12): "built" is not needed
+	-- "built" is not needed
 	eq(model.nameTip(m, g), "町 グループ 1 右回り\n町 グループ 1 左回り")
 	truthy(not model.nameTip(m, g):find("作成済み", 1, true), "作成済み in a built group's tooltip")
 	eq(strs.BHP_TIP_STATUS_BUILT, nil, "the key is gone")
@@ -11135,6 +11240,26 @@ test("spec 11.39 ui: the direction's icon with the line's name, the name's toolt
 		local w = find(tree, function(n) return n.widget == "TextView" and n.params and n.params.text == strs.BHP_SEC_DIR_CCW end)
 		eq(#w, 1, "the word")
 		eq(w[1].params.meta.tooltip, "左回り：北 左回り")
+		-- ja's column: LANE_W's class, as before the column followed the words
+		truthy(w[1].params.meta.class:find("bhp-lane, " .. section.laneClass(section.LANE_W) .. ",", 1, true), w[1].params.meta.class)
+		-- a language whose word is wider: its column, the same in both rows
+		local keepCW, keepCCW = strs.BHP_SEC_DIR_CW, strs.BHP_SEC_DIR_CCW
+		strs.BHP_SEC_DIR_CW, strs.BHP_SEC_DIR_CCW = "Orario", "Antiorario"
+		section.UNREADABLE.lane_cw = true
+		local okL, errL = pcall(function()
+			tree = react.render(ui.Planner{ town = 42, opened = opened })
+			local col = section.laneColumn("Orario", "Antiorario")
+			truthy(col > section.LANE_W)
+			local ws = find(tree, function(n) return n.widget == "TextView" and n.params
+				and (n.params.text == "Orario" or n.params.text == "Antiorario") end)
+			eq(#ws, 2, "the two words")
+			for _, n in ipairs(ws) do
+				truthy(n.params.meta.class:find(section.laneClass(col), 1, true), n.params.meta.class)
+			end
+		end)
+		section.UNREADABLE.lane_cw = nil
+		strs.BHP_SEC_DIR_CW, strs.BHP_SEC_DIR_CCW = keepCW, keepCCW
+		if not okL then error(errL, 0) end
 	end)
 	section.UNREADABLE.lane_ccw = nil
 	if not okU then error(errU, 0) end
@@ -11157,6 +11282,69 @@ test("spec 11.39 ui: the direction's icon with the line's name, the name's toolt
 	eq(lr[2].avgKmh, nil)
 	end)
 	end)
+end)
+
+test("translation review: section.laneColumn: LANE_W, or the wider word at the body font up to LANE_W_MAX; laneWidth and lineRowWidth take it; en and ja 46 at every font", function()
+	eq(section.laneColumn("CW", "CCW"), section.LANE_W)
+	eq(section.laneColumn("右回り", "左回り"), section.LANE_W)
+	eq(section.laneColumn(nil, nil), section.LANE_W)
+	local long = "Antiorario"
+	local lw = math.ceil(section.textWidth(long, section.FONT.body))
+	truthy(lw > section.LANE_W, "the long word within LANE_W: " .. lw)
+	eq(section.laneColumn("Orario", long), lw, "the wider of the two")
+	eq(section.laneColumn(long, "Orario"), lw, "either order")
+	eq(section.laneColumn(string.rep("W", 40), "x"), section.LANE_W_MAX, "capped")
+	-- past LANE_W at the body font: the column at the font asked, so the
+	-- two rows stay in line at medium and large too
+	eq(section.laneColumn("Orario", long, 19), math.ceil(section.textWidth(long, 19)))
+	truthy(section.laneColumn("Orario", long, 19) > lw)
+	-- within LANE_W at the body font (en, ja): LANE_W at any font, as before
+	eq(section.laneColumn("CW", "CCW", 19), section.LANE_W)
+	eq(section.laneColumn("右回り", "左回り", 19), section.LANE_W)
+	eq(section.laneClass(53), "bhp-lanew-53")
+	-- every language's column at every font within the cap
+	for _, lang in ipairs(testLangs()) do
+		local s = langStrings(lang)
+		for _, scale in ipairs({ "small", "medium", "large" }) do
+			local px = section.fonts(scale).body
+			local c = section.laneColumn(s.BHP_SEC_DIR_CW, s.BHP_SEC_DIR_CCW, px)
+			truthy(c < section.LANE_W_MAX, lang .. " " .. scale .. ": at the cap " .. c)
+			if c > section.LANE_W then
+				truthy(section.textWidth(s.BHP_SEC_DIR_CW, px) <= c and section.textWidth(s.BHP_SEC_DIR_CCW, px) <= c,
+					lang .. " " .. scale .. ": a word past its column " .. c)
+			end
+		end
+	end
+	-- laneWidth: the column is the least; the word wider at a bigger font
+	-- than its column takes its own width, as before
+	eq(section.laneWidth(nil, "Orario", section.FONT.body, lw), lw + section.LANE_MARGIN)
+	eq(section.laneWidth(nil, "CW", section.FONT.body, nil), section.LANE_W + section.LANE_MARGIN)
+	eq(section.laneWidth(nil, long, 19, lw), section.textWidth(long, 19) + section.LANE_MARGIN)
+	eq(section.laneWidth("lane_cw", long, section.FONT.body, lw), 24 + section.LANE_MARGIN, "the icon, whatever the column")
+	-- a line row with the word: the column counts, and pushes the values
+	-- below sooner (the rule of spec 3.6)
+	local p = { lane = "Orario", vehicles = "12", headway = "10000 s", occ = "100%" }
+	local narrow = section.lineRowWidth(p, "small")
+	p.laneCol = lw
+	local grown = section.lineRowWidth(p, "small") - narrow
+	truthy(math.abs(grown - (lw - math.max(section.LANE_W, section.textWidth("Orario", section.FONT.body)))) < 1e-6, "grown " .. grown)
+	-- en and ja: the column is LANE_W, so their rows' estimates are as before
+	for _, lang in ipairs({ "en", "ja" }) do
+		local s = langStrings(lang)
+		local col = section.laneColumn(s.BHP_SEC_DIR_CW, s.BHP_SEC_DIR_CCW)
+		eq(col, section.LANE_W, lang)
+		for _, scale in ipairs({ "small", "medium", "large" }) do
+			local q = { lane = s.BHP_SEC_DIR_CCW, vehicles = "12", headway = "10000 s", occ = "100%" }
+			local before = section.lineRowWidth(q, scale)
+			q.laneCol = col
+			eq(section.lineRowWidth(q, scale), before, lang .. " " .. scale)
+		end
+	end
+	-- the stylesheet: a rule per px from LANE_W to LANE_W_MAX
+	local css = cssRules()
+	for w = section.LANE_W, section.LANE_W_MAX do
+		eq(css["TextView!bhp-lane!" .. section.laneClass(w)].minSize[1], w, "rule " .. w)
+	end
 end)
 
 test("spec 11.39: section.laneWidth: the icon 24 and its space; the word (at least LANE_W) where the icon cannot be drawn; nothing 0; a line row narrower with the icon", function()
@@ -11361,7 +11549,7 @@ test("section: the Line Manager tooltip is the line's name alone, as the game ha
 	local m = assert(opened.m)
 	local g = m.state.groups[1]
 	-- the translation as the keys themselves: a sentence wrapped around the
-	-- name would show (the user: the line's real name)
+	-- name would show (the line's real name)
 	local keepT = _
 	_ = function(s) return s end
 	local ok, err = pcall(function()
@@ -11619,7 +11807,7 @@ end)
 test("BHP-67: trace reads the record in the player's own game (no request first); the e2e's commands are marked e2e; the setting reaches the planner's state through the GUI script's", function()
 	-- (the entries counted here are the player's clicks and the e2e's: the
 	-- stops this scene places after the first read change a group's
-	-- automatic order, whose route.order entry (BUG.md BHP-112) is left out)
+	-- automatic order, whose route.order entry (BHP-112) is left out)
 	local keepNote = model.noteOrder
 	model.noteOrder = function() return false end
 	local okAll, errAll = pcall(function()
@@ -11797,7 +11985,7 @@ test("spec 11.15: the frames' colours, the sections' spacing, the name's tooltip
 	end
 	eq(css["R::Component!bhp-card!bhp-card-current"].borderColor, nil)
 	-- the current built group: AccentMedium #4b78a6 (base's frame vanished on
-	-- the blue ground, the user's frame 2026-12-05); only for built, so new
+	-- the blue ground, a frame of 2026-12-05); only for built, so new
 	-- and changed keep their colours while current, and a built card that is
 	-- not current keeps base's frame (no rule names bhp-frame-built alone)
 	eq(hex(css["R::Component!bhp-card!bhp-frame-built!bhp-card-current"].borderColor), "4b78a6")
@@ -11862,7 +12050,7 @@ test("spec 11.15: the first row is one line: the widest name is cut to what is l
 	-- row1 is row1Fixed + nameRoom by construction; what can break is the
 	-- room left for the name, so check it holds the default name
 	truthy(section.nameRoom() > 0)
-	for _, lang in ipairs({ "en", "ja" }) do
+	for _, lang in ipairs(testLangs()) do
 		local dflt = langStrings(lang)["BHP_GROUP_NAME"]
 		if dflt then
 			truthy(section.textWidth((dflt:gsub("{n}", "10")), section.FONT.headline) <= section.nameRoom(), lang)
@@ -11874,7 +12062,7 @@ test("spec 11.15: the first row is one line: the widest name is cut to what is l
 	-- construction; what kept the row in the card is the stylesheet test
 	-- (minSize + padding = segWidth, spec 11.15's segments)
 	local fixed = section.row1Parts().fixed
-	for _, lang in ipairs({ "en", "ja" }) do
+	for _, lang in ipairs(testLangs()) do
 		local dflt = assert(langStrings(lang)["BHP_GROUP_NAME"], lang)
 		for _, nm in ipairs({ (dflt:gsub("{n}", "1")), (dflt:gsub("{n}", "99")), string.rep("中央通り", 10),
 				string.rep("Yarmouth Central ", 4) }) do
@@ -12063,7 +12251,7 @@ test("spec 11.14: the bars round the map and their strings carry no coverage, ja
 end)
 
 test("spec 11.14: the coverage row fits right of the tabs with five-digit people, en and ja", function()
-	for _, lang in ipairs({ "en", "ja" }) do
+	for _, lang in ipairs(testLangs()) do
 		local str = langStrings(lang)
 		local tabs = { str.BHP_TAB_STOPS, str.BHP_TAB_LINES }
 		local room = section.coverRoom(tabs)
@@ -12231,7 +12419,7 @@ test("section: row 3 holds the list buttons, - and +, then the values without a 
 	eq(rows[4].params.meta.class, "bhp-card-sub", "the second line's list under the second row")
 	eq(#texts(rows[4], "B2"), 1)
 	eq(#texts(rows[4], "B1"), 0, "only that line's vehicles")
-	-- regression (the user, 2026-12-09: the direction on every row had no use):
+	-- regression (the direction on every row had no use):
 	-- a vehicle row is its name alone, no clockwise word after it; the
 	-- line's row above says the direction. Read through model.vehicles
 	-- as the window does, both lines of a loop
@@ -12296,7 +12484,7 @@ test("tabs: the stops tab's map is one colour, a click does nothing (spec 11.42)
 		-- button
 		truthy(tostring(b.content.params.meta.class):find("bhp-seg-word", 1, true), "option " .. i .. " not centred")
 	end
-	-- regression (the user, 2026-12-11): the stops gone from the game are
+	-- regression: the stops gone from the game are
 	-- not counted on the screen, even when there are some; the e2e still
 	-- reads m.gone. The row keeps the three counts alone.
 	eq(#texts(tree, "BHP_STOPS_GONE"), 0, "a gone count with none gone")
@@ -12635,9 +12823,9 @@ test("options: the stops placed since count as the town's; the key holds their n
 	eq(tonumber(m.optionsKey:match("|(%d+)$")), baseBefore + 1)
 end)
 
--- BHP-56: the user, 2026-12-08: excluding keeps a stop out of the coverage
+-- BHP-56: excluding keeps a stop out of the coverage
 -- and off the lines tab. The options counted an excluded stop in the game,
--- the stops tab's row and the coverage did not [計測 E-20261208-bhp-reopen:
+-- the stops tab's row and the coverage did not [計測:
 -- the 95 % option 15 stops, 0.9613; the row 6 + 8; the coverage 94 %].
 -- (in a block: the main function is near Lua's 200 locals)
 do
@@ -12960,7 +13148,7 @@ test("the HUB tag is base's info tape, no yellow", function()
 	eq(txt.color[3], 1)
 end)
 
--- spec 11.26 4, 5a, 6 (the legend mock bhp_legend_mock_20261208): a bar
+-- spec 11.26 4, 5a, 6: a bar
 -- over the map (the ranges toggle on the stops tab, its place empty on the
 -- lines tab; the zoom at the right) and one under it (the legend by tab,
 -- Undo / Redo as icons with what they take back in their tooltips). The
@@ -13032,7 +13220,7 @@ test("ui: the bars: range and zoom above, legend and undo/redo below; the legend
 		eq(table.concat(sw, ","),
 			"bhp-key-R,bhp-key-C,bhp-key-I,bhp-key-existing,bhp-key-nogroup,bhp-key-new,bhp-key-excluded")
 		-- the excluded swatch's ×: base's window close icon, no text ×
-		-- (aom-ui's review of E-20261208-bhp-ui2, S09: the text sat about
+		-- (the look review, S09: the text sat about
 		-- 4.5 px low)
 		eq(#texts(items[7], "×"), 0, "a text × on the excluded swatch")
 		local xImg = widgets(items[7], "ImageView")
@@ -13069,7 +13257,7 @@ test("ui: the bars: range and zoom above, legend and undo/redo below; the legend
 		for i = 1, 3 do near(css["Button!bhp-stop-nogroup"].backgroundColor1[i], model.LOOSE_RGB[i], 0.003, "the round mark's grey") end
 		-- the ×: about 0.7 of its swatch (16: 12), in its middle by an
 		-- even margin, NeutralVeryLight; the swatch the map's round dark
-		-- mark (D-20261208-06 10 item 9: a square before, 14)
+		-- mark (a square before, 14)
 		eq(css["TextView!bhp-legend-x"], nil, "the text ×'s rule stayed")
 		local xr = assert(css["ImageView!bhp-legend-x"], "no rule for the ×")
 		local xsw = css["R::Component!bhp-key-excluded"].size
@@ -13131,7 +13319,7 @@ test("ui: the bars: range and zoom above, legend and undo/redo below; the legend
 		eq(snap.bars.top.ranges, m.showRanges and "on" or "off")
 		eq(table.concat(snap.bars.top.zoom, ","), "in,out,fit")
 		eq(snap.bars.undo.enabled, true)
-		-- ... and the state's answer has them (BUG.md BHP-57: the bridge
+		-- ... and the state's answer has them (BHP-57: the bridge
 		-- wrote bars, e2e_proto's state left it out)
 		local stB = require(P .. "e2e_proto.lua").state({ town = 42, name = "Middleton", plan = m.state, ui = snap })
 		truthy(type(stB.bars) == "table", "state.bars")
@@ -13180,7 +13368,7 @@ test("regression BHP-4: the map and the row under it on the left, the tabs on th
 	reset()
 	local savedTr = _
 	local ok, err = true, nil
-	for _, lang in ipairs({ "ja", "en" }) do
+	for _, lang in ipairs(testLangs()) do
 	local strs = langStrings(lang)
 	_ = function(k) return strs[k] or k end
 	if ok then ok, err = pcall(function()
@@ -13658,7 +13846,7 @@ test("controls: the menu's join puts the stop into the current group only", func
 	eq(st.alsoIn[g1], true)
 end)
 
--- spec 3.3 (the user 2026-12-08: "exclude" in this menu was easily taken
+-- spec 3.3 ("exclude" in this menu was easily taken
 -- wrong): the lines tab's menu takes a stop out of the current group;
 -- excluding (for the coverage plan) is the stops tab's only
 test("controls: the lines tab's menu has leave, not exclude; the stops tab's is as it was", function()
@@ -13822,8 +14010,8 @@ test("plan: leave from a built group whose game line stops there: changed, and i
 	eq(table.concat(g.order, ","), "n1,n2,n3")
 end)
 
--- spec 11.13 (the user 2026-12-04: the click was a surprise, so it is the
--- right button's menu's; D-20261205-05) and 11.19 (D-20261205-19: the left
+-- spec 11.13 (the click was a surprise, so it is the
+-- right button's menu's) and 11.19 (the left
 -- click shows the stop info): on the stops tab a click or a double click
 -- on any stop changes no plan, and the click is told in lastPick
 test("controls: a click or a double click on the stops tab changes nothing but lastPick (spec 11.42: no stop info)", function()
@@ -13913,7 +14101,7 @@ test("controls: a click while the menu is open only closes it", function()
 	controls.mapRelease(m, 10, 10)
 end)
 
--- spec 11.42 (D-20261211-05, the user: the stop info is taken down): the
+-- spec 11.42 (the stop info is taken down): the
 -- hub's H on the stops tab is a mark that does nothing when
 -- pressed; it keeps its tooltip (the name), takes no right button (the map
 -- drags from it) and a left click only writes lastPick
@@ -14004,7 +14192,7 @@ test("spec 11.42: no stopinfo, infoclose, infochart, inforowhover or infoend; a 
 		"startDate", "gameDay", "towns" }) do
 		eq(readSrc:find("function read." .. k .. "(", 1, true), nil, "read." .. k)
 	end
-	truthy(readSrc:find("function read.residents(", 1, true), "read.residents stays (D-20261205-20)")
+	truthy(readSrc:find("function read.residents(", 1, true), "read.residents stays")
 	truthy(realRead)
 	local ui = require(P .. "ui.lua").get()
 	local opened = ui.prepare(42)
@@ -14255,7 +14443,7 @@ test("map: the group list scrolls to the section a map click made current, not t
 	end)
 end)
 
--- BUG.md BHP-40: the list's scroll called again until the section is in
+-- BHP-40: the list's scroll called again until the section is in
 -- the list; scrollretry off gives the one call of before; scrollto asks
 -- it now. place(k): what cardPlace reads before call k (k = 1 first).
 local function scrollCase(retry, inAfter, ask, place, between)
@@ -14341,9 +14529,9 @@ test("BHP-40: the scroll stops on a section taller than the list once its top is
 	end)
 end)
 
--- BUG.md BHP-62: the stops list opened with ja's large text (the
+-- BHP-62: the stops list opened with ja's large text (the
 -- section's w 928 -> 912 under the first call, its y0 997 left as it was
--- [計測 E-20261208-bhp-ui5 H09]; that the call came before the list laid
+-- [計測]; that the call came before the list laid
 -- out its new content is read from the w [推測]). Asked as the e2e did,
 -- by opening the group's stop list (controls.toggleStops).
 -- shapes(k): the section's w, y0 (and h) read before call k. In a do
@@ -14434,7 +14622,7 @@ test("BHP-62: a size that changes on every read stops at SCROLL_TRIES (3)", func
 	end)
 end)
 
--- BUG.md BHP-62's read (E-20261209-bhp-ui6 F15-F17: a group with its
+-- BHP-62's read (an e2e: a group with its
 -- vehicle list open moved 96 px, the scroll's room before the toggle):
 -- each call keeps the list's content as it found it (contentH,
 -- scrollRoom, scrolled) and what resized is made of (sized); the content
@@ -14487,8 +14675,8 @@ test("BHP-62: each call records the list's content (h, scrollRoom, scrolled) and
 	end)
 end)
 
--- BUG.md BHP-62's fix: a tall section whose top stopped short of the
--- list's top with room left is called again (E-20261209-bhp-ui7 F15-F17:
+-- BHP-62's fix: a tall section whose top stopped short of the
+-- list's top with room left is called again (an e2e:
 -- the vehicle list open, nothing changed size, the top 901 under the
 -- list's 661, room 829 > scrolled 96). reads: { y0, room, scrolled } per
 -- read (the last one kept); the section 912 x 1252, the list 661-1420.
@@ -14812,7 +15000,7 @@ test("e2e_bridge.cardPlace: the section and the list in screen px, by the unit; 
 		near(r.scroll.y1, 0.72 * 2160, 1e-6)
 		eq(r.inScroll, false)
 		eq(r.topInScroll, false, "a top on the bottom edge")
-		-- the list's content (BUG.md BHP-62's read): its h, the room and
+		-- the list's content (BHP-62's read): its h, the room and
 		-- how far it is scrolled, in screen px
 		near(r.content.h, 0.55 * 2160, 1e-6)
 		near(r.scrollRoom, (0.55 - 0.44) * 2160, 1e-6)
@@ -15235,7 +15423,7 @@ test("flow: the current group's line goes into 3 layers, set 1 at its start, 1-2
 	end)
 end)
 
--- the user, 2026-12-12, on tail in 4 sets at 1.5 s in the game: chosen: the
+-- 2026-12-12, of tail in 4 sets at 1.5 s in the game the chosen one: the
 -- window starts with it
 test("flow: the defaults draw 4 layers of tail, 1-2-3-4 along the line; tri gives the classes it had", function()
 	reset()
@@ -15314,7 +15502,7 @@ test("flow off: the map is drawn as before; on, only the current line leaves the
 		local rgb1 = model.PALETTE[g1.color]
 		-- the current group's route: solid (4, 0.95) or, not built as here,
 		-- thin (2; the list of 2026-11-30, 5) and as opaque (0.95: at 0.45
-		-- it was hard to see, the user 2026-12-03)
+		-- it was hard to see)
 		local rest = {}
 		for _, sr in ipairs(off.base) do
 			local p = sr.params
@@ -15430,7 +15618,7 @@ test("flow off (merge): the routes are the list 1-7's, solid 4 / 2 at 0.95, thin
 			return out
 		end
 		-- not built: thin, the current 2 at 0.95 (at 0.45 it was hard to
-		-- see, the user 2026-12-03), the other 1 still see-through at 0.45
+		-- see), the other 1 still see-through at 0.45
 		local cs = draw()
 		eq(#cs.layers, 0)
 		local legs1 = #model.routeInfo(m, g1).draw
@@ -15459,7 +15647,7 @@ test("flow off (merge): the routes are the list 1-7's, solid 4 / 2 at 0.95, thin
 		truthy(solid >= legs1 and solid <= 2 * legs1, "about one solid series per leg: " .. table.concat(s1, " "))
 		eq(m.mapFlow, nil)
 		-- on: the layers' pieces keep the alpha the leg has off, their
-		-- width the flow's (6 by default: the user, 2026-11-30: a thicker line)
+		-- width the flow's (6 by default: a thicker line)
 		assert(controls.setFlow({ mode = "flow" }))
 		cs = draw()
 		eq(#cs.layers, 4)
@@ -15653,8 +15841,8 @@ test("flow: the layers keep their keys over a redraw and a drag, new settings gi
 	end)
 end)
 
--- regression BHP-31: the Chart keeps its font's height free inside its box
--- (E-20261130-08); with the inherited 14 its lines were 0.91 as high as the
+-- regression BHP-31: the Chart keeps its font's height free inside its box;
+-- with the inherited 14 its lines were 0.91 as high as the
 -- map. Every Chart on the map, the blink layers too, must get fontSize 1 from
 -- a rule whose classes it carries
 test("css: the map's Chart and the blink Charts carry the 1 px font (BHP-31)", function()
@@ -15757,7 +15945,7 @@ test("e2e flow and flowstate: the command sets the blink and draws again, flowst
 	freshBridge()
 	withFlow(nil, function()
 		local ext = loadExt()
-		-- the defaults drawn (2026-12-12, the user on tail in 4 sets: chosen): 4
+		-- the defaults drawn (2026-12-12, tail in 4 sets: chosen): 4
 		-- layers of tail, read by flowstate
 		local ui = require(P .. "ui.lua").get()
 		local m0 = openPlanner()
@@ -16008,7 +16196,7 @@ test("hand order: a move of one (the e2e's move, the drag's steps) moves a stop,
 	eq(table.concat(model.orderIds(m, planMod.group(m.state, 0)), ","), "n2,n3,n1", "the automatic order again")
 	model.redo(m)
 	eq(table.concat(model.orderIds(m, planMod.group(m.state, 0)), ","), "n3,n2,n1")
-	-- the recommended order button (the user, 2026-12-09: one button,
+	-- the recommended order button (2026-12-09: one button,
 	-- "おすすめの順に並べ直す", base's sort icon, not the Replace one)
 	tree = react.render(ui.Planner{ town = 43, opened = opened })
 	local function autoButtons(t)
@@ -16458,6 +16646,167 @@ do
 			for _, t in ipairs({ Type.Pressed, Type.Released, Type.Moved }) do
 				eq(rows[1].hooks.mouse[1]({ type = t, button = 0, x = 1, y = 1 }), false)
 			end
+		end)
+	end)
+
+	-- spec 11.63 (BHP-124): on a build whose release has no
+	-- endsDragAndDrop (stable 40444), a release after a stop row's drag
+	-- started is no click either. The two groups' cards and stop rows, the
+	-- card of the group not current (other) and one of its rows; the
+	-- cards' onPick counted (the handler reads q.onPick when called)
+	local function cardScene(withSelf)
+		local ui = require(P .. "ui.lua").get()
+		local m = twoGroups()
+		for _, g in ipairs(m.state.groups) do m.openStops[g.id] = true end
+		local opened = { serial = 933, m = m }
+		local tree = react.render(ui.Planner{ town = 43, opened = opened })
+		local cards = recipes(tree, "BhpCard")
+		truthy(#cards >= 2)
+		local before = m.state.current
+		local other = cards[1].params.group == before and cards[2] or cards[1]
+		local mine = other == cards[1] and cards[2] or cards[1]
+		local row
+		for _, r in ipairs(recipes(tree, "BhpStopRow")) do
+			if r.params.group == other.params.group then row = r end
+		end
+		truthy(row, "no stop row in the other group")
+		local picks = { other = 0, mine = 0 }
+		local pickOther, pickMine = other.params.onPick, mine.params.onPick
+		other.params.onPick = function() picks.other = picks.other + 1; return pickOther() end
+		mine.params.onPick = function() picks.mine = picks.mine + 1; return pickMine() end
+		local Type = api.gui.mouse.Event.Type
+		local function press(card) return card.hooks.mouse[1]({ type = Type.Pressed, button = 0, x = 5, y = 5 }) end
+		local function release(card, x, ends)
+			return card.hooks.mouse[1]({ type = Type.Released, button = 0, x = x or 5, y = 5, endsDragAndDrop = ends })
+		end
+		return { m = m, before = before, other = other, mine = mine, row = row, picks = picks,
+			press = press, release = release }
+	end
+
+	test("regression BHP-124: on a build without endsDragAndDrop, a release on the card after a stop row's drag started does not make the group current", function()
+		withDnd(function()
+			local mousetrace = require(P .. "mousetrace.lua")
+			mousetrace.reset()
+			local s = cardScene()
+			eq(s.press(s.other), true)
+			local items = s.row.hooks.dnd[1].grab()
+			truthy(items and #items == 1, "the drag started")
+			dragging = items
+			eq(s.release(s.other), true, "the release is still taken")
+			dragging = {}
+			eq(s.picks.other, 0, "the drag's release picked the group")
+			eq(s.m.state.current, s.before)
+			-- the trace: the grab saw the card's press, the release was no click
+			local r = mousetrace.read()
+			local grab, rel
+			for _, e in ipairs(r.events) do
+				if e.type == "dnd grab" then grab = e end
+				if e.part == "card" and e.type == "Released" then rel = e end
+			end
+			truthy(grab, "no grab entry")
+			eq(grab.cardPress, true)
+			truthy(rel, "no release entry")
+			eq(rel.click, false)
+			eq(rel.noClick, "drag")
+			eq(rel.endsDnd, nil, "no endsDragAndDrop on this build")
+			mousetrace.reset()
+		end)
+	end)
+
+	test("BHP-124: a press and release on the card with no drag still makes the group current; a release outside the card does not", function()
+		withDnd(function()
+			local s = cardScene()
+			s.press(s.other)
+			eq(s.release(s.other), true)
+			eq(s.picks.other, 1)
+			eq(s.m.state.current, s.other.params.group)
+		end)
+		-- the card's own node, laid out at 0..100: a release at 500 is off it
+		local savedSelf, savedRect, savedVec = react.useSelfRef, fakeRect, rawget(api.type, "Vec2i")
+		react.useSelfRef = function() return { get = function() return fakeNode("self:BhpCard") end } end
+		fakeRect = function(widget) if widget == "self:BhpCard" then return { 0, 0, 100, 100 } end end
+		api.type.Vec2i = { new = function(x, y) return { x = x, y = y } end }
+		local ok, err = pcall(withDnd, function()
+			local s = cardScene()
+			s.press(s.other)
+			eq(s.release(s.other, 500), true)
+			eq(s.picks.other, 0, "a release off the card picked")
+			eq(s.m.state.current, s.before)
+			s.press(s.other)
+			s.release(s.other, 50)
+			eq(s.picks.other, 1, "a release on the card")
+		end)
+		react.useSelfRef, fakeRect, api.type.Vec2i = savedSelf, savedRect, savedVec
+		if not ok then error(err, 0) end
+	end)
+
+	test("BHP-124: a release with endsDragAndDrop true does not pick, and the next plain click picks", function()
+		withDnd(function()
+			local s = cardScene()
+			s.press(s.other)
+			s.row.hooks.dnd[1].grab()
+			eq(s.release(s.other, nil, true), true)
+			eq(s.picks.other, 0)
+			-- base's newer build without the row's grab reaching here too
+			s.press(s.other)
+			eq(s.release(s.other, nil, true), true)
+			eq(s.picks.other, 0)
+			s.press(s.other)
+			s.release(s.other)
+			eq(s.picks.other, 1, "the mark was left after the drag's release")
+			eq(s.m.state.current, s.other.params.group)
+		end)
+	end)
+
+	test("BHP-124: a refused grab leaves the release a click", function()
+		withDnd(function()
+			local s = cardScene()
+			s.m.busy = true
+			s.press(s.other)
+			eq(s.row.hooks.dnd[1].grab(), nil, "refused: no drag")
+			s.m.busy = false
+			s.release(s.other)
+			eq(s.picks.other, 1)
+		end)
+	end)
+
+	test("BHP-124: after a drag whose release never reaches the card, the next press and release picks", function()
+		withDnd(function()
+			local s = cardScene()
+			s.press(s.other)
+			truthy(s.row.hooks.dnd[1].grab())
+			-- let go off the window: no release comes to the card
+			s.press(s.other)
+			s.release(s.other)
+			eq(s.picks.other, 1)
+			eq(s.m.state.current, s.other.params.group)
+		end)
+	end)
+
+	test("BHP-124: a drag grabbed with no press on the card (from a row's button) leaves the next click a click", function()
+		withDnd(function()
+			local s = cardScene()
+			-- the row's button took the press: the card got none
+			truthy(s.row.hooks.dnd[1].grab())
+			s.press(s.other)
+			s.release(s.other)
+			eq(s.picks.other, 1)
+		end)
+	end)
+
+	test("BHP-124: a release on a card that took no press does not pick", function()
+		withDnd(function()
+			local s = cardScene()
+			-- pressed on one card, let go on the other
+			s.press(s.mine)
+			eq(s.release(s.other), true)
+			eq(s.picks.other, 0, "the card that took no press picked")
+			eq(s.picks.mine, 0)
+			eq(s.m.state.current, s.before)
+			-- and the press is gone after that release: a release alone on
+			-- the pressed card neither picks
+			s.release(s.mine)
+			eq(s.picks.mine, 0)
 		end)
 	end)
 
@@ -17869,8 +18218,8 @@ local function orderRow(m)
 	return out
 end
 
--- the one button "Reorder as recommended" whatever the order (the user,
--- 2026-12-09), pressable unless the order is the recommended one already
+-- the one button "Reorder as recommended" whatever the order (2026-12-09),
+-- pressable unless the order is the recommended one already
 local orderIs = {}
 function orderIs.button(r, enabled, why)
 	eq(#r.reorder, 1, why)
@@ -17926,7 +18275,7 @@ end)
 test("order row (spec 3.6): a stop joined or left keeps the line's order; one left and joined again is hand", function()
 	local m = readOrderTown()
 	-- a stop in the game, in no group yet: the menu puts it where it adds
-	-- least (BUG.md BHP-115)
+	-- least (BHP-115)
 	alive[4997] = true
 	m.state.stops[#m.state.stops + 1] = { id = "n9", x = 750, y = 10, name = "E", group = nil, excluded = false,
 		phys = true, entity = 4997, existing = false, cap = 0 }
@@ -18025,7 +18374,7 @@ test("order row (spec 3.6): the button's tooltip says what the recommended order
 	local bt, wt = tip("BHP_ORDER_HAND")
 	eq(bt, "BHP_TIP_REORDER_P2P")
 	eq(wt, nil, "a hand order's word: no tooltip")
-	-- the words (ja, as the user wrote them; en the same meaning): what the
+	-- the words (ja as agreed; en the same meaning): what the
 	-- order is and that the game's line waits for Build lines
 	local ja, en = langStrings("ja"), langStrings("en")
 	eq(ja.BHP_TIP_REORDER_P2P, "ハブから道路で近い順に並べ、いちばん遠い停留所で折り返します。ゲームの路線は「路線を作る」を押すまで変わりません")
@@ -18339,7 +18688,7 @@ do
 		eq(d.newFrom, "answer")
 		eq(build.renamed[7].to, 12295)
 		eq(build.renamed[7].kind, "track")
-		-- no entities in the answer (the game gave none, KB construction.md):
+		-- no entities in the answer (the game gave none):
 		-- the streets the street system lists at node 70
 		trace.reset()
 		build.renamed = {}
@@ -18445,8 +18794,8 @@ do
 		for i, c in ipairs(conns) do
 			got[i] = table.concat({ c.segment0, c.lane0, c.segment1, c.lane1, tostring(c.withRoad), tostring(c.withTram) }, "/")
 		end
-		-- withRoad true: with false the game made no edge through the node
-		-- (E-20261209-bhp-tp5); tram_new carries no car, so none gets on
+		-- withRoad true: with false the game made no edge through the node;
+		-- tram_new carries no car, so none gets on
 		eq(table.concat(got, " "), "-1/1/8/1/true/true 8/0/-1/2/true/true")
 		eq(conns[1].made, true, "a LaneConnection of the game")
 	end)
@@ -18525,7 +18874,7 @@ do
 		local conns = p.streetProposal.nodeConfigsToAdd[1].comp.laneConnections
 		eq(#conns, 2, "a tram-only way each direction")
 		for _, c in ipairs(conns) do
-			eq(c.withRoad, true, "tram_new carries no car: withRoad true, as the game's own join (E-20261209-bhp-tp5)")
+			eq(c.withRoad, true, "tram_new carries no car: withRoad true, as the game's own join")
 			eq(c.withTram, true)
 		end
 	end)
@@ -18769,7 +19118,7 @@ do
 		if not ok then error(err, 0) end
 	end)
 
-	-- BUG.md BHP-70 and the e2e E-20261210-bhp-log1: the build's refusals
+	-- BHP-70 and an e2e: the build's refusals
 	-- reach errors (the save data) with their values, the problems' warn
 	-- names the line, the group and the legs
 	test("regression BHP-70: a build's refused purchases are one warn at its end with the count; the problems' warn has line, group and the legs in its detail", function()
@@ -18964,7 +19313,7 @@ do
 		truthy(m.message:find("BHP_TRACK_FAILED", 1, true) or m.message:find("failed", 1, true), m.message)
 	end)
 
-	-- the logging policy (D-20261209-14): no line a street; the build's one
+	-- the logging policy: no line a street; the build's one
 	-- warn says how many and why
 	test("regression: the streets that got no track are one warn line for the build, with how many and why", function()
 		local m = tramTown()
@@ -19022,8 +19371,8 @@ do
 		eq(#buys, before)
 	end)
 
-	-- spec 3.7 11.12 (the user, 2026-12-03: the catenary is put up unasked where
-	-- it is needed and missing): + and 入れ替え put the catenary up first, then
+	-- spec 3.7 11.12 (the catenary is put up unasked where it is
+	-- needed and missing): + and 入れ替え put the catenary up first, then
 	-- buy
 	test("spec 3.7 11.12: a consist that needs the catenary: + and 入れ替え put it up first, then buy; a street left stops them", function()
 		local m = tramTown(function(e) e.track = "plain" end)
@@ -19199,8 +19548,8 @@ do
 	end)
 
 	-- spec 4.5 5.6 11.12: the build lays the catenary from 1910 or for a
-	-- consist that needs it (the user, 2026-12-03: the catenary is put up
-	-- unasked where it is needed and missing), on track without it too
+	-- consist that needs it (the catenary is put up unasked where it is
+	-- needed and missing), on track without it too
 	test("spec 4.5 11.12: in 1909 a consist that needs the catenary has the build lay it, plain streets too; one that runs without lays none", function()
 		local m = tramTown()
 		controls.setMode(m, 0, "tram")
@@ -19390,11 +19739,11 @@ do
 		eq(count(PLAN), 0, "no tram group: no track to lay")
 		eq(rows("laid"), "", "no tram group: the town's track is not drawn")
 		controls.setMode(m, 0, "tram")
-		-- spec 11.3 (the user, 2026-12-01, plan B): street 7001
+		-- spec 11.3 (plan B): street 7001
 		-- with track, off the tram group's way, keeps the street's colour
 		eq(rows("laid"), "", "a street with track wanting nothing: not drawn")
 		-- the streets to lay are worked out as before (the rows 8370f59
-		-- drew), but not drawn since 2026-12-03 (the user: the orange goes for
+		-- drew), but not drawn since 2026-12-03 (the orange goes for
 		-- now): no orange line, no lay row
 		local layIds = {}
 		for _, e in ipairs(model.track(m).lay) do layIds[#layIds + 1] = e.id end
@@ -19447,7 +19796,7 @@ do
 		local FAIL = { 0.90, 0.20, 0.20 }
 		eq(count(FAIL), 1, "the failed street: red, one line")
 		-- on the street's middle, not beside it: the same points as the
-		-- street's own line, and as wide (the user, 2026-11-30: the track's state
+		-- street's own line, and as wide (2026-11-30: the track's state
 		-- is no longer told at an offset beside the street; read on the red
 		-- line since the orange is not drawn)
 		local ROAD = require(P .. "present.lua").MAP_COLORS.ROAD
@@ -19466,8 +19815,8 @@ do
 		-- as 8370f59 drew them (spec 11.3)
 		eq(rows("failed"), "7095"); eq(rows("lay"), ""); eq(rows("nowire"), ""); eq(rows("laid"), "")
 		-- the failures are not in the save: reopened (no trackRun), a built
-		-- group nobody touched has no street it could not lay (the user,
-		-- 2026-11-30): no "could not be laid" row, nothing red
+		-- group nobody touched has no street it could not lay
+		-- (2026-11-30): no "could not be laid" row, nothing red
 		m.trackRun = nil
 		tree = react.render(uiMod.Planner{ town = 42, opened = opened })
 		eq(#texts(tree, "BHP_SEC_TRACK_TOLAY"), 0, "reopened: no \"to lay\" on a built group")
@@ -19576,7 +19925,7 @@ do
 		local saved = _
 		_ = function(k) return k == "BHP_SEC_TRACK_FAILED_N" and "F={n}" or k end
 		local ok, err = pcall(function()
-			-- untouched since the window opened (the user, 2026-11-30): the
+			-- untouched since the window opened: the
 			-- street without track is not "could not be laid", nothing red;
 			-- the planner's own ways (no base game search here) tell nothing
 			-- of the trams' way or the catenary
@@ -19591,7 +19940,7 @@ do
 			m.consists.tram = { list = {}, why = "empty" }
 			eq(model.consistWire(m), false)
 			-- track on that street too: nothing is red, and track on every
-			-- street is not told (aom-text's strings: no row)
+			-- street is not told (the approved strings: no row)
 			fakeStreets = townGrid(function(e) if plain[e.id] or e.id == bare then e.track = "plain" end end)
 			model.reloadStreets(m)
 			tree = react.render(uiMod.Planner{ town = 42, opened = opened })
@@ -19641,7 +19990,7 @@ do
 		g.built = planMod.signature(m.state, g)
 		snap = bridge.snapshot()
 		-- built, nobody touched it and no build here: no street it could not
-		-- lay (the user, 2026-11-30); the planner's own ways say nothing of
+		-- lay; the planner's own ways say nothing of
 		-- the trams' way (noRoute false) or of the catenary (1950 with no
 		-- tram list: noWire empty)
 		eq(snap.track.groups["0"].short, 0, "built and untouched: none could not be laid")
@@ -19781,8 +20130,8 @@ do
 		local tg = model.track(m).groups[g.id]
 		tg.extra = { tg.streets[1] }
 		eq(count("BHP_SEC_TRACK_TOLAY"), 0, "built: no to lay")
-		-- untouched since the window opened: not "could not be laid" (the
-		-- user, 2026-11-30); a build here that failed: that row
+		-- untouched since the window opened: not "could not be laid"; a
+		-- build here that failed: that row
 		eq(count("BHP_SEC_TRACK_FAILED_N"), 0, "built and untouched: its streets without track are not \"not laid\"")
 		eq(count("BHP_SEC_TIP_TRACK_FAILED"), 0)
 		local e = tg.streets[1]
@@ -20150,7 +20499,7 @@ test("tram track: the way to the nearest depot is reserved with the lines, not d
 	model.refreshDepots(m)
 	eq(model.track(m).groups[g.id].depot.id, 7700, "the one that reaches the line")
 	-- not drawn: the streets to lay have no orange line since 2026-12-03
-	-- (the user: the orange goes for now); before, X - N's own line
+	-- (the orange goes for now); before, X - N's own line
 	local ui = require(P .. "ui.lua").get()
 	m.view = geometry.fit({ { x = -300, y = -300 }, { x = 700, y = 100 } })
 	local tree = react.render(ui.Planner{ town = 44, opened = { serial = 901, m = m } })
@@ -20197,7 +20546,7 @@ test("tram track: an out-and-back turns back at both ends; a loop of either kind
 	fakeDepots = {}
 end)
 
--- the logging policy (D-20261209-14): a warning's values in the record when
+-- the logging policy: a warning's values in the record when
 -- it comes or goes ("プレイヤーに注意・警告を出したとき、その判定のもとの値")
 test("regression: a warning that comes or goes leaves one warn.change with its values; the same again leaves none", function()
 	local trace = require(P .. "trace.lua")
@@ -20301,7 +20650,7 @@ test("tram track: no place to turn back within the reach: the group says so", fu
 	truthy(ok, tostring(err))
 end)
 
--- spec 5.6, 11.33 (the user's play, 2026-12-09: an out-and-back to a
+-- spec 5.6, 11.33 (a test play, 2026-12-09: an out-and-back to a
 -- terminal with one way in was told "折り返せる場所がない" while its trams
 -- ran): an end at a terminal is not looked at, and a built group whose
 -- lines have a path is not warned of.
@@ -20588,7 +20937,7 @@ test("the real tramDepots: tram depots near the town, their way out the ends of 
 	eq(#real.tramDepots(nil), 0)
 end)
 
--- Regression (e2e E-20261127-13): the game's VEHICLE_DEPOT of tram_depot.con
+-- Regression: the game's VEHICLE_DEPOT of tram_depot.con
 -- reads carrier nil; only its transportModes tell it takes trams.
 test("the real tramDepots: a depot with no carrier is told a tram depot by transportModes TRAM or ELECTRIC_TRAM", function()
 	local real = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
@@ -20811,8 +21160,8 @@ end)
 
 ------------------------------------------------------------------------
 -- the hub is a bus station without tram track: the build and + give it
--- tram track by rebuilding it with tramTrack (user 2026-11-28: a hub without
--- tram track gets it; e2e E-20261128-03, probe-bhp-shot-1:
+-- tram track by rebuilding it with tramTrack (2026-11-28: a hub without
+-- tram track gets it, probe-bhp-shot-1:
 -- the tram waited in the depot)
 ------------------------------------------------------------------------
 
@@ -20948,7 +21297,7 @@ end
 
 test("the real tramTrackConstruction: a station's construction with the param tramTrack", function()
 	withStationsApi(function(real)
-		-- on by default (2026-11-29: 案 A of BHP-14 taken back)
+		-- on by default (2026-11-29: the stop of BHP-14 taken back)
 		eq(real.HUB_REBUILD, true, "the rebuild is on")
 		eq(real.tramTrackConstruction(41694), 39005, "a bus station, rebuild on")
 		-- the one switch off: the bus station is not rebuilt
@@ -21187,8 +21536,8 @@ test("hub track: 1 編成増やす on a built tram line gives the hub track firs
 end)
 
 -- spec 5.6 11.12: a bus station with tram track but no catenary is rebuilt
--- "Electric" where the catenary is put up (the user, 2026-12-03: the catenary
--- is put up unasked where it is needed and missing)
+-- "Electric" where the catenary is put up (the catenary is put up unasked
+-- where it is needed and missing)
 test("hub track: a station with tram track but no catenary is rebuilt Electric; plain track wanted sends nothing", function()
 	local keep = fakeRead.tramsWired
 	local ok, err = pcall(function()
@@ -21456,8 +21805,8 @@ end)
 
 ------------------------------------------------------------------------
 -- BHP-14 and 2026-11-29: the planner gives the bus station that is the hub
--- tram track again (read.HUB_REBUILD on; 案 A, the stop of 2026-11-28, was
--- taken back: the user's wish for track with catenary where there are tram
+-- tram track again (read.HUB_REBUILD on; the stop of 2026-11-28 was
+-- taken back: track with catenary is wanted where there are tram
 -- lines). A hub that cannot be given it (no param tramTrack, the switch
 -- off, no proposal, the game refuses) still gets nothing for its tram
 -- groups.
@@ -22028,7 +22377,7 @@ do
 		return table.concat(out, ",")
 	end
 
-	-- the logging policy (D-20261209-14): a failure the build goes on from
+	-- the logging policy: a failure the build goes on from
 	-- is a warn, one entry in the record and in diag with what it did, the
 	-- ids and what came back; the build goes on as it did
 	test("regression: five of the build's caught failures leave one warn each (record and diag); the build goes on as before", function()
@@ -22642,10 +22991,10 @@ do
 	end)
 
 	--------------------------------------------------------------------
-	-- spec 11.28 (D-20261208-10): a line turned the other way, its
+	-- spec 11.28: a line turned the other way, its
 	-- waypoints on the lane of their street the other way
 	--------------------------------------------------------------------
-	-- a street 20407 as the TF3ナレッジ measured one (routing.md): lanes 0
+	-- a street 20407 as measured in a game: lanes 0
 	-- and 3 walkways, 1 node 2 -> node 1, 2 node 1 -> node 2 (both -2 off
 	-- their own way); more: lanes after them
 	local function street(more)
@@ -22783,7 +23132,7 @@ do
 	end)
 
 	--------------------------------------------------------------------
-	-- spec 3.3, 3.6, 11.48 (D-20261213-08): a waypoint removed at once,
+	-- spec 3.3, 3.6, 11.48: a waypoint removed at once,
 	-- build.editLine (the line as the game has it, one waypoint less)
 	--------------------------------------------------------------------
 	test("wpdelete now: build.editLine drops only the q-th waypoint of stop j; the same key at another visit, every other stop's waypoints and tags, platforms, alternatives, waits, loadMode and stopConfig are kept", function()
@@ -23219,8 +23568,8 @@ do
 			-- the rest of the player's settings stay
 			for _, st in ipairs(line.stops) do eq(st.loadMode, 3) end
 			-- passed the other way: the game's platform and BHP's
-			-- alternatives, not the old platform 2 (E-20261208-route-hub:
-			-- the hub's platforms run one way)
+			-- alternatives, not the old platform 2 (an e2e: the
+			-- hub's platforms run one way)
 			eq(line.stops[1].terminal, 1, "the game's platform at the hub")
 			eq(alts(line.stops[1]), "0:0,0:2,0:3")
 		end)
@@ -23495,7 +23844,7 @@ end)
 
 -- model.open with the town's hub candidates replaced by hubs (nil: none).
 -- A terminal buses stop at is one of the stops too, as read.stations lists
--- it (the user's list of 2026-11-30, A): terminal, its mark's mx, my, and
+-- it (the list of 2026-11-30, A): terminal, its mark's mx, my, and
 -- cargo as the hub's (the fixture's terminals tell cargo the same way)
 local function withHubs(hubs, fn)
 	local keep = fakeRead.snapshot
@@ -24270,7 +24619,7 @@ test("e2e: hover puts a stop under the mouse (its disc at 0.4 in fillstate, the 
 		eq(m.hover, nil)
 		react.render(ui.Planner{ town = 42, opened = opened })
 		eq(bridge.dump({ op = "fillstate" }).result.drawn.n, 0)
-		-- hub = on (aom-ui's choice after E-20261208-bhp-ui1): the hub's
+		-- hub = on (the choice after a look review): the hub's
 		-- stop as its mark's hover; a hub with no stop: its name only
 		truthy(proto.check("hover", { hub = "on" }))
 		eq(proto.check("hover", { hub = "x" }), nil)
@@ -24717,7 +25066,7 @@ do
 		local ext = loadExt()
 		local m, g, g1 = scene()
 		-- the new tram group made current: its thin line opaque (at 0.45 it
-		-- was hard to see, the user 2026-12-03), the built group not current
+		-- was hard to see), the built group not current
 		m.state.current = g1.id
 		m.mapRev = (m.mapRev or 0) + 1
 		local ui = require(P .. "ui.lua").get()
@@ -24991,8 +25340,8 @@ do
 		eq(st.map.rectSeries, 6)
 	end)
 
-	-- spec 3.3, 2026-12-12 "地図の停留所の色" (the user chose C of the mock
-	-- bhp_stop_colour_mock_20261212): on the lines tab a stop of the
+	-- spec 3.3, 2026-12-12, the stops' colours on the map: on the lines
+	-- tab a stop of the
 	-- current group is drawn as its stop also when it shares it with
 	-- another group; the other groups' stops as before; a placed stop in
 	-- no group grey NeutralMedium on both tabs
@@ -25304,7 +25653,7 @@ do
 		eq(b1[2].meta.class, "disabled")
 		eq(b1[2].content.params.meta.enabled, false, "the icon greyed")
 		-- every grey button: its name, then the reason on the next line
-		-- (aom-ui's review of E-20261208-bhp-ui4: the grey トラム had no name)
+		-- (the look review: the grey トラム had no name)
 		eq(b1[2].meta.tooltip, "BHP_MODE_TRAM\nBHP_TIP_MODE_LOCKED")
 		eq(b1[1].meta.class, nil, "the pressable one has no class disabled")
 		local undoB = #m.history.undo
@@ -25352,7 +25701,7 @@ do
 		lineVehicles[901], fakeTramVehicles[4803] = nil, nil
 	end)
 
-	-- BUG.md BHP-88: the game shows no tooltip on a disabled button, so 1 編
+	-- BHP-88: the game shows no tooltip on a disabled button, so 1 編
 	-- 成増やす, 入れ替え and 路線を作る are drawn as BHP-61's segments: enabled
 	-- with the class disabled and the reason as the tooltip, their parts
 	-- disabled, a press doing nothing (neither the plan nor the game)
@@ -25708,8 +26057,8 @@ do
 
 	-- every command the mod tags reads (the ones tf3ctl's --read-only
 	-- sends) never leaves a request (REQ_KEY): the game stays one with no
-	-- remote probe for diag.lua (a failure written only when new), as the
-	-- e2e E-20261210-bhp-log1 asked (bhp, 2026-12-10). A reads command
+	-- remote probe for diag.lua (a failure written only when new), as an
+	-- e2e asked (2026-12-10). A reads command
 	-- that fell to the changing ones' sendAndWait would write it
 	test("e2e reads: no command tagged reads writes REQ_KEY (no window polling: each asks or answers alone)", function()
 		reset()
@@ -25741,7 +26090,7 @@ do
 		saveData[proto.REQ_KEY] = nil
 	end)
 
-	-- D-20261130-15: the reads work in the user's own game, with no test
+	-- the reads work in a player's own game, with no test
 	-- running and no changing command first
 	for _, case in ipairs({ { "a game started from Steam (no request ever)", nil },
 		{ "ACTIVE run out", { reqs = { { seq = 1, op = "undo", args = {}, wall = 5000 - proto.ACTIVE - 10 } } } } }) do
@@ -26172,7 +26521,7 @@ do
 			eq(mk.size, 20)
 			eq(mk.number, i + 1)
 			eq(mk.class:find("bhp-stop,", 1, true), nil, "no round picture")
-			-- D-20261208-06 10 item 6: the badge's number shows the mark's
+			-- the badge's number shows the mark's
 			-- tooltip too (the number took the mouse and showed none)
 			truthy(type(mk.tooltip) == "string" and mk.tooltip:find("BHP_ACT_", 1, true), tostring(mk.tooltip))
 			eq(e.tooltip, mk.tooltip, id .. ": the badge's tooltip the mark's")
@@ -26239,7 +26588,7 @@ do
 	end)
 
 
-	-- BHP-91 (the user, 2026-12-13): a stop with its number shown had another
+	-- BHP-91: a stop with its number shown had another
 	-- tooltip and no right click. The number's TextView took the mouse and was
 	-- no part of the stop's mark (the badge and the mark two children of the
 	-- map), so nothing of it reached the mark.
@@ -26992,7 +27341,7 @@ do
 		eq(byStop.n2.excl.lines, 1)
 		for id, r in pairs(byStop) do if id ~= "n2" then eq(r.excl, nil, id) end end
 		-- a long name: past its room beside the word and the tag, so the
-		-- word and the tag go on a line under it (aom-ui's answer to
+		-- word and the tag go on a line under it (the look review of
 		-- 3bf3ac5 (b)), the name wrapped in the whole room, every word
 		-- kept, no "..."
 		n2.name = string.rep("Yarmouth Central ", 5) .. "End"
@@ -27018,7 +27367,7 @@ do
 			truthy(section.textWidth(l, section.FONT.body) <= room or not l:find("^[\1-\127\194-\244][\128-\191]*.", 1), l .. " wider than " .. room)
 		end
 		-- not excluded any more: no word; the long name wrapped too, never
-		-- cut (aom-ui's answer to 9f9967c: no stop row's name is cut)
+		-- cut (the look review of 9f9967c: no stop row's name is cut)
 		n2.excluded, n2.lineIn = false, nil
 		parts = assert(rowOf("n2")).params.make(false)
 		eq(#find(parts, function(x) return x.widget == "TextView" and x.params.text == strs.BHP_TAG_EXCLUDED end), 0)
@@ -27028,7 +27377,7 @@ do
 		end)
 	end)
 
-	-- BUG.md BHP-59 (E-20261208-bhp-ui2): a hub row of groups[].rows had
+	-- BHP-59: a hub row of groups[].rows had
 	-- no stop; docs/e2e.md says the hub's id (the state's hub.id)
 	test("regression BHP-59: the stop list's hub rows in state carry the plan's hub id as their stop, a stop's hub and a station's", function()
 		freshBridge()
@@ -27073,10 +27422,10 @@ do
 		eq(hubKinds, 2, "both kinds of hub")
 	end)
 
-	-- aom-ui's review of E-20261208-bhp-ui2 (en, large: an excluded stop's
+	-- the look review (en, large: an excluded stop's
 	-- row ran past the list, its pin and down arrow squeezed at the right
 	-- edge): the name's room and its lines worked out at the sizes drawn
-	test("regression E-20261208-bhp-ui2 B: an excluded stop's name wraps to the room at the font setting's sizes, small, medium and large, ja and en", function()
+	test("regression: an excluded stop's name wraps to the room at the font setting's sizes, small, medium and large, ja and en", function()
 		-- (the global _, not a loop's: the loops below name theirs li, si)
 		local savedTr = _G._
 		-- the stops' waiting people read (the tag "3 waiting"; not read,
@@ -27107,7 +27456,7 @@ do
 				end
 				-- a name that fits beside the word and the tag at small and
 				-- not at large: there the word and the tag go under it, the
-				-- name on one line (aom-ui's answer to 3bf3ac5 (b))
+				-- name on one line (the look review of 3bf3ac5 (b))
 				-- (ja one character longer since the waiting people left the
 				-- tags for their column, spec 3.6 11b; both longer since 11.26 11a
 				-- took ↑ ↓ and gave the name their 56 px; ja two shorter since
@@ -27153,7 +27502,7 @@ do
 				eq(big.name.tagsBelow, true, lang .. " large: the word and tag kept beside")
 				eq(big.name.lines, 1, lang .. " large: the name wrapped")
 				-- a row not excluded: its long name wrapped in its room at the
-				-- size drawn, never cut (aom-ui's answer to 9f9967c)
+				-- size drawn, never cut (the look review of 9f9967c)
 				n2.excluded, n2.lineIn = false, nil
 				m.fontScale = "large"
 				n2.name = string.rep(lang == "en" and "Yarmouth Market " or "ヤーマス市場", 4)
@@ -27179,10 +27528,10 @@ do
 		if not ok then error(err, 0) end
 	end)
 
-	-- aom-ui's answer to 3bf3ac5 (b), as the window draws it: the tags
+	-- the look review of 3bf3ac5 (b), as the window draws it: the tags
 	-- under the name when the whole name does not fit beside them; the name
 	-- not wrapped while it fits the whole row, never cut; state rows[].name
-	test("aom-ui's answer to 3bf3ac5 (b): the window: a stop row's tags go under a name that does not fit beside them, the name on one line; state rows[].name; ja and en", function()
+	test("the look review of 3bf3ac5 (b): the window: a stop row's tags go under a name that does not fit beside them, the name on one line; state rows[].name; ja and en", function()
 		-- the waiting people read (the long tag below is the waiting one)
 		local keepLW, keepRI = model.liveWaiting, model.routeInfo
 		model.liveWaiting = function() return { n1 = 3, n2 = 3 } end
@@ -27396,7 +27745,7 @@ do
 		if not okL then error(errL, 0) end
 	end)
 
-	-- D-20261208-06 10 item 7: a stop row's waiting people. Not read: the
+	-- a stop row's waiting people. Not read: the
 	-- grey dash alone, no unit word ("待ち - 人" before); a changed group
 	-- (reordered, a stop excluded) reads its stops where the game's lines
 	-- have them, not "-" until a build
@@ -27737,8 +28086,8 @@ test("groups from the game (2026-11-30): out-and-back, both ways, one way; the g
 end)
 
 ------------------------------------------------------------------------
--- spec 11.26 11b: a loop through the hub starts at the hub (D-20261208-06
--- 追記 3: turned at the open, written back at once, no Undo of it, not
+-- spec 11.26 11b: a loop through the hub starts at the hub (turned at
+-- the open, written back at once, no Undo of it, not
 -- "changed"); the hub once in the list, its waiting people, the total
 ------------------------------------------------------------------------
 do
@@ -27766,7 +28115,7 @@ test("spec 11.26 11b: a loop one way that starts at a stop: turned to the hub at
 		local refreshed = 0
 		g.put = { "g311" }
 		eq(model.rotateLoops(m, b, function() refreshed = refreshed + 1 end), true)
-		eq(g.put, nil, "the line's own order now: no stop put in since (BUG.md BHP-115)")
+		eq(g.put, nil, "the line's own order now: no stop put in since (BHP-115)")
 		-- the plan turned at once: the hub first, the list from it
 		eq(g.start, nil)
 		eq(idsOf11b(m, g), "g311,g312,g313")
@@ -28180,8 +28529,8 @@ test("spec 11.26 11b: ui: a loop's list shows the hub once, first; the waiting p
 			eq(drawn[5].total, 168 + 7 + 23 + 1000)
 			eq(drawn[5].totalText, "1,198")
 			eq(drawn[1].wait.text, P7 .. "168", "four digits now")
-			-- the recommended order: the order row stays (the user,
-			-- 2026-12-09), the total in it
+			-- the recommended order: the order row stays
+			-- (2026-12-09), the total in it
 			truthy(controls.autoOrder(m, g.id))
 			g = planMod.group(m.state, g.id)
 			tree = draw()
@@ -28240,18 +28589,16 @@ test("spec 11.26 11b: ui: a loop's list shows the hub once, first; the waiting p
 end)
 
 ------------------------------------------------------------------------
--- 2026-12-09: the stop list's waypoints (the user: the waypoints in the stop
+-- 2026-12-09: the stop list's waypoints (the waypoints in the stop
 -- list, to be deleted there), and which go at the next build
--- (bhp's plan 1)
 ------------------------------------------------------------------------
--- BUG.md BHP-63: the order row ("Current line order" / "Order set by hand",
+-- BHP-63: the order row ("Current line order" / "Order set by hand",
 -- the button to the automatic order and the waiting people's total) was
 -- one line whatever its width; with en's large text the total was pushed
--- right of the column and cut at the list's edge [計測 E-20261209-bhp-ui6
--- K13]. section.orderRowLayout sends the button under the word when the
+-- right of the column and cut at the list's edge [計測]. section.orderRowLayout sends the button under the word when the
 -- row would not fit, so the total keeps the column's right end.
 test("BHP-63: section.orderRowLayout: ja and en, small / medium / large: the first line and the button's fit the list; the total's part last; one line when it fits", function()
-	for _, lang in ipairs({ "ja", "en" }) do
+	for _, lang in ipairs(testLangs()) do
 		local strs = langStrings(lang)
 		for _, scale in ipairs({ "small", "medium", "large" }) do
 			local F = section.fonts(scale)
@@ -28956,8 +29303,8 @@ test("2026-12-09: ui: the current group's waypoints on the map; the mark's menu 
 end)
 
 ------------------------------------------------------------------------
--- spec 11.30: the stop list's waypoints one row each (the user,
--- 2026-12-09: folding the waypoints up was harder to read than listing them;
+-- spec 11.30: the stop list's waypoints one row each (2026-12-09:
+-- folding the waypoints up was harder to read than listing them;
 -- menus are the map's only)
 ------------------------------------------------------------------------
 -- Line 901 (310 the hub, 311, 312, 313) read as game (wpGame by default),
@@ -29025,7 +29372,7 @@ local function wpAt(entity, index, param)
 end
 
 ------------------------------------------------------------------------
--- spec 3.3, 3.6, 11.48 (D-20261213-08; the user, 2026-12-13: a deletion only
+-- spec 3.3, 3.6, 11.48 (2026-12-13: a deletion only
 -- planned has no use): the row's × and the mark's この通過点を削除 take the
 -- waypoint off the game's line at once (build.editLine), on every live row
 -- and mark; no Undo step, the plan and its status as they were (the line read
@@ -29523,8 +29870,7 @@ test("spec 11.30: a waypoint row under the stop it follows, numbered as the 3D v
 		eq(sg.rows[3].index, 2)
 		-- one the next build takes off (312 before 311: the hub's next stop
 		-- another): faint, no number, the word grey, the tooltip's second
-		-- line; its × kept (on the game's line now: spec 11.48, bhp's
-		-- point 2 of D-20261213-08)
+		-- line; its × kept (on the game's line now: spec 11.48)
 		truthy(controls.moveStop(m, s.g.id, "g312", -1))
 		s.draw()
 		eq(s.rows(), "H,w-g,w-g,2,w3,4,5,w6")
@@ -29637,7 +29983,7 @@ test("spec 11.30, 11.48: the row's × takes one waypoint off the game's line at 
 			s.draw()
 			eq(s.rows(), "H,w2,3,w4,5,6")
 			-- a group not the current one: its list's × works, the current
-			-- group stays (bhp's choice)
+			-- group stays
 			m.state.current = nil
 			s.draw()
 			_, kids = s.parts(s.wpRows()[1])
@@ -30903,7 +31249,7 @@ test("marks in the middle (2026-11-30): the hub, a terminal's stop and the train
 	eq(#find(rail.item, function(n) return n.widget == "Button" end), 0, "no button")
 	local icons = find(rail.item, function(n) return n.widget == "ImageView" and n.params.meta.class == "bhp-hubcand-rail-icon" end)
 	eq(#icons, 1)
-	-- regression (the user, 2026-12-09: the station's name in a tooltip with the
+	-- regression (2026-12-09: the station's name in a tooltip with the
 	-- mouse over it): the icon inside the mark has the mark's tooltip too, as a
 	-- number badge's text does
 	eq(icons[1].params.meta.tooltip, "Rail", "the icon inside shows the name")
@@ -30988,7 +31334,7 @@ test("marks in the middle (2026-11-30): the hub, a terminal's stop and the train
 	eq(byKey.h220, nil, "no terminal square")
 end)
 
--- regression (the user, 2026-12-11: the kind twice looked odd):
+-- regression (2026-12-11: the kind twice looked odd):
 -- the map's train station mark said "Bewdley 貨物駅 (駅)"; its icon already
 -- says it is a station, so the tooltip is the name alone, the kind only
 -- when the game gave no name. The hub list keeps the kind (it tells the
@@ -31162,8 +31508,8 @@ test("spec 11.5: a stop read with cx, cy is counted, marked, its disc, label and
 			local label
 			for _, k in ipairs(m.mapMarkers) do if k.key == "hoverlabel" then label = k end end
 			truthy(label, "no label")
-			-- right over its mark at cx, cy (the review of
-			-- E-20261208-bhp-ui1: no more over the range's top edge)
+			-- right over its mark at cx, cy (a look review:
+			-- no more over the range's top edge)
 			eq(label.markX, 860)
 			eq(label.markY, 900)
 			near(label.x, 860, 1e-6)
@@ -31484,12 +31830,12 @@ test("spec 11.5 追記: a stop's areas count its range (either circle, once; 175
 			local label
 			for _, k in ipairs(m.mapMarkers) do if k.key == "hoverlabel" then label = k end end
 			truthy(label, "no label")
-			-- over its mark (the review of E-20261208-bhp-ui1), not 175 m up
+			-- over its mark (a look review), not 175 m up
 			eq(label.markX, 325)
 			eq(label.markY, 600)
 			near(label.x, 325, 1e-6)
 			truthy(label.y > 600 and label.y < 600 + 175, "right over its mark")
-			-- the people only, no metres (the user, 2026-12-03: the metres mean
+			-- the people only, no metres (the metres mean
 			-- nothing), as the name and a person icon with the number
 			-- (spec 11.26 2, 3b)
 			eq(label.n, term.cap)
@@ -31698,7 +32044,7 @@ test("e2e hub (2026-11-30): a train station answers rail true and changes nothin
 end)
 
 ------------------------------------------------------------------------
--- the list the user agreed to on 2026-11-30 (A-D)
+-- the list of 2026-11-30 (A-D)
 ------------------------------------------------------------------------
 -- a terminal 220 (passenger) and a freight terminal 221 of the town, as
 -- read.stations lists them: hub candidates and stops; the train station
@@ -31919,7 +32265,7 @@ test("BHP-46: the row refs go on the first group's section only, each on one wid
 	if not okT then error(errT, 0) end
 end)
 
--- the user, 2026-11-30: the HUB icon as it is, bright when the lines stop
+-- 2026-11-30: the HUB icon as it is, bright when the lines stop
 -- there and greyed when not (agreed: a HUB tag button, bright when stopping,
 -- base's disabled grey when not, pressable in both)
 test("2026-11-30: the HUB button: its class bright or grey by noHub, the HUB text, a press switches it either way", function()
@@ -31974,7 +32320,7 @@ test("2026-11-30: the HUB button: its class bright or grey by noHub, the HUB tex
 	end, GL_STOPS)
 	-- the stylesheet: bright = the map tag's Info ground and white text;
 	-- grey = base's disabled primary button (NeutralDark ground,
-	-- NeutralVeryDark text, the guideline's §4.3)
+	-- NeutralVeryDark text)
 	local css = cssRules()
 	local hub, btn = css["R::Component!bhp-hub"], css["Button!bhp-hubbtn"]
 	eq(table.concat(btn.backgroundColor1, ","), table.concat(hub.backgroundColor1, ","), "the map tag's ground")
@@ -32039,7 +32385,7 @@ test("list 2026-11-30 B: the toggle's button on the group's section, its tooltip
 end)
 
 ------------------------------------------------------------------------
--- the swatch's colour chooser (the user's plan A, 2026-12-05)
+-- the swatch's colour chooser (plan A, 2026-12-05)
 ------------------------------------------------------------------------
 do
 -- the lines of glLines in the game (alive) while fn runs: a colour is sent
@@ -32611,7 +32957,7 @@ test("colour A: the colour chosen goes through the window's codec and back; the 
 end)
 
 -- regression BHP-47: the chooser alone in the row was put at the row's
--- top, 6 UI above the name (E-20261205-bhp-5e27 layoutrect: its cy 403.5,
+-- top, 6 UI above the name (an e2e's layoutrect: its cy 403.5,
 -- the plain square's 409.5). It is drawn in the plain square's box, which
 -- the row centres; the row's first part (and the e2e's swatch ref) is that
 -- box in both forms, so the row's width and the layoutrect read stay
@@ -32669,11 +33015,11 @@ test("regression BHP-47: the chooser sits in the plain square's box, the row's p
 end)
 end
 
--- the look review of E-20261205-bhp-5433 (B_lines_built_crop.png): on the
+-- a look review (B_lines_built_crop.png): on the
 -- current group's card (AccentVeryDark) the segments' buttons not chosen
 -- were dark blocks, base's ToggleButton!unchecked BaseMedium, which on the
 -- other cards is their own ground. On the current card they keep the
--- card's ground (guideline §15.1 4); chosen, disabled, pressed, the
+-- card's ground; chosen, disabled, pressed, the
 -- changed orange and the other cards stay
 test("current card: a segment's button not chosen keeps the card's ground; chosen, disabled, pressed and other cards as before", function()
 	local css, order = cssRules()
@@ -33171,7 +33517,7 @@ test("list 2026-11-30, 1: the legs say where their way came from; the map and th
 	end)
 end)
 
--- BUG.md BHP-103: paths' lines[].platformChoice is the record of the
+-- BHP-103: paths' lines[].platformChoice is the record of the
 -- line's platform search (model.routeInfo hands it on), with lenUnread and
 -- lenGuessed (spec 5.8; docs/e2e.md "paths")
 test("BHP-103: paths' lines[].platformChoice is there, with lenUnread and lenGuessed", function()
@@ -33199,7 +33545,7 @@ test("BHP-103: paths' lines[].platformChoice is there, with lenUnread and lenGue
 	if not ok then error(err, 0) end
 end)
 
--- BUG.md BHP-104: the e2e's platformchoice switched after the plan was
+-- BHP-104: the e2e's platformchoice switched after the plan was
 -- changed: the next draw is the new choice's ways (routeInfo's kept answer
 -- is worked out again: its key takes the choice, as model.lineKey does),
 -- not the old choice's until the planner is opened again
@@ -33386,7 +33732,7 @@ test("regression BHP-30: a built tram group nobody touched has no \"could not be
 		eq(#texts(tree, "BHP_SEC_TRAM_NOROUTE"), 0)
 		eq(#texts(tree, "BHP_SEC_NOWIRE_N"), 0, "a horse tram runs without the catenary")
 		eq(colours(descs, "failed"), 0); eq(colours(descs, "nowire"), 0)
-		-- spec 11.3 (the user, 2026-12-01, plan B): the streets
+		-- spec 11.3 (plan B): the streets
 		-- with track are not drawn dark; nothing else is drawn here, as
 		-- 8370f59 drew (its rows of each state, held as text)
 		eq(colours(descs, "laid"), 0, "no laid row")
@@ -33514,7 +33860,7 @@ test("regression BHP-30: a built tram group nobody touched has no \"could not be
 	if not ok then error(err, 0) end
 end)
 
--- spec 11.3 (the user, 2026-12-01: dark for "track laid" was hard to tell,
+-- spec 11.3 (2026-12-01: dark for "track laid" was hard to tell,
 -- plan B = no colour on a street with track): the dark line was drawn over
 -- the orange, so a street with track that is to get the catenary looked laid.
 -- Without it, that street is orange, "to lay".
@@ -33789,7 +34135,7 @@ test("spec 11.3: a street with track and no catenary on a new tram group's way i
 		for _, ds in ipairs(descs) do
 			if ds.kind == "track" then truthy(ds.state ~= "laid", "a laid row drawn") end
 		end
-		-- the streets to lay are not drawn since 2026-12-03 (the user: the orange
+		-- the streets to lay are not drawn since 2026-12-03 (the orange
 		-- goes for now; before, the rows "6506,6507|6504,6503,6502,6505" orange)
 		eq(trackRows(descs, "lay"), "", "no orange row")
 		-- what the series command reads: the rows drawn, none laid, none to lay
@@ -33871,7 +34217,7 @@ test("list 2026-11-30, 1: a tram leg without track: BHP's own way on the streets
 	end)
 end)
 
--- BUG.md BHP-104, a group of BHP's own ways (model.bhpToken: a tram group
+-- BHP-104, a group of BHP's own ways (model.bhpToken: a tram group
 -- here): platformchoice switched, paths is the new choice's at the next draw
 test("BHP-104: platformchoice switched: a group of BHP's own ways is drawn with the new choice's platforms", function()
 	local m, g, terms, byEntity = uturnGroup("tram")
@@ -33931,7 +34277,7 @@ test("list 2026-11-30, 1: a built group's ways start at the terminals its game l
 	alive[7001] = nil
 end)
 
--- the record of the ways (trace.lua, BHP-67; the user, 2026-12-09: the line
+-- the record of the ways (trace.lua, BHP-67; 2026-12-09: the line
 -- made ran another way than the planned one): the planned way and the made
 -- line's, edge by edge, with the nodes they leave and reach
 test("BHP-67 trace: ways.search and build.legs give each leg's edges and its start and end nodes; a built line's (fromLine) too", function()
@@ -34087,14 +34433,14 @@ test("BHP-67 trace: a leg's edges past IDS_MAX keep the first and the last, mark
 	trace.reset()
 end)
 
--- the made ways against the plan, street by street (BUG.md BHP-71; the
--- user, 2026-12-09: the line made ran another way than the planned one, so
+-- the made ways against the plan, street by street (BHP-71: the
+-- line made ran another way than the planned one, so
 -- what happens must be traceable, without flooding the log)
--- The values of the e2e E-20261210-bhp-log2 (G01_trace_build_ways): the plan
+-- The values of an e2e (G01_trace_build_ways): the plan
 -- build.legs n12, the streets laid build.track n16-19 (their new ids: the
 -- made way n40 runs on them where the plan had the old ones), the made
--- ways ways.search n40. Nodes 5270, 5591, 6000, 12452 (BUG.md BHP-71),
--- 12446 (the terminal's mouth, TF3 notes/construction); 12432 the hub's
+-- ways ways.search n40. Nodes 5270, 5591, 6000, 12452 (BHP-71),
+-- 12446 (the terminal's mouth); 12432 the hub's
 -- station.
 do
 local LOG2 = {
@@ -34421,8 +34767,8 @@ end)
 
 end
 
--- BHP-97: the streets one build laid again, in the order the e2e
--- E-20261213-bhp-tramway2 measured them (U4, build.track n41-n50, Yarmouth):
+-- BHP-97: the streets one build laid again, in the order an e2e
+-- measured them (U4, build.track n41-n50, Yarmouth):
 -- the game gave 19800, freed at n42, to the street 19437 became at n44.
 do
 local BHP97_LAID = { { 29022, 36939 }, { 19800, 43095 }, { 19504, 43104 }, { 19437, 19800 }, { 19398, 27188 },
@@ -34709,8 +35055,7 @@ local function callableUserdata(fn)
 	return u
 end
 -- as the engine gives its functions: getmetatable answers false (or a
--- text), the metatable protected [remote_probe's KNOWN_BEHAVIOR, 計測
--- 2026-11-26]
+-- text), the metatable protected [計測 2026-11-26]
 local function lockedTable(fn, lock)
 	return setmetatable({}, { __call = function(_, ...) return fn(...) end, __metatable = lock })
 end
@@ -35023,10 +35368,10 @@ test("list 2026-11-30, 4: the lines tab draws no mark of an excluded stop, also 
 	truthy(k.sn3 and k.sn3.class:find("bhp-stop-excluded", 1, true), "the stops tab shows the excluded stop on a line")
 end)
 
--- aom-ui's answer to 9f9967c, 4 (U7: the legend and the map show the same
+-- the look review of 9f9967c, 4 (U7: the legend and the map show the same
 -- thing): the excluded stop's mark on the map is the dark mark with base's
 -- window close icon in its middle, as the legend's swatch, not a text ×
-test("aom-ui's answer to 9f9967c 4: the map's excluded mark draws symbol_close_18 in its middle at the legend's share, NeutralVeryLight; series xIcon", function()
+test("the look review of 9f9967c 4: the map's excluded mark draws symbol_close_18 in its middle at the legend's share, NeutralVeryLight; series xIcon", function()
 	reset()
 	local m = uTown({ A, B, C }, "p2p")
 	local s2 = planMod.stop(m.state, "n2")
@@ -36462,7 +36807,7 @@ test("fill: bhp_fill_disc.tga is a 256 px 32-bit white disc, its outer 2 px full
 	eq(alpha(N / 2, N / 2), 255, "centre")
 	eq(alpha(N / 2 - 1, N / 2 - 1), 255, "centre")
 	-- the disc's width at its 50 % alpha edge, as the fill sizes its frame
-	-- by it (present.FILL.DISC_PX, DISC_D; BUG.md BHP-31): along the middle
+	-- by it (present.FILL.DISC_PX, DISC_D; BHP-31): along the middle
 	-- row, between where the alpha crosses half on each side (pixel centres
 	-- at x + 0.5, linear between two pixels)
 	local present = require(P .. "present.lua")
@@ -36817,7 +37162,7 @@ test("BHP-33: the planner's close puts force, chart, image, measure and only bac
 end)
 
 ------------------------------------------------------------------------
--- the side column as tall as the left one (BUG.md BHP-34) and the e2e's
+-- the side column as tall as the left one (BHP-34) and the e2e's
 -- layoutrect, layout
 ------------------------------------------------------------------------
 
@@ -36920,7 +37265,7 @@ test("layout: the side column is as tall as the map column", function()
 		eq(tw.params.meta.styleSheet, nil)
 		eq(tabs.stops.scroll.params.meta.styleSheet, nil)
 		-- fixed: the -fixed classes and each widget's size in its own
-		-- StyleSheet. Like the game's (TF3 notes/gui, E-20261130-14): a Lua
+		-- StyleSheet. Like the game's: a Lua
 		-- StyleSheet takes size, minSize and maxSize raise
 		local function gameSheet()
 			return setmetatable({}, { __newindex = function(t, k, v)
@@ -36974,7 +37319,7 @@ test("layout: the side column is as tall as the map column", function()
 	if not ok then error(err, 0) end
 end)
 
--- BUG.md BHP-35: with BHP-34's fix (no height on the side) the group list
+-- BHP-35: with BHP-34's fix (no height on the side) the group list
 -- asked for its cards' height and the window grew with the groups to its
 -- maxSize, the list hardly scrolling. Whether the engine keeps to the
 -- heights is read in a game (docs/e2e.md, with 3 groups or more).
@@ -36989,7 +37334,7 @@ test("layout: the side column does not grow with the groups", function()
 		eq(section.LAYOUT_SIDES[1], "cap")
 		-- the CSS caps the side and the tabs at the left column's height:
 		-- min = max, the map and the bars over and under it (spec 11.26
-		-- 5a: 30 + 4 each; 629 with the three rows under it, E-20261130-19)
+		-- 5a: 30 + 4 each; 629 with the three rows under it)
 		eq(section.UNDER_HEIGHT, 68)
 		eq(section.sideHeight(H), 588)
 		local css = cssRules()
@@ -37121,7 +37466,7 @@ test("bridge.uiScale: the map layout's scale, else the Chart's; 0 and none are n
 	local v, from = bridge.uiScale({ scale = { layout = { x = 2 }, chart = { x = 3 } } })
 	eq(v, 2)
 	eq(from, "layout")
-	-- the game's FloatingLayout reads 0 (E-20261130-07): the Chart's
+	-- the game's FloatingLayout reads 0: the Chart's
 	v, from = bridge.uiScale({ scale = { layout = { x = 0, y = 0 }, chart = { x = 2.0000001 } } })
 	eq(v, 2.0000001)
 	eq(from, "chart")
@@ -37215,7 +37560,7 @@ test("layoutrect: the columns measured on the shown tab, read with no request (t
 			if widget == "self:BhpMap" then return { 100, 200, 1396, 1240 } end
 			local cls = type(params) == "table" and type(params.meta) == "table" and tostring(params.meta.class or "") or ""
 			if cls == "bhp-col" then return contentR end
-			-- the game's FloatingLayout: 0 at all four corners (E-20261130-07)
+			-- the game's FloatingLayout: 0 at all four corners
 			if layoutZero and widget == "FloatingLayout" then return { 0, 0, 0, 0 } end
 			for _, e in ipairs(byClass) do
 				if cls:find(e[1], 1, true) then
@@ -37315,7 +37660,7 @@ test("layoutrect: the columns measured on the shown tab, read with no request (t
 		local opened2 = ui.prepare(42)
 		eq(opened2.m.scrollSeen, nil)
 		-- the game's map layout gives 0 at its corners: the UI scale from
-		-- the Chart, with no maprect read before (E-20261130-19's scale 0)
+		-- the Chart, with no maprect read before (an e2e's scale 0)
 		layoutZero = true
 		r = assert(call(ext, "layoutrect", {}))
 		eq(r.scale, 2)
@@ -37370,7 +37715,7 @@ test("layoutrect: the columns measured on the shown tab, read with no request (t
 		for _, k in ipairs({ "row1", "row2", "swatch", "name", "hub", "mode", "kind", "spacer", "stops" }) do
 			truthy(rowNodes[k]:get() ~= nil, "row1 ref not attached: " .. k)
 		end
-		-- the swatch is base's colour chooser (the user's plan A) in the
+		-- the swatch is base's colour chooser (plan A) in the
 		-- plain square's box (BHP-47), the ref on the box, so layoutrect
 		-- reads the row's part as with the plain square
 		eq(rowNodes.swatch:get().widget, "Component")
@@ -37594,7 +37939,7 @@ test("regression BHP-36: plan: saved duplicates of a placed stop are merged on o
 	inGame(m)
 	local placed = placedOf(m)
 	truthy(#placed >= 4, "placed stops")
-	-- the town's lines run through every stop of the plan (the user's town:
+	-- the town's lines run through every stop of the plan (a played town:
 	-- each placed stop in a line), so none is left to sort
 	local all = {}
 	for _, s in ipairs(m.state.stops) do
@@ -37628,7 +37973,7 @@ test("regression BHP-36: plan: saved duplicates of a placed stop are merged on o
 		end
 		local bOrders, bEx, bHub, bUn, bUsed, bCount = look(base)
 		eq(bUn, "", "the base leaves a stop to sort")
-		-- the save the user's town had (state_town38531): after the placed
+		-- the save a played town had (state_town38531): after the placed
 		-- n<k> (existing false, an entity, no group) the copies g<entity>
 		-- (existing true, the same entity), at the end; one of them is the
 		-- copy of the excluded stop
@@ -37697,7 +38042,7 @@ test("BHP-36: mergeTwins keeps the first, moves the hub and the hand orders, kee
 	local g = s.groups[1]
 	eq(table.concat(g.order, ","), "n1,n4")
 	eq(table.concat(g.builtOrder, ","), "n1")
-	eq(table.concat(g.put, ","), "n1,n4", "the stops put in since too (BUG.md BHP-115)")
+	eq(table.concat(g.put, ","), "n1,n4", "the stops put in since too (BHP-115)")
 	eq(g.start.stop, "n1")
 	eq(table.concat(g.origin.order, ","), "n1")
 	eq(g.origin.hub, "stopn1")
@@ -38020,7 +38365,7 @@ end)
 		end)
 	end)
 
-	test("spec 11.59 D-20261203-02: a line only a monorail runs on: 入れ替え stays off (novehicles) with the quietest tram as the one row", function()
+	test("spec 11.59: a line only a monorail runs on: 入れ替え stays off (novehicles) with the quietest tram as the one row", function()
 		withSale(function()
 			reset()
 			local back = consistMarks()
@@ -38619,7 +38964,7 @@ end)
 			got, w = shownBoxes(ui, m, 9714, w)
 			eq(got.hub, s.name .. " (BHP_KIND_STOP)")
 		end
-		-- (a key given twice in one list is not safe: TF3 notes/gui 38)
+		-- (a key given twice in one list is not safe)
 		m.consists.bus = { list = { { key = "1", models = { 1 }, label = "Same" }, { key = "2", models = { 2 }, label = "Same" } },
 			chosen = "1", why = "user" }
 		for _, box in ipairs(find(react.render(ui.Planner{ town = 42, opened = { serial = 9714, m = m } }),
@@ -39046,7 +39391,7 @@ end)
 end)()
 
 ------------------------------------------------------------------------
--- the window's size: the content follows it (the user, 2026-12-05: the tabs'
+-- the window's size: the content follows it (2026-12-05: the tabs'
 -- width stays, the map grows, and the list takes the added height)
 ------------------------------------------------------------------------
 ;(function()
@@ -39419,8 +39764,8 @@ end)()
 			eq(proto.check("resize", { dh = 2001 }), nil)
 			eq(proto.check("resize", { dw = 1.5 }), nil)
 			truthy(proto.check("resize", { off = true }))
-			-- the answer the probe gets keeps resize (it was dropped,
-			-- E-20261205-bhp-ceb9: only changed reached it)
+			-- the answer the probe gets keeps resize (it was dropped:
+			-- only changed reached it)
 			local a = assert(proto.answer({ seq = 9, op = "resize", changed = true, resize = { dw = 300, mapW = 940 } }))
 			eq(a.changed, true)
 			eq(a.resize.mapW, 940)
@@ -39464,9 +39809,9 @@ end)()
 end)()
 
 ------------------------------------------------------------------------
--- the people are those living in the homes (spec 11.19, D-20261205-20)
+-- the people are those living in the homes (spec 11.19)
 ------------------------------------------------------------------------
-test("D-20261205-20: the real read.residents counts each destination's people from getDestination2SpMap; a failed or odd read is nil and why", function()
+test("the real read.residents counts each destination's people from getDestination2SpMap; a failed or odd read is nil and why", function()
 	local real = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
 	local sps = api.engine.system.simPersonSystem
 	local keep = sps.getDestination2SpMap
@@ -39506,7 +39851,7 @@ test("D-20261205-20: the real read.residents counts each destination's people fr
 	eq(r[500], 5)
 end)
 
-test("D-20261205-20: the planner counts residents at open: the stops' tooltip number, the people beside the tabs and the e2e's reads", function()
+test("the planner counts residents at open: the stops' tooltip number, the people beside the tabs and the e2e's reads", function()
 	reset()
 	local keepRes = fakeRead.residents
 	-- g300 among the homes (100, 100), so its numbers are not 0
@@ -39609,7 +39954,7 @@ test("spec 11.41: the planner's stops carry visit, the reached shops' and works'
 	if not ok then error(err, 0) end
 end)
 
--- the user, 2026-12-12: the industry's people were missing on the lines tab
+-- 2026-12-12: the industry's people were missing on the lines tab
 test("spec 11.41: the lines tab's stop tooltip has the stops tab's two numbers (town, industry; the industry's not 0 at a stop by shops and works; – while not read); the stops tab's as before", function()
 	reset()
 	local keepRes = fakeRead.residents
@@ -39682,7 +40027,7 @@ test("spec 11.41: the lines tab's stop tooltip has the stops tab's two numbers (
 	if not ok then error(err, 0) end
 end)
 
-test("D-20261205-20: a map that has none of the town's homes is taken as not read: capacity, and why", function()
+test("a map that has none of the town's homes is taken as not read: capacity, and why", function()
 	reset()
 	local keepRes = fakeRead.residents
 	local ok, err = pcall(function()
@@ -39696,7 +40041,7 @@ test("D-20261205-20: a map that has none of the town's homes is taken as not rea
 	if not ok then error(err, 0) end
 end)
 
-test("D-20261205-20: residents not read at open: the homes' capacity as before, and the reads say capacity and why", function()
+test("residents not read at open: the homes' capacity as before, and the reads say capacity and why", function()
 	reset()
 	local keepRes = fakeRead.residents
 	local ok, err = pcall(function()
@@ -39734,7 +40079,7 @@ end)
 ;(function()
 	local IV = 121750
 
-	-- spec 11.42 (D-20261211-05): the residents' record is kept no more.
+	-- spec 11.42: the residents' record is kept no more.
 	-- The GUI script stays registered under its name (a save names its
 	-- scripts) and only reads the trace setting; nothing writes the old
 	-- key, which is left as it is in the save
@@ -40392,8 +40737,8 @@ end)()
 		local old = { E.getComponent, api.type.ComponentType, api.res.cargoTypeRep.getPassengerCargoTypeId,
 			api.type.TransportVehicleState, api.type.enum }
 		-- a line of 3 stops written back just now: every departure 0, and
-		-- lastLineStopDeparture stays 0 while the bus goes round (the
-		-- E-20261211-bhp-occ3s0 vehicles)
+		-- lastLineStopDeparture stays 0 while the bus goes round (an
+		-- e2e's vehicles)
 		local tv = { state = "AT", stopIndex = 0, lastLineStopDeparture = 0, lineStopDepartures = { 0, 0, 0 },
 			carrier = "C_ROAD", config = { capacities = { 40 } } }
 		local ok, err = pcall(function()
@@ -40951,7 +41296,7 @@ end)()
 		eq(r.legs[1].pct, nil)
 		-- taken again (the order changed: the GUI script keeps an empty row,
 		-- resets up, laps 0): fresh as a line just built (spec 11.40 f,
-		-- E-20261211-bhp-occfin E4 read none); after the first pass, none
+		-- an e2e read none); after the first pass, none
 		putRecord({ [701] = { stops = stops, legs = { {}, {}, {} }, waits = { {}, {}, {} } } })
 		model.readRecord(m, true)
 		r = model.recordRows(m, g, 1)
@@ -41352,10 +41697,11 @@ end)()
 	-- a built loop one way at town 42 with a vehicle on its line, its field
 	-- open; model.recordRows answers rr (the field's data is S12's, tested
 	-- there: here only how it is laid out)
-	local function fieldScene(rr)
+	local function fieldScene(rr, scale)
 		reset()
 		local opened = ui.prepare(42)
 		local m = assert(opened.m)
+		if scale then m.fontScale = scale end
 		m.tab = "lines"
 		local g = m.state.groups[1]
 		planMod.setKind(m.state, g.id, "loop1")
@@ -41458,7 +41804,7 @@ end)()
 
 	test("BHP-83: a share's \"100%\" fits its leg column at 4 legs a row, small, medium and large, ja and en (the estimate; at 7 legs it did not)", function()
 		local per = model.recordLegsPerRow()
-		for _, lang in ipairs({ "ja", "en" }) do
+		for _, lang in ipairs(testLangs()) do
 			langStrings(lang, function()
 				for _, scale in ipairs({ "small", "medium", "large" }) do
 					local A = section.fonts(scale).annotation
@@ -41521,7 +41867,7 @@ end)()
 		eq(classOf(barsOf[3]), "bhp-recbar, bhp-recbar-negative")
 		eq(classOf(barsOf[4]), "bhp-recbar", "no share: no band")
 		eq(barsOf[1].params.applyGradient, false)
-		-- the full passes are not drawn (the user, 2026-12-12: nothing to read from
+		-- the full passes are not drawn (2026-12-12: nothing to read from
 		-- them, so they go), though the record has legs full 1 or more times: no
 		-- "{k}/{n}" text, no full tooltip, no full in what was drawn
 		local fulls = 0
@@ -41716,6 +42062,28 @@ end)()
 		eq(section.recordStepWidth(1000), section.REC_W_MAX)
 		eq(section.recordKeyWidth(12), section.recordStepWidth(section.REC_KEY_ICON))
 		eq(section.recordKeyWidth(17, { "Back", "Out" }), section.recordStepWidth(section.textWidth("Back", 17)))
+		-- the key's words past REC_W_MAX (the translation review: they had
+		-- been shortened to fit 48): the column takes them, up to
+		-- REC_KEY_W_MAX; a tag stays within REC_W_MAX
+		local kw = section.recordKeyWidth(17, { "Andata", "Ritorno" })
+		truthy(section.textWidth("Ritorno", 17) > section.REC_W_MAX, "Ritorno within 48 at 17")
+		eq(kw, section.recordStepWidth(section.textWidth("Ritorno", 17), section.REC_KEY_W_MAX))
+		truthy(kw > section.REC_W_MAX and kw >= section.textWidth("Ritorno", 17), "the key column " .. kw)
+		eq(section.recordKeyWidth(17, { string.rep("W", 30) }), section.REC_KEY_W_MAX, "capped")
+		eq(section.recordTagWidth(17, { string.rep("9", 30) }), section.REC_W_MAX, "a tag's cap as before")
+		eq(section.recordStepWidth(1000, 60), 60)
+		for w = section.REC_W_MIN, section.REC_KEY_W_MAX, section.REC_W_STEP do
+			truthy(cssRules()["R::Component!bhp-recw-" .. w], "no rule for " .. w)
+		end
+		-- en and ja: within REC_W_MAX at every font, so as before
+		for _, lang in ipairs({ "en", "ja" }) do
+			local s = langStrings(lang)
+			for _, scale in ipairs({ "small", "medium", "large" }) do
+				local px = section.fonts(scale).annotation
+				local k = section.recordKeyWidth(px, { s.BHP_REC_GO, s.BHP_REC_BACK })
+				truthy(k <= section.REC_W_MAX, lang .. " " .. scale .. " key " .. k)
+			end
+		end
 		eq(section.recordTagWidth(12, nil), section.recordStepWidth(present.BADGE.SIZE))
 		eq(section.recordTagWidth(17, { "1,234", "5" }), section.recordStepWidth(section.textWidth("1,234", 17)))
 		eq(section.recordPerRow(4, 18, 20, 40), 4)
@@ -41853,7 +42221,7 @@ end)()
 
 	test("regression BHP-87: 7 legs one way (4 + 3) and an out-and-back over two rows: every row's share cells as wide as and over their bars' cells; one fixed width for every leg cell, whatever it holds", function()
 		langStrings("ja", function()
-			-- the user's line (5b158db): 7 legs, "100%" in each, 4 + 3
+			-- a played line (5b158db): 7 legs, "100%" in each, 4 + 3
 			local rr = rows(7, { 100, 100, 100, 100, 100, 100, 100 })
 			for i, st in ipairs(rr.stops) do st.wait = 20 + i end
 			local m, g, tree = fieldScene(rr)
@@ -41907,14 +42275,21 @@ end)()
 		-- "折り返し" fits the cell over one empty column (and its room) at
 		-- every font, ja and en (one column alone does not hold the ja
 		-- word at the medium and large fonts)
-		for _, lang in ipairs({ "ja", "en" }) do
+		for _, lang in ipairs(testLangs()) do
 			langStrings(lang, function(strs)
 				for _, scale in ipairs({ "small", "medium", "large" }) do
 					local px = section.fonts(scale).annotation
 					local keyW = section.recordKeyWidth(px, { strs.BHP_REC_GO, strs.BHP_REC_BACK })
 					for _, waits in ipairs({ { "7" }, { "1,234" }, { "12,345" } }) do
 						local tagW = section.recordTagWidth(px, waits)
-						local per = section.recordPerRow(4, keyW, tagW, section.textWidth("100%", px))
+						-- (as ui.lua: the share's and the turn's needs)
+						local need = math.max(section.textWidth("100%", px),
+							section.recordTurnNeedReal(section.textWidth(strs.BHP_REC_TURN, px), tagW))
+						local per = section.recordPerRow(4, keyW, tagW, need)
+						-- en and ja: the turn needs no fewer legs than the shares
+						if lang == "en" or lang == "ja" then
+							eq(per, section.recordPerRow(4, keyW, tagW, section.textWidth("100%", px)), lang .. " " .. scale .. " per")
+						end
 						local legW = section.recordLegWidth(per, keyW, tagW)
 						local span = legW + tagW + section.GAP_TIGHT
 						truthy(section.textWidth("100%", px) <= legW, lang .. " " .. scale .. " " .. waits[1] .. ": 100% in " .. legW)
@@ -41933,6 +42308,34 @@ end)()
 			local l2 = laidOut((fieldOf(t2)))
 			truthy(l2[1].w <= section.SUB_INNER and l2[1].w > section.SUB_INNER - 3, "two legs: the row " .. l2[1].w)
 		end)
+		eq(section.recordTurnNeedReal(60, 20), 60 - 20 - section.GAP_TIGHT)
+		eq(section.recordTurnNeedReal(nil, nil), -section.GAP_TIGHT)
+		-- the window: a language whose key words are wide (it, "Andata" /
+		-- "Ritorno"): an out-and-back's field takes fewer legs a row where
+		-- "Inversione" would be cut over its empty column, and holds it
+		section.recordTurnNeedLive = true
+		local okT, errT = pcall(function()
+			for _, lang in ipairs(testLangs()) do
+				langStrings(lang, function(strs)
+					for _, scale in ipairs({ "small", "medium", "large" }) do
+						local rr = tripRows(7, { 10, 20, 30, 40, 50, 60, 70 }, { 90, 80, 70, 60, 55, 50, 45 })
+						local mt, gt = fieldScene(rr, scale)
+						local d = mt.recFieldsDrawn[tostring(gt.id) .. ":1"]
+						local px = section.fonts(scale).annotation
+						local what = lang .. " " .. scale .. ": per " .. d.perRow .. ", legW " .. d.legW
+						if d.turn == "cell" then
+							local spare = d.perRow - (7 - d.perRow * (d.rows - 1))
+							local span = spare * (d.legW + d.tagW) + (2 * spare - 1) * section.GAP_TIGHT
+							truthy(section.textWidth(strs.BHP_REC_TURN, px) <= span, what .. ": the turn cut in " .. span)
+						end
+						truthy(section.textWidth("100%", px) <= d.legW, what .. ": 100% cut")
+						truthy(d.legW >= section.REC_BAR_MIN, what)
+					end
+				end)
+			end
+		end)
+		section.recordTurnNeedLive = nil
+		if not okT then error(errT, 0) end
 		-- the bounds
 		eq(section.recordLegWidth(40, 18, 20), section.REC_BAR_MIN)
 		eq(section.recordLegWidth(1, 18, 20), math.floor(section.recordCellWidth(1, 18, 20)))
@@ -41958,7 +42361,7 @@ end)()
 	end)
 
 	test("spec 11.40 S15: the head's sentences wrap within the field in at most 2 lines, every font, ja and en; the lines counted in what was drawn", function()
-		for _, lang in ipairs({ "ja", "en" }) do
+		for _, lang in ipairs(testLangs()) do
 			langStrings(lang, function(strs)
 				for _, scale in ipairs({ "small", "medium", "large" }) do
 					local px = section.fonts(scale).annotation
@@ -41976,7 +42379,7 @@ end)()
 	end)
 
 	test("BHP-83: an out-and-back's key words at large in en and ja leave a column that holds \"100%\" and its bar, or the row takes fewer legs", function()
-		for _, lang in ipairs({ "ja", "en" }) do
+		for _, lang in ipairs(testLangs()) do
 			langStrings(lang, function(strs)
 				for _, scale in ipairs({ "small", "medium", "large" }) do
 					local px = section.fonts(scale).annotation
@@ -42666,7 +43069,7 @@ end)
 end)()
 
 ------------------------------------------------------------------------
--- spec 11.28 (D-20261208-10): one-way streets keep a group from a loop
+-- spec 11.28: one-way streets keep a group from a loop
 -- both ways; spec 11.61: the town's first group starts one way
 ------------------------------------------------------------------------
 ;(function()
@@ -42812,7 +43215,7 @@ test("spec 11.28: the card's 両回りループ grey with the reason, chosen whe
 	eq(seg.params.buttons[3].meta.enabled, nil, "no one-way street: pressable")
 	local legend = table.concat(m.barsDrawn.legend, ",")
 	eq(legend, "built,unbuilt,other,nogroup")
-	-- the user, 2026-12-09: the one-way streets only while the mouse is on
+	-- 2026-12-09: the one-way streets only while the mouse is on
 	-- the 両回りループ. Its meta.onMouseOver is the handler the e2e calls,
 	-- on that button only
 	local hoverFn = assert(m.kindHoverDrawn and m.kindHoverDrawn[g.id], "no hover handler drawn")
@@ -42850,7 +43253,7 @@ test("spec 11.28: the card's 両回りループ grey with the reason, chosen whe
 		eq(b.meta.class, "disabled", "the loop both ways grey")
 		eq(b.content.params.meta.enabled, false)
 		eq(b.meta.tooltip, "BHP_KIND_LOOP\nBHP_TIP_KIND_ONEWAY")
-		eq(seg.params.selected, 3, "still the chosen one (bhp's choice)")
+		eq(seg.params.selected, 3, "still the chosen one")
 		-- pressed while another kind is chosen: nothing changes, the group
 		-- still shows the chosen one
 		planMod.setKind(m.state, g.id, "p2p")
@@ -42957,8 +43360,8 @@ test("spec 11.28: the card's 両回りループ grey with the reason, chosen whe
 		end
 		eq(table.concat(m.barsDrawn.legend, ","), "built,unbuilt,other,nogroup")
 		eq(ctlH.kindHoverRead(m).shown, false)
-		-- another group current: the hovered group's streets still (the
-		-- user's choice (a), 2026-12-09)
+		-- another group current: the hovered group's streets still (option
+		-- (a), 2026-12-09)
 		hoverG(true)
 		eq(#model.onewayDrawn(m), 1)
 		local keepCur = m.state.current
@@ -43023,7 +43426,7 @@ test("spec 11.28: the card's 両回りループ grey with the reason, chosen whe
 		presentMod.MAP_COLORS.ONEWAY[3] * 255 + 0.5), "ffff31")
 end)
 
--- the user's choice (a), 2026-12-09: a group not current with a one-way
+-- option (a), 2026-12-09: a group not current with a one-way
 -- street: its grey 両回りループ hovered draws its streets; the legend keeps
 -- the entry's room while any group has one, so its lines do not move
 test("spec 11.28 hover (a): a group not current hovered draws its own one-way streets; the legend's room kept for any group", function()
@@ -43163,7 +43566,7 @@ test("merge group-leave + oneway: the lines legend of five, no × on its swatche
 	m.live = { vehicles = {}, waiting = {}, noDepot = {}, warnings = {}, wpStreets = { [g.id] = { st.id } } }
 	m.mapRev = (m.mapRev or 0) + 1
 	model.trackFailed = function() return { { street = 1 } } end
-	-- the mouse on the 両回りループ (the user, 2026-12-09)
+	-- the mouse on the 両回りループ
 	require(P .. "controls.lua").kindHover(m, g.id, true)
 	-- a stop excluded (its × drawn on the map)
 	local ex = m.state.stops[1]
@@ -43223,16 +43626,16 @@ end)
 -- spec 3.3 2026-12-12) and the stops tab's seven fit on one line at any
 -- setting in en and ja (the stops tab's at en large by 5 px); the lines
 -- tab's with track failed or one-way do not at some, and take two lines
--- there (aom-ui's answer, spec 3.3, 11.28 14 (c), section.legendRows): the
+-- there (the look review, spec 3.3, 11.28 14 (c), section.legendRows): the
 -- entries past the first line on the second, in order, Undo / Redo staying
 -- on the first.
-test("aom-ui's answer to 11.28 14 (c): the legend on two lines where it does not fit (the lines tab with track failed or one-way only); the stops tab's seven and the lines tab's four one line at every setting; the width as the merge's estimate", function()
+test("the look review of 11.28 14 (c): the legend on two lines where it does not fit (en and ja: the lines tab with track failed or one-way only; other languages the stops tab too); en's and ja's stops tab's seven and lines tab's four one line at every setting; the width as the merge's estimate", function()
 	local presentMod = require(P .. "present.lua")
 	local swW = {}
 	for _, e in ipairs(presentMod.legendSwatches()) do swW[e.class] = e.size[1] end
 	local room = geometry.BASE_WIDTH - 2 * section.SMALL - 3 * section.GAP_TIGHT
 	local two = {}
-	for _, lang in ipairs({ "en", "ja" }) do
+	for _, lang in ipairs(testLangs()) do
 		local strs = langStrings(lang)
 		for _, scale in ipairs({ "small", "medium", "large" }) do
 			local px = section.fonts(scale).annotation
@@ -43249,10 +43652,15 @@ test("aom-ui's answer to 11.28 14 (c): the legend on two lines where it does not
 				eq(plan.width, w, what .. ": the width as the merge's estimate")
 				eq(plan.room, room, what)
 				if w > room then
-					truthy(v[1] == "lines" and #entries > 4, what .. " past the bar: " .. w .. " > " .. room)
+					-- (en and ja: only the lines tab with track failed or
+					-- one-way; another language's stops tab may take two
+					-- lines too, the same rule, not words cut to fit)
+					truthy((v[1] == "lines" and #entries > 4) or (lang ~= "en" and lang ~= "ja"), what .. " past the bar: " .. w .. " > " .. room)
 					eq(#plan.rows, 2, what .. ": one line past the bar")
 					eq(plan.extra, section.LEGEND_ROW2, what)
-					two[#two + 1] = lang .. "-" .. scale .. "-" .. v[2] .. v[3]
+					-- (the list below is en's and ja's; another language may
+					-- take two lines anywhere on the lines tab)
+					if lang == "en" or lang == "ja" then two[#two + 1] = lang .. "-" .. scale .. "-" .. v[2] .. v[3] end
 					-- the first line: the entries that fit, in order; the
 					-- rest after them on the second, in order
 					local used = 0
@@ -43276,8 +43684,14 @@ test("aom-ui's answer to 11.28 14 (c): the legend on two lines where it does not
 		end
 	end
 	-- (-10: track failed, -01: one-way, -11: both)
-	eq(table.concat(two, ","), "en-medium-11,en-large-10,en-large-11,ja-small-11,ja-medium-10,ja-medium-11,"
-		.. "ja-large-10,ja-large-01,ja-large-11", "the lines tab's on two lines by the estimate")
+	local want = {}
+	for _, w in ipairs({ "en-medium-11", "en-large-10", "en-large-11", "ja-small-11", "ja-medium-10", "ja-medium-11",
+		"ja-large-10", "ja-large-01", "ja-large-11" }) do
+		for _, l in ipairs(testLangs()) do
+			if w:find("^" .. l .. "%-") then want[#want + 1] = w end
+		end
+	end
+	eq(table.concat(two, ","), table.concat(want, ","), "the lines tab's on two lines by the estimate")
 end)
 
 test("section.legendRows: the boundary, the order kept past the first that does not fit, nothing, nil, a bar too narrow for one", function()
@@ -43320,7 +43734,7 @@ end)
 -- spacer, Undo, Redo) and its second (the rest), the map LEGEND_ROW2 lower
 -- so the window keeps its height; at small one line and the map as before;
 -- the e2e's bars.legendRows, legendRow2
-test("aom-ui's answer to 11.28 14 (c): the window: the legend's second line, Undo / Redo on the first, the map lower by it; state bars.legendRows, legendRow2; one line at small", function()
+test("the look review of 11.28 14 (c): the window: the legend's second line, Undo / Redo on the first, the map lower by it; state bars.legendRows, legendRow2; one line at small", function()
 	reset()
 	local ui = require(P .. "ui.lua").get()
 	local opened = ui.prepare(42)
@@ -43335,8 +43749,7 @@ test("aom-ui's answer to 11.28 14 (c): the window: the legend's second line, Und
 	st.dir = 1
 	m.live = { vehicles = {}, waiting = {}, noDepot = {}, warnings = {}, wpStreets = { [g.id] = { st.id } } }
 	model.trackFailed = function() return { { street = 1 } } end
-	-- the mouse on the 両回りループ (the one-way entry drawn only then, the
-	-- user 2026-12-09)
+	-- the mouse on the 両回りループ (the one-way entry drawn only then)
 	require(P .. "controls.lua").kindHover(m, g.id, true)
 	section.legendRowsLive = true
 	local keepSheet = api.gui.StyleSheet.new
@@ -43493,6 +43906,30 @@ test("aom-ui's answer to 11.28 14 (c): the window: the legend's second line, Und
 			draw("large")
 			eq(m.barsDrawn.legendRows, 1)
 			eq(geometry.HEIGHT, geometry.BASE_HEIGHT)
+			-- a language whose words do not fit one line (the translation
+			-- review: they had been shortened to fit): the stops tab's
+			-- legend takes two lines by the same rule, the map lower by it
+			local keepNoLine = strs.BHP_LEG_NOLINE
+			strs.BHP_LEG_NOLINE = "Fermate senza nessuna linea"
+			local okS2, errS2 = pcall(function()
+				tree = draw("large")
+				eq(m.barsDrawn.legendRows, 2, "the stops tab's long words on one line")
+				truthy(#m.barsDrawn.legendRow2 >= 1)
+				eq(m.barsDrawn.legendExtra, section.LEGEND_ROW2)
+				eq(geometry.HEIGHT, geometry.BASE_HEIGHT - section.LEGEND_ROW2, "the map not lower")
+				left = find(tree, function(n) return classOf(n) == "bhp-left" end)[1]
+				local bar2 = left.params.layout.params.children[3]
+				eq(classOf(bar2), "bhp-bar-two, bhp-bar-bottom")
+				local l2 = bar2.params.layout.params.children
+				eq(#find(l2[2], function(x) return x.widget == "Button" end), 0, "Undo / Redo on the second line")
+				eq(#find(l2[1], function(x) return x.widget == "Button" end), 2, "Undo / Redo not on the first line")
+				-- small: the same words fit, one line
+				draw("small")
+				eq(m.barsDrawn.legendRows, 1)
+				eq(geometry.HEIGHT, geometry.BASE_HEIGHT)
+			end)
+			strs.BHP_LEG_NOLINE = keepNoLine
+			if not okS2 then error(errS2, 0) end
 		end)
 	end)
 	section.legendRowsLive = nil
@@ -43552,7 +43989,7 @@ test("spec 11.28: the e2e's kind: the loop both ways refused on a one-way street
 	bridge.reset()
 end)
 
--- spec 11.38 (BUG.md BHP-81; the user, 2026-12-10, a test play: group 7 made
+-- spec 11.38 (BHP-81; 2026-12-10, a test play: group 7 made
 -- a loop read as no change and could not be built, so the loop buttons should
 -- be disabled then): a group short of stops for a loop has both loop buttons
 -- grey with the reason (BHP-61's grey), refused by setKind and the e2e's kind
@@ -43644,7 +44081,7 @@ test("spec 11.38: a loop needs its stops: the loop buttons grey with the reason;
 	eq(model.setKind(m, g.id, "loop1"), false, "loop to one way while short")
 	truthy(model.setKind(m, g.id, "p2p"))
 	-- with a one-way street too: the stops' reason first, the one-way one
-	-- under it on the loop both ways (bhp's choice); one way the stops' only
+	-- under it on the loop both ways; one way the stops' only
 	local st = assert(m.snap.streets[1], "the made-up town has streets")
 	m.streetById = m.streetById or {}
 	m.streetById[st.id] = st
@@ -43747,7 +44184,7 @@ test("spec 11.38: a loop short of stops names itself on the build button: its re
 			react.render(ui.Planner{ town = 42, opened = opened })
 			return m.buttonsDrawn.build
 		end
-		-- the user's case: a new loop with one stop besides the hub, nothing
+		-- the case: a new loop with one stop besides the hub, nothing
 		-- else to build
 		planMod.setKind(m.state, g.id, "loop")
 		truthy(#all >= 2, "town 42's first group has two stops or more")
@@ -43766,8 +44203,8 @@ test("spec 11.38: a loop short of stops names itself on the build button: its re
 		g.noHub = true
 		eq(draw().label, "#7: need 2")
 		g.noHub = nil
-		-- the name is never cut (the user: cut names are to be avoided, spec 3.4 4;
-		-- E-20261210-bhp-ls1 cut it to 「グル...」)
+		-- the name is never cut (cut names are to be avoided, spec 3.4 4;
+		-- an e2e cut it to 「グル...」)
 		g.name = "グループ 12"
 		eq(draw().label, "グループ 12: need 1", "the name whole")
 		g.name = string.rep("Lindenstrasse ", 8)
@@ -43778,7 +44215,7 @@ test("spec 11.38: a loop short of stops names itself on the build button: its re
 		-- button also when the whole side scrolls (CARD, bhp-wide-in): the
 		-- icon and padding about 48 [推測]
 		local sectionL = require(P .. "section.lua")
-		for _, lang in ipairs({ "ja", "en" }) do
+		for _, lang in ipairs(testLangs()) do
 			local str = langStrings(lang)
 			local name = (str.BHP_GROUP_NAME or "グループ {n}"):gsub("{n}", "12")
 			local text = str.BHP_BUILD_NEED_STOPS:gsub("{group}", name):gsub("{n}", "2")
@@ -43873,7 +44310,7 @@ test("spec 11.38: a loop short of stops names itself on the build button: its re
 	eq(tip, "BHP_BUILD_NEED_STOPS")
 end)
 
--- the user, 2026-12-09 (a test play): the one-way streets only while the
+-- 2026-12-09 (a test play): the one-way streets only while the
 -- mouse is on the 両回りループ; the e2e's kindhover calls the handler the
 -- button was drawn with (its meta.onMouseOver), state.onewayHover reads it
 test("spec 11.28 hover: the e2e's kindhover draws the one-way streets on and takes them off; refused before the button is drawn", function()
@@ -43973,11 +44410,11 @@ test("spec 11.28: refreshLive reads the first line's waypoints' streets; the e2e
 	alive[601] = nil
 	if not ok then error(err, 0) end
 end)
--- D-20261208-06 10: no sentence row under the tabs. An edit says nothing,
+-- no sentence row under the tabs. An edit says nothing,
 -- a press running shows on its button (greyed), a build that ended shows
 -- its cost on 路線を作る until the next change, a failure or a partial
--- result goes to base's dialog with 閉じる only (追記 2).
-test("D-20261208-06 10: say by kind: edits and successes not shown; the build's cost on its button; failures in a dialog", function()
+-- result goes to base's dialog with 閉じる only.
+test("say by kind: edits and successes not shown; the build's cost on its button; failures in a dialog", function()
 	reset()
 	bridge.reset()
 	local dlg = require(P .. "replace_dialog.lua")
@@ -44147,7 +44584,7 @@ test("D-20261208-06 10: say by kind: edits and successes not shown; the build's 
 end)
 
 -- the stops tab's button: placing's steps on it; a refused stop, the dialog
-test("D-20261208-06 10: 停留所を設置 shows its steps on its label; a refused stop is a failure's dialog", function()
+test("停留所を設置 shows its steps on its label; a refused stop is a failure's dialog", function()
 	reset()
 	local m = assert(model.open(42))
 	m.tab = "stops"
@@ -44350,7 +44787,7 @@ end)
 end)()
 
 ------------------------------------------------------------------------
--- spec 11.36 (D-20261208-08): a group's route value in the window: the
+-- spec 11.36: a group's route value in the window: the
 -- switch and the levels per group, the last choice, Undo, the status
 ------------------------------------------------------------------------
 ;(function()
@@ -45335,7 +45772,7 @@ end)
 end)()
 
 ------------------------------------------------------------------------
--- spec 11.36 stage 9 (3.9, 5.6, 6.2; the mock bhp_routeweight_mock_20261208):
+-- spec 11.36 stage 9 (3.9, 5.6, 6.2):
 -- the lines tab's route bar over the map and the weight rows on the map
 ------------------------------------------------------------------------
 ;(function()
@@ -45432,7 +45869,7 @@ test("spec 11.51 ui: the route bar: Vanilla hides the weight rows, BHP shows thr
 		tree, top, over = draw(ui, opened)
 		eq(groupsOf(top, "bhp-seg-route")[1].params.selected, 2, "on BHP")
 		eq(#over, 1, "the weight rows on BHP")
-		-- no node made and left out (BUG.md BHP-67), the rows and the bar
+		-- no node made and left out (BHP-67), the rows and the bar
 		-- both drawn
 		local left = unattachedNodes(function() return react.render(ui.Planner{ town = 42, opened = opened }) end)
 		eq(#left, 0, "a node made and left out of the tree")
@@ -45908,7 +46345,9 @@ test("spec 11.36 css: the weight rows on the ground of base's window over the ma
 	truthy(order[grey] > order["ToggleButtonGroup!bhp-seg-level ToggleButton ImageView"], "the grey before the white")
 	local route = css["ToggleButtonGroup!bhp-seg-route ToggleButton"]
 	local st = section.segWordStyle("route")
-	eq(table.concat(route.minSize, ","), table.concat(st.minSize, ","))
+	eq(route.minSize, nil, "the route's minSize in its W's class")
+	eq(table.concat(css["ToggleButtonGroup!bhp-seg-route!" .. section.segClass(section.segWidth("route")) .. " ToggleButton"].minSize,
+		","), table.concat(st.minSize, ","))
 	eq(table.concat(route.padding, ","), table.concat(st.padding, ","))
 	-- regression (2026-12-12; the frame of 5b158db: 14 screen px left of the
 	-- word, 39 right): a group of words' word centred in its view and its view
@@ -45926,7 +46365,7 @@ test("spec 11.36 css: the weight rows on the ground of base's window over the ma
 			truthy(not sel:find("ToggleButton", 1, true) and not sel:find("bhp-seg", 1, true), "a gravity on a segment's word: " .. sel)
 		end
 	end
-	-- the square: the guideline's 14 x 14
+	-- the square: 14 x 14
 	eq(css["R::Component!bhp-route-swatch"].size[1], 14)
 	eq(css["R::Component!bhp-route-name"].margin[2], section.ROUTE_NAME_GAP)
 end)
@@ -45935,7 +46374,7 @@ test("spec 11.36 strings: the route bar's and the weight rows' words are 6.2's (
 	local ja, en = langStrings("ja"), langStrings("en")
 	local want = {
 		BHP_ROUTE = { "経路", "Route" },
-		-- the user, 2026-12-12: 標準 for "vanilla", and カスタム as "BHP" says
+		-- 標準 for "vanilla", and カスタム as "BHP" says
 		-- nothing to a player (en and the tooltips 仮)
 		BHP_ROUTE_VANILLA = { "標準", "Default" },
 		BHP_ROUTE_BHP = { "カスタム", "Custom" },
@@ -45963,15 +46402,14 @@ test("spec 11.36 strings: the route bar's and the weight rows' words are 6.2's (
 		eq(lines(ja[k]), v[1], "ja " .. k)
 		if v[2] then eq(lines(en[k]), v[2], "en " .. k) else truthy(en[k] and #en[k] > 0, "en " .. k) end
 	end
-	-- the three weights' tooltips say when to use them in a second line (the
-	-- user asked for it, 2026-12-16)
+	-- the three weights' tooltips say when to use them in a second line
 	for _, k in ipairs({ "BHP_TIP_W_TURN", "BHP_TIP_W_HOMES", "BHP_TIP_W_HUB" }) do
 		for lang, strs in pairs({ ja = ja, en = en }) do
 			local _, breaks = lines(strs[k]):gsub("\n", "")
 			eq(breaks, 1, lang .. " " .. k .. ": two lines")
 		end
 	end
-	-- no figure (seconds, a formula) in a sentence (6.2, D-20261126-22);
+	-- no figure (seconds, a formula) in a sentence (6.2);
 	-- the hub's count of entrances is the condition itself, not a cost
 	for _, k in ipairs({ "BHP_TIP_ROUTE_VANILLA", "BHP_TIP_ROUTE_BHP", "BHP_TIP_W_TURN", "BHP_TIP_W_HOMES", "BHP_TIP_W_HUB",
 		"BHP_TIP_W_TRACK", "BHP_TIP_LV_OFF" }) do
@@ -46001,26 +46439,39 @@ test("route switch 標準｜カスタム: the words, no バニラ or BHP; one wi
 		truthy(not ja[k]:find("バニラ", 1, true) and not ja[k]:find("BHP", 1, true), "ja " .. k .. ": " .. ja[k])
 		truthy(not en[k]:find("Vanilla", 1, true) and not en[k]:find("BHP", 1, true), "en " .. k .. ": " .. en[k])
 	end
-	-- section.JA (the widths) is strings.json's ja
-	for k, v in pairs(section.JA) do eq(v, ja[k], "section.JA " .. k) end
-	-- each word of both languages fits minSize at the small font: the
-	-- two buttons are one width (guideline §15.1 3)
-	local ms = section.segWordStyle("route").minSize[1]
+	-- section.JA and EN (the least W) hold strings.json's words
 	for _, c in ipairs(section.SEG.route) do
-		for _, w in ipairs({ ja[c.label], en[c.label] }) do
-			truthy(section.textWidth(w, section.FONT.body) <= ms, w .. " wider than " .. ms)
-		end
+		eq(section.JA[c.label], ja[c.label], "section.JA " .. c.label)
+		eq(section.EN[c.label], en[c.label], "section.EN " .. c.label)
 	end
-	eq(section.routeSwitchWidth({ ja.BHP_ROUTE_VANILLA, ja.BHP_ROUTE_BHP }, section.FONT.body),
-		section.routeSwitchWidth({ en.BHP_ROUTE_VANILLA, en.BHP_ROUTE_BHP }, section.FONT.body), "ja and en as wide")
-	-- the bar keeps room for the name at every font, in both languages
+	-- each word of every language fits its language's minSize at the small
+	-- font: the two buttons are one width; en's and
+	-- ja's switch one width, the least
+	local enW
+	for _, lang in ipairs(testLangs()) do
+		local L = langStrings(lang)
+		local T = function(k) return L[k] or k end
+		local ms = section.segWordStyle("route", T).minSize[1]
+		for _, c in ipairs(section.SEG.route) do
+			local w = L[c.label]
+			truthy(section.textWidth(w, section.FONT.body) <= ms, lang .. " " .. c.label .. ": " .. w .. " wider than " .. ms)
+		end
+		local sw = section.routeSwitchWidth({ L.BHP_ROUTE_VANILLA, L.BHP_ROUTE_BHP }, section.FONT.body, T)
+		eq(sw, 2 * (ms + 2 * section.SEG_PAD_X), lang .. ": two buttons of one width")
+		enW = enW or sw
+		if lang == "en" or lang == "ja" then eq(sw, enW, lang .. ": the switch as wide as in en") end
+		truthy(sw >= enW, lang .. ": narrower than en's")
+	end
+	-- the bar keeps room for the name at every font, in every language
 	for _, scale in ipairs({ "small", "medium", "large" }) do
 		local F = section.fonts(scale)
-		for _, L in ipairs({ ja, en }) do
-			local sw = section.routeSwitchWidth({ L.BHP_ROUTE_VANILLA, L.BHP_ROUTE_BHP }, F.body)
+		for _, lang in ipairs(testLangs()) do
+			local L = langStrings(lang)
+			local sw = section.routeSwitchWidth({ L.BHP_ROUTE_VANILLA, L.BHP_ROUTE_BHP }, F.body,
+				function(k) return L[k] or k end)
 			local room = section.routeNameRoom(require(P .. "geometry.lua").BASE_WIDTH,
 				section.textWidth(L.BHP_ROUTE, F.annotation), sw)
-			truthy(room >= section.textWidth("グループ 10", F.annotation), scale .. ": room " .. room)
+			truthy(room >= section.textWidth("グループ 10", F.annotation), lang .. " " .. scale .. ": room " .. room)
 		end
 	end
 	-- the values behind the words are as before (the save, the e2e)
@@ -46664,7 +47115,7 @@ end)
 
 test("spec 11.36 lanes: a terminal that is not the hub: its station's lanes are in the graph and a leg to it is \"bhp\"", function()
 	local m, g, terms, byEntity = uturnGroup("bus")
-	-- S is a bus terminal (D-20261130-22): its platform 7700:0 is on its
+	-- S is a bus terminal: its platform 7700:0 is on its
 	-- station's lanes, from junction 502 (in from 6501) to junction 503
 	-- (out to 6503); no platform on the street
 	local S = planMod.stop(m.state, "n2")
@@ -46706,7 +47157,7 @@ test("spec 11.36 lanes: a terminal that is not the hub: its station's lanes are 
 	end)
 end)
 
--- A terminal hub with a loop (E-20261208-route-hub's form, small): station
+-- A terminal hub with a loop (an e2e's hub, small): station
 -- 7000 with one row one way (7000:0 -> the platform 7000:1 -> 7000:2),
 -- the part 7100 joining it to the east mouth (7100:0 in, 7100:1 out) and
 -- the west one (7100:2 in, 7100:3 out): in from the east and out to the
@@ -47894,7 +48345,7 @@ test("spec 11.36 order and waypoints (stages 7 and 8 together): BHP's costs turn
 	end)
 end)
 
--- BUG.md BHP-113 (E-20261216-bhp-order: each join wrote two route.order
+-- BHP-113 (an e2e: each join wrote two route.order
 -- entries in one frame, the first by the streets' metres, the second by
 -- BHP's costs): a BHP group's order worked out before its costs are there
 -- for its stops is not recorded; the one by the costs is, once
@@ -48043,7 +48494,7 @@ test("BHP-115: a stop joined to a built line: the state's order and kind, one re
 	alive[4997] = nil
 end)
 
--- The order of the stops it had stays (the plan the user agreed to) holds
+-- The order of the stops it had stays (the agreed plan) holds
 -- whether or not the planner was opened again since the build
 test("BHP-115: a group built in this window has its line's order as when the planner is opened again: stops joined, put back, left, excluded keep the line's stops in order; after 「おすすめの順に並べ直す」 and for a group not built the whole order is worked out again, until the build", function()
 	-- off the streets (straight lines); with D, then E, the recommended
@@ -50095,7 +50546,7 @@ do
 	end)
 
 	------------------------------------------------------------------------
-	-- spec 11.37 stage 13 (spec 4.5 5・5b・9, D-20261210-07 A and 追記 1 A):
+	-- spec 11.37 stage 13 (spec 4.5 5・5b・9):
 	-- every stop of a BHP group on the platform its BHP way arrives at; the legs
 	-- searched again where they are out of step, one round
 	------------------------------------------------------------------------
@@ -50754,7 +51205,7 @@ end
 
 
 ------------------------------------------------------------------------
--- spec 11.36 stage 12 (spec 3.6 11.36, 4.5 10; the user, 2026-12-10,
+-- spec 11.36 stage 12 (spec 3.6 11.36, 4.5 10; 2026-12-10,
 -- 11.36's question 1 = A: no way to delete waypoints in a group on BHP's
 -- route): a BHP group's waypoint rows and map marks are BHP's planned ones
 -- while not built or changed, the game's when built; never a × or a mark's
@@ -50903,7 +51354,7 @@ do
 				-- built (the build put it on the line: the game's now, with a
 				-- hand one added after B in the line manager since): the
 				-- game's rows, numbered as the 3D view, with their × and the
-				-- marks' menu (spec 11.48, D-20261213-08 in place of 11.36's
+				-- marks' menu (spec 11.48, in place of 11.36's
 				-- question 1)
 				local seqs = model.buildSeqs(m, g)
 				g.built = planMod.signature(m.state, g)
@@ -51565,7 +52016,7 @@ guarded("gamebar script: a button with no secondary border, the bus and tram ico
 	eq(#buttons, 1)
 	local b = buttons[1]
 	eq(b.params.meta.id, "hummer_bus_hub_planner.gamebar_button")
-	-- the user (2026-12-12): no border on the bar's buttons
+	-- no border on the bar's buttons (2026-12-12)
 	eq(b.params.meta.class, "bhp-gamebar")
 	falsy(tostring(b.params.meta.class):find("secondary", 1, true), "secondary's border is back")
 	truthy(tostring(b.params.meta.tooltip):find("BHP_GAMEBAR_TIP", 1, true), tostring(b.params.meta.tooltip))
@@ -51690,7 +52141,7 @@ guarded("gamebar e2e: the command presses (open, close, switch), gamebarstate re
 end)
 
 ------------------------------------------------------------------------
--- the highlight (the user, 2026-12-12): the button is checked while the
+-- the highlight: the button is checked while the
 -- planner is shown, through the real ui.lua and bridge, every way the planner
 -- comes and goes
 ------------------------------------------------------------------------
@@ -51897,8 +52348,7 @@ guarded("gamebar css: no border in any state; checked is AccentLight under a whi
 			truthy(sel:find("Button!bhp-gamebar", 1, true) == 1 or sel == "R::BhpGameBarButton", "a rule past the mod's own: " .. sel)
 			falsy(sel:find("!checked", 1, true) or sel:find("!unchecked", 1, true), "base's checked class: " .. sel)
 		end
-		-- (the selector parser reads names as [%a%d%-]+: an "_" would cut it, TF3
-		-- notes/gui)
+		-- (the selector parser reads names as [%a%d%-]+: an "_" would cut it)
 		if sel:find("bhp-gamebar", 1, true) then falsy(sel:find("_", 1, true), "an underscore in " .. sel) end
 	end
 	eq(n, 9)
@@ -52499,7 +52949,7 @@ do
 			m.live = { vehicles = {}, waiting = {}, noDepot = {}, warnings = {}, names = {}, wpStreets = {}, lineStops = { [g.id] = { ls } } }
 			w.built(true)
 			_, rows = draw()
-			-- (spec 11.48, D-20261213-08: the game's, with × and the menu)
+			-- (spec 11.48: the game's, with × and the menu)
 			eq(rows, "H,1,w2x,3", "the mark: the game's with ×")
 			eq(controls.openWpMenu(m, g.id, model.waypointMarks(m, g)[1]), true)
 			controls.closeMenu(m)
@@ -54067,7 +54517,7 @@ do
 		end)
 	end)
 
-	-- D-20261216-06: the stop goes into the line's middle (BUG.md BHP-115),
+	-- the stop goes into the line's middle (BHP-115),
 	-- so the legs to judge are the two beside it there
 	local function insertWorld()
 		local w = autoWorld({ g1 = { "n1", "n3" } })
@@ -54902,7 +55352,7 @@ do
 			for _, d in ipairs(w.defs) do if d.id == 15 then d.tram = nil end end
 			w.make()
 			-- (the window's streets as made: 15 read without track, as the
-			-- game has it, BUG.md BHP-108: a street read with track is no cut)
+			-- game has it, BHP-108: a street read with track is no cut)
 			w.m.snap.streets = w.streets
 			model.indexStreets(w.m)
 			w.E = {}
@@ -55686,7 +56136,7 @@ do
 			eq(item(pr.legend("stops", 0, 0, 3)), nil, "the stops tab")
 			eq(item(pr.legend("lines", nil, nil, newproxy(false))), nil)
 			-- no wider than the failed word, in both languages
-			for _, lang in ipairs({ "ja", "en" }) do
+			for _, lang in ipairs(testLangs()) do
 				local strs = langStrings(lang)
 				truthy(section.textWidth(strs.BHP_LEG_NOTRACK, 13) <= section.textWidth(strs.BHP_LEG_FAILED, 13),
 					lang .. ": " .. strs.BHP_LEG_NOTRACK .. " wider than " .. strs.BHP_LEG_FAILED)
@@ -55747,8 +56197,7 @@ do
 				eq(S.rows(draw(), "cut"), "15")
 				-- 路線を作る laid 15 again (a new edge, with track) and read the
 				-- streets; the leg's newTrack is the street laid (model.
-				-- relaidWays' new id, as the e2e read it after the build,
-				-- E-20261215-bhp-trackcut G07) and the last read still tells
+				-- relaidWays' new id, as the e2e read it after the build) and the last read still tells
 				-- noPath (the next one is 2 s away): no cut, nothing red
 				local legs = model.routeInfo(m, g).legs[1]
 				local lg = legs[3]
@@ -56165,7 +56614,7 @@ end
 end)()
 
 ------------------------------------------------------------------------
--- spec 11.47 stage 1 (bhp_terminal_button_plan_20261213 R1-R4, R7): a
+-- spec 11.47 stage 1 (R1-R4, R7): a
 -- line's terminals read again; a terminal changed in the line manager is
 -- a line read anew: drawn again, its ways asked again from the new
 -- terminals, the group still built; a built BHP group's leg off the plan's
@@ -56352,7 +56801,7 @@ test("reread: model.gameKey holds the built line's stations and terminals, so a 
 	end)
 end)
 
--- BUG.md BHP-104, a built standard group nobody changed: its line's ways
+-- BHP-104, a built standard group nobody changed: its line's ways
 -- are read from the game's line (fromLine), not picked, so its lineKey has
 -- no choice; platformchoice switched asks the game nothing again and draws
 -- nothing pending (routeInfo is worked out again from the ways it has)
@@ -56405,7 +56854,7 @@ test("reread: a terminal change keeps the group built (plan.status)", function()
 end)
 
 ------------------------------------------------------------------------
--- R7: the legs of E-20261213-bhp-termspike T7 (probe-bhp-rotate-1, build
+-- R7: the legs of an e2e (probe-bhp-rotate-1, build
 -- 40460): line 29430's stops and terminals after its n1 (31617) was put
 -- on the other side (node 31436:1; the plan's 31436:3), the waypoint after
 -- n1 on edge 20407 lane 2, and the edges its buses ran, stop to stop
@@ -57109,11 +57558,11 @@ test("terminal: ui and e2e: the button (BhpTermButton) right of the locate on a 
 	if not ok then error(err, 0) end
 end)
 
--- BUG.md BHP-102: the menu is given no windowTitle (it has none to say),
+-- BHP-102: the menu is given no windowTitle (it has none to say),
 -- and base's PopoverWindow hands it on to its Window as is
 -- (popover_react_util.tl 35 [ソース 40444, 40460]); the Window's title is
 -- an edit field whose empty text shows its preview "Name" ("名前"), large,
--- over the menu [計測 E-20261213-bhp-term]. Base's own popovers that show no
+-- over the menu [計測]. Base's own popovers that show no
 -- title hide the Window's title bar by their class (line_vehicle_mgmt.css.lua
 -- 978 "Window!management!popover Window::TitleBar"); the menu's class does
 -- the same, and nothing else of base's management popover (its anchor)
@@ -57151,7 +57600,7 @@ local function graph(list)
 	return G, c
 end
 -- A (101: two platforms), B (102: two), C (103: one): A->B arrives at
--- 102:0 (1 against 2) whose B->C is 100; 102:1's is 2 (the user's A->B->C->A)
+-- 102:0 (1 against 2) whose B->C is 100; 102:1's is 2 (a played A->B->C->A)
 local function abc()
 	return graph({
 		{ K(101, 0), K(102, 0), 1 }, { K(101, 0), K(102, 1), 2 }, { K(101, 1), K(102, 0), 3 }, { K(101, 1), K(102, 1), 3 },
@@ -57297,7 +57746,7 @@ local function directPaths(lengths, calls)
 			depart = best.f, ms = 0.1, length = best.len }
 	end
 end
--- A, B, C of the user's A->B->C->A in metres (a third platform of B, 102:2,
+-- A, B, C of that A->B->C->A in metres (a third platform of B, 102:2,
 -- is a rail one: no bus way)
 local abcMetres = { ["101:0>102:0"] = 100, ["101:0>102:1"] = 120, ["101:1>102:0"] = 300, ["101:1>102:1"] = 300,
 	["102:0>103:0"] = 900, ["102:1>103:0"] = 200, ["103:0>101:0"] = 150, ["103:0>101:1"] = 400 }
@@ -57529,7 +57978,7 @@ test("spec 11.49 build: a Vanilla bus group's every stop on the platform picked,
 		end
 		local line, put, info = build.makeLine({ 100, 200, 300 }, 77, "bus", old, nil, { platforms = rows })
 		eq(line.stops[1].station, 1); eq(line.stops[1].terminal, 2)
-		eq(alts(line.stops[1]), "1:0,1:1,1:3", "the hub: its station's passenger bus platforms (D-20261129-12)")
+		eq(alts(line.stops[1]), "1:0,1:1,1:3", "the hub: its station's passenger bus platforms")
 		eq(line.stops[2].station, 1); eq(line.stops[2].terminal, 0); eq(alts(line.stops[2]), "", "the other side not one")
 		eq(line.stops[3].station, 0); eq(line.stops[3].terminal, 0)
 		eq(#line.stops[2].waypoints, 1, "the hand waypoint kept"); eq(line.stops[2].waypoints[1].tag, 7)
@@ -57987,6 +58436,613 @@ test("review 11.49 2nd, A: a line the budget left greedy (tooManyAll) is built o
 	platforms.setChoice(keep[5])
 	model.ROUND_PAIRS_ALL = keep[6]
 	if not ok then error(err, 0) end
+end)
+end)()
+
+-- spec 11.65: the languages of the game (each check of every language of
+-- strings.json; en and ja for now, the other eleven when they come)
+;(function()
+local widthsMod = dofile(root .. "/tests/i18n_widths.lua")
+
+-- the width of s as section.textWidth counted it before spec 11.65 (ASCII
+-- as Lato, x 580, anything else past ASCII a full em): en's and ja's
+-- widths must not move
+local function oldWidth(s, px)
+	local LATO = { 256, 269, 370, 580, 580, 801, 712, 204, 267, 267, 425, 580, 227, 371, 236, 452,
+		580, 580, 580, 580, 580, 580, 580, 580, 580, 580, 250, 261, 580, 580, 580, 447,
+		836, 677, 646, 668, 760, 577, 565, 730, 763, 280, 422, 662, 513, 928, 763, 800,
+		600, 800, 626, 542, 590, 735, 677, 1035, 649, 624, 602, 306, 452, 306, 580, 459,
+		400, 497, 560, 477, 560, 528, 350, 520, 558, 240, 240, 508, 236, 822, 558, 567,
+		560, 560, 364, 433, 358, 557, 516, 785, 498, 515, 452, 301, 250, 301, 580 }
+	local sum = 0
+	for ch in tostring(s or ""):gmatch("[\1-\127\194-\244][\128-\191]*") do
+		if #ch == 1 then sum = sum + (LATO[ch:byte() - 31] or 580)
+		elseif ch == "×" then sum = sum + 580
+		else sum = sum + 1000 end
+	end
+	if sum == 0 then return 0 end
+	return math.ceil(sum * px / 1000 * 1.05 + 1)
+end
+
+test("spec 11.65 regression: langStrings reads each language whatever the order of the blocks (en after another; the escapes as the game reads them)", function()
+	local text = '{ "ja": { "BHP_TAB_STOPS": "停留所", "BHP_X": "日" },\n'
+		.. '"en": { "BHP_TAB_STOPS": "Stops", "BHP_X": "a \\"b\\"\\nc" },\n'
+		.. '"de": { "BHP_TAB_STOPS": "Haltestellen", "BHP_X": "\\u00e4", "BHP_ONLY_DE": "x" } }'
+	local keep = readStrings
+	readStrings = function() return testJson.decode(text) end
+	local ok, err = pcall(function()
+		local en, de, ja = langStrings("en"), langStrings("de"), langStrings("ja")
+		eq(en.BHP_X, 'a "b"\nc', "en's value, unescaped")
+		eq(en.BHP_ONLY_DE, nil, "a key of the block after en is not en's")
+		eq(de.BHP_X, "ä"); eq(de.BHP_TAB_STOPS, "Haltestellen")
+		eq(ja.BHP_X, "日"); eq(ja.BHP_ONLY_DE, nil)
+		-- the languages: en, ja, then the rest in name order
+		eq(table.concat(testLangs(""), ","), "en,ja,de")
+		eq(table.concat(testLangs("de, en"), ","), "en,de", "narrowed, in the same order")
+		-- a table of its own each time
+		en.BHP_X = "changed"
+		eq(langStrings("en").BHP_X, 'a "b"\nc')
+	end)
+	readStrings = keep
+	if not ok then error(err, 0) end
+	-- the real file: every language block read, en first
+	local langs = testLangs("")
+	eq(langs[1], "en"); eq(langs[2], "ja")
+	for _, lang in ipairs(langs) do truthy(langStrings(lang).BHP_TAB_STOPS, lang) end
+end)
+
+test("spec 11.65 (a): section.textWidth counts Latin and Cyrillic letters as Lato draws them, the rest past ASCII a full em; en's and ja's widths as before", function()
+	-- the tables are the fixture's (tools/font_tables.py, the game's Lato)
+	local fx = testJson.read(root .. "/tests/fixtures/font_tables.json")
+	local n = 0
+	for name, t in pairs(section.LATO_EXT) do
+		local first, list = t[1], t[2]
+		for i, w in ipairs(list) do
+			local cp = first + i - 1
+			local want = fx.lato_widths[tostring(cp)] or 0
+			eq(w, want, name .. " U+" .. string.format("%04X", cp))
+			n = n + 1
+		end
+	end
+	truthy(n >= 480, "the tables cover " .. n)
+	-- ASCII: the fixture's floored widths are section.lua's table of
+	-- 2026-11-29 (the same font, read the same way)
+	for b = 32, 126 do eq(section.textUnits(string.char(b)), fx.lato_widths[tostring(b)], "ASCII " .. b) end
+	eq(section.textUnits("a"), 497); eq(section.textUnits("ä"), 497, "ä as a")
+	eq(section.textUnits("ß"), fx.lato_widths[tostring(0xDF)])
+	eq(section.textUnits("Ж"), fx.lato_widths[tostring(0x416)])
+	eq(section.textUnits("ł"), fx.lato_widths[tostring(0x142)])
+	eq(section.textUnits("„“"), fx.lato_widths[tostring(0x201E)] + fx.lato_widths[tostring(0x201C)])
+	eq(section.textUnits("€"), fx.lato_widths[tostring(0x20AC)])
+	-- a full em: kana, kanji, Hangul, full-width signs, arrows, · (as before)
+	for _, ch in ipairs({ "あ", "中", "한", "＋", "→", "·", "。" }) do eq(section.textUnits(ch), 1000, ch) end
+	eq(section.textUnits("×"), 580)
+	-- narrower than before for the accented Latin names, so a German row
+	-- is not taken as wider than it is
+	truthy(section.textWidth("Haltestellenübersicht", 14) < oldWidth("Haltestellenübersicht", 14))
+	-- en and ja: every string, every font size, as before
+	for _, lang in ipairs({ "en", "ja" }) do
+		for k, v in pairs(langStrings(lang)) do
+			for _, px in ipairs({ 12, 13, 14, 15, 16, 17, 19, 21 }) do
+				eq(section.textWidth(v, px), oldWidth(v, px), lang .. " " .. k .. " at " .. px)
+			end
+		end
+	end
+	-- nil, empty, a number
+	eq(section.textWidth(nil, 14), 0); eq(section.textWidth("", 14), 0); eq(section.textUnits(12), 1160)
+end)
+
+test("spec 11.65 (b): VEH_AGE_WIDEST holds the widest age of the 13 languages' base.mo forms", function()
+	local forms = testJson.read(root .. "/tests/fixtures/age_forms.json")
+	local langs = 0
+	for _ in pairs(forms) do langs = langs + 1 end
+	eq(langs, 13, "the fixture's languages")
+	for _, px in ipairs({ 12, 15, 17 }) do
+		local widest = 0
+		for lang, list in pairs(forms) do
+			for _, f in ipairs(list) do
+				local w = section.textWidth(f, px)
+				truthy(w <= section.vehAgeWidth(px), lang .. " " .. f .. " " .. w .. " past vehAgeWidth at " .. px)
+				widest = math.max(widest, w)
+			end
+		end
+		eq(section.vehAgeWidth(px), widest, "no wider than the widest form at " .. px)
+	end
+end)
+
+test("spec 11.65: every language's ages keep the vehicle row in its list at every font size (the names give way); en and ja's rooms as before", function()
+	-- (the ages of nl, pl and ru are the widest; with en's strings, as the
+	-- language blocks may not be there yet: BHP_VEH_OCC has no words)
+	local forms = testJson.read(root .. "/tests/fixtures/age_forms.json")
+	local en = langStrings("en")
+	for lang, ages in pairs(forms) do
+		for _, scale in ipairs({ "small", "medium", "large" }) do
+			local w = section.rowWidths(en, scale, ages)
+			truthy(w.vehRow <= section.SUB_INNER, lang .. " " .. scale .. " vehRow in its list " .. w.vehRow)
+			truthy(w.vehName >= section.VEH_NAME_MIN, lang .. " " .. scale .. " vehName " .. w.vehName)
+		end
+	end
+	-- the rooms en and ja had before (small, medium, large)
+	local before = { en = { 108, 68, 42 }, ja = { 130, 98, 74 } }
+	for lang, rooms in pairs(before) do
+		for i, scale in ipairs({ "small", "medium", "large" }) do
+			eq(section.rowWidths(langStrings(lang), scale, forms[lang]).vehName, rooms[i], lang .. " " .. scale .. " vehName")
+		end
+	end
+	-- the window's own measure (ui.lua vehicleList: the ages it draws)
+	-- goes through the same room: nl's widest age at the large font fits
+	local A = section.fonts("large").annotation
+	local occW = section.vehOccWidth(section.textWidth("999/999 · 100%", A))
+	local ageW = section.vehAgeWidth(A, forms.nl)
+	local room = section.vehNameRoom(occW, ageW)
+	truthy(room + section.vehRowRest(occW, ageW) <= section.SUB_INNER, "nl large drawn " .. room)
+end)
+
+-- The published 1.0's W of the three switches at the small font (the
+-- layout en and ja keep: route the wider of "Default", "Custom", "標準" and
+-- "カスタム", mode and kind their 24 icons)
+local SEG_W_1_0 = { route = 68, mode = 32, kind = 32 }
+
+test("spec 11.65 (c): each switch's W from the language drawn: en and ja as in 1.0 at every font, another language its own widest word (at least en's); a class per W in the CSS", function()
+	local css = cssRules()
+	local function T(lang)
+		local L = langStrings(lang)
+		return function(k) return L[k] or k end
+	end
+	-- en and ja: 1.0's W; without a language (the CSS, the estimates) too
+	for _, name in ipairs({ "route", "mode", "kind" }) do
+		eq(section.segWidth(name), SEG_W_1_0[name], name .. " without a language")
+		for _, lang in ipairs({ "en", "ja" }) do
+			eq(section.segWidth(name, T(lang)), SEG_W_1_0[name], lang .. " " .. name)
+		end
+	end
+	eq(section.segWidth("route"), math.max(section.textWidth("Custom", section.FONT.body),
+		section.textWidth("カスタム", section.FONT.body), section.textWidth("Default", section.FONT.body),
+		section.textWidth("標準", section.FONT.body)) + section.BUTTON_PAD)
+	-- en and ja on the screen at each font: the route's button is its W at
+	-- the small font, and its word and room when wider (as in 1.0: the
+	-- same minSize and padding)
+	for _, lang in ipairs({ "en", "ja" }) do
+		local L = langStrings(lang)
+		for _, scale in ipairs({ "small", "medium", "large" }) do
+			local px = section.fonts(scale).body
+			local st = section.segWordStyle("route", T(lang))
+			eq(st.minSize[1], SEG_W_1_0.route + section.BUTTON_PAD - 2 * section.SEG_PAD_X, lang .. " " .. scale .. " minSize")
+			local want = 0
+			for _, k in ipairs({ "BHP_ROUTE_VANILLA", "BHP_ROUTE_BHP" }) do
+				want = want + math.max(SEG_W_1_0.route + section.BUTTON_PAD, section.textWidth(L[k], px) + 2 * section.SEG_PAD_X)
+			end
+			eq(section.routeSwitchWidth({ L.BHP_ROUTE_VANILLA, L.BHP_ROUTE_BHP }, px, T(lang)), want, lang .. " " .. scale)
+		end
+	end
+	-- the first row's estimate (mode, kind) is the same in every language
+	-- (icons) and is what the CSS gives
+	local p = section.row1Parts()
+	eq(p.mode, 2 * SEG_W_1_0.mode); eq(p.kind, 3 * SEG_W_1_0.kind)
+	-- every language: its own widest word fits its W, which is the wider of
+	-- en's / ja's W and that word (not every language's widest), and the CSS
+	-- has its class
+	local widestOf = {}
+	for _, lang in ipairs(testLangs()) do
+		local L = langStrings(lang)
+		local widest = 0
+		for _, c in ipairs(section.SEG.route) do widest = math.max(widest, section.textWidth(L[c.label], section.FONT.body)) end
+		widestOf[lang] = widest
+		local w = section.segWidth("route", T(lang))
+		eq(w, math.max(SEG_W_1_0.route, widest + section.BUTTON_PAD), lang .. " route W")
+		truthy(w <= section.SEG_W_MAX, lang .. ": at the cap " .. w)
+		local rule = css["ToggleButtonGroup!bhp-seg-route!" .. section.segClass(w) .. " ToggleButton"]
+		truthy(rule, lang .. ": no class for " .. w)
+		eq(rule.minSize[1], section.segWordStyle("route", T(lang)).minSize[1], lang .. " the class's minSize")
+		-- the icons' groups: one W in every language
+		eq(section.segWidth("mode", T(lang)), SEG_W_1_0.mode, lang .. " mode")
+		eq(section.segWidth("kind", T(lang)), SEG_W_1_0.kind, lang .. " kind")
+	end
+	-- the long languages are wider than 1.0 (their words fit), and not as
+	-- wide as the widest of all when theirs is narrower
+	for _, lang in ipairs({ "de", "it" }) do
+		if widestOf[lang] then
+			truthy(section.segWidth("route", T(lang)) > SEG_W_1_0.route, lang .. " wider than 1.0")
+			truthy(widestOf[lang] + section.BUTTON_PAD <= section.segWidth("route", T(lang)), lang .. " fits")
+		end
+	end
+	local maxAll = 0
+	for _, wd in pairs(widestOf) do maxAll = math.max(maxAll, wd) end
+	for lang, wd in pairs(widestOf) do
+		if wd + section.BUTTON_PAD > SEG_W_1_0.route and wd < maxAll then
+			truthy(section.segWidth("route", T(lang)) < maxAll + section.BUTTON_PAD, lang .. ": the widest of all")
+		end
+	end
+	-- the CSS: a class per px from en's W to SEG_W_MAX, nothing outside
+	for w = SEG_W_1_0.route, section.SEG_W_MAX do
+		local r = css["ToggleButtonGroup!bhp-seg-route!" .. section.segClass(w) .. " ToggleButton"]
+		truthy(r, "no rule " .. w)
+		eq(r.minSize[1], w + section.BUTTON_PAD - 2 * section.SEG_PAD_X, "rule " .. w)
+		eq(r.minSize[2], section.segHeight("route"))
+	end
+	eq(css["ToggleButtonGroup!bhp-seg-route!" .. section.segClass(SEG_W_1_0.route - 1) .. " ToggleButton"], nil)
+	eq(css["ToggleButtonGroup!bhp-seg-route!" .. section.segClass(section.SEG_W_MAX + 1) .. " ToggleButton"], nil)
+	eq(section.segClass(68), "bhp-segw-68")
+	-- a made-up long word: its W, up to SEG_W_MAX
+	local longWord = "Benutzerdefinierte Wegfuehrung"
+	local function fake(word) return function(k) if k == "BHP_ROUTE_BHP" then return word end return k end end
+	eq(section.segWidth("route", fake(longWord)),
+		math.min(section.SEG_W_MAX, section.textWidth(longWord, section.FONT.body) + section.BUTTON_PAD))
+	eq(section.segWidth("route", fake(string.rep("W", 60))), section.SEG_W_MAX, "capped")
+	-- edge cases: nil, empty, junk and a failing T give en's and ja's W
+	eq(section.segWidth("route", nil), SEG_W_1_0.route)
+	eq(section.segWidth("route", fake("")), SEG_W_1_0.route, "empty")
+	eq(section.segWidth("route", function() return nil end), SEG_W_1_0.route, "nil word")
+	eq(section.segWidth("route", function() return {} end), SEG_W_1_0.route, "a table")
+	eq(section.segWidth("route", function(k) return k end), SEG_W_1_0.route, "the key back")
+	eq(section.segWidth("route", function() error("no strings") end), SEG_W_1_0.route, "a failing T")
+	eq(section.segWidth("route", "not a function"), SEG_W_1_0.route, "no function")
+	eq(section.segLabelWidth("60%", 14), section.textWidth("60%", 14), "a label that is no key: itself")
+	eq(section.segLabelWidth(nil, 14), 0)
+	eq(section.segWidth("nope", T("de")), section.BUTTON_PAD)
+	-- an icon that cannot be drawn: the language's word sets W
+	section.UNREADABLE.kind_p2p = true
+	local okU, errU = pcall(function()
+		truthy(section.segWidth("kind", fake(longWord)) >= section.textWidth("Out-and-back", 14) + section.BUTTON_PAD)
+	end)
+	section.UNREADABLE.kind_p2p = nil
+	if not okU then error(errU, 0) end
+end)
+
+test("spec 11.65 (c): the window puts the route switch's class of the language drawn: en and ja en's W, de its own", function()
+	reset()
+	local ui = require(P .. "ui.lua").get()
+	local opened = ui.prepare(42)
+	local m = assert(opened.m)
+	truthy(planMod.group(m.state, m.state.current), "no current group")
+	m.tab = "lines"
+	local function switchClass(lang)
+		local cls
+		langStrings(lang, function()
+			local tree = react.render(ui.Planner{ town = 42, opened = opened })
+			local found = find(tree, function(n) return n.widget == "ToggleButtonGroup" and n.params and n.params.meta
+				and tostring(n.params.meta.class):find("bhp-seg-route", 1, true) end)
+			truthy(#found >= 1, lang .. ": no route switch drawn")
+			cls = tostring(found[1].params.meta.class)
+		end)
+		return cls
+	end
+	for _, lang in ipairs({ "en", "ja" }) do
+		local cls = switchClass(lang)
+		truthy((", " .. cls .. ","):find(", " .. section.segClass(SEG_W_1_0.route) .. ",", 1, true), lang .. ": " .. cls)
+	end
+	local L = langStrings("de")
+	local w = section.segWidth("route", function(k) return L[k] or k end)
+	truthy(w > SEG_W_1_0.route, "de wider")
+	local cls = switchClass("de")
+	truthy((", " .. cls .. ","):find(", " .. section.segClass(w) .. ",", 1, true), "de: " .. cls)
+	-- the other groups carry no width class
+	langStrings("de", function()
+		local tree = react.render(ui.Planner{ town = 42, opened = opened })
+		for _, n in ipairs(find(tree, function(x) return x.widget == "ToggleButtonGroup" and x.params and x.params.meta end)) do
+			local c = tostring(n.params.meta.class)
+			if not c:find("bhp-seg-route", 1, true) then truthy(not c:find("bhp-segw-", 1, true), c) end
+		end
+	end)
+end)
+
+test("spec 11.65 4: every language's tooltips: each line within 800 at the tooltip font (or as wide as en's and ja's line); the check names the language and the key", function()
+	local all = readStrings()
+	for _, lang in ipairs(testLangs()) do
+		local problems = widthsMod.check(all, lang, section)
+		eq(table.concat(problems, "\n"), "", lang)
+	end
+	-- the check bites: a made-up language with a line past 800, one within
+	-- en's own wider line, one with a long word
+	local fake = {}
+	for k, v in pairs(all) do fake[k] = v end
+	local xx = {}
+	for k, v in pairs(all.en) do xx[k] = v end
+	xx.BHP_TIP_MODE_BUS = string.rep("Wort ", 60)
+	xx.BHP_SET_TRACE_LOG_TIP = all.en.BHP_SET_TRACE_LOG_TIP
+	xx.BHP_MODE_BUS = "Omnibusverkehrsmittel"
+	fake.xx = xx
+	local problems, notes = widthsMod.check(fake, "xx", section)
+	eq(#problems, 1, table.concat(problems, "\n"))
+	truthy(problems[1]:find("^xx BHP_TIP_MODE_BUS: tooltip line 1"), problems[1])
+	local noted = false
+	for _, n in ipairs(notes) do if n:find("^xx BHP_MODE_BUS:") then noted = true end end
+	truthy(noted, "the long word noted: " .. table.concat(notes, "\n"))
+	-- the limit: 800, or en's / ja's own line when wider
+	eq(widthsMod.tipLimit(fake, "BHP_TIP_MODE_BUS", section), 800)
+	truthy(widthsMod.tipLimit(fake, "BHP_SET_TRACE_LOG_TIP", section) > 800)
+	-- no block, nil, junk
+	eq(widthsMod.check(fake, "zz", section)[1], "zz -: no block for the language")
+	eq(widthsMod.isTip(nil), false); eq(widthsMod.isTip("BHP_TIP_X"), true); eq(widthsMod.isTip("BHP_X"), false)
+end)
+
+test("spec 11.65 4: joinSentences in zh and ko: zh's sentences end in 。 and join with nothing, ko's with a space", function()
+	local saved = _G._
+	local ok, err = pcall(function()
+		-- zh: BHP_SENTENCE_SEP "" (the plan's rule): the 。 decides
+		_G._ = function(k) if k == "BHP_SENTENCE_SEP" then return "" end return k end
+		eq(model.joinSentences("已建成线路。", nil, "", "已购买车辆。"), "已建成线路。已购买车辆。")
+		eq(model.joinSentences("已建成線路。", "已購買車輛。"), "已建成線路。已購買車輛。")
+		-- the game handing back the key for an empty value: the same
+		_G._ = function(k) return k end
+		eq(model.joinSentences("已建成线路。", "已购买车辆。"), "已建成线路。已购买车辆。")
+		-- a sentence ending in a full-width ！ or ？: no space either
+		_G._ = function(k) if k == "BHP_SENTENCE_SEP" then return "" end return k end
+		eq(model.joinSentences("无法建造！", "请重试。"), "无法建造！请重试。")
+		eq(model.joinSentences("要建造吗？", "请确认。"), "要建造吗？请确认。")
+		-- ko: BHP_SENTENCE_SEP " "
+		_G._ = function(k) if k == "BHP_SENTENCE_SEP" then return " " end return k end
+		eq(model.joinSentences("노선을 만들었습니다.", "차량을 샀습니다."), "노선을 만들었습니다. 차량을 샀습니다.")
+		eq(model.joinSentences(nil, "차량을 샀습니다."), "차량을 샀습니다.")
+		eq(model.joinSentences(), nil)
+	end)
+	_G._ = saved
+	if not ok then error(err, 0) end
+	-- strings.json: each language's separator is "" or spaces, and "" only
+	-- where its sentences end in a full-width full stop
+	for _, lang in ipairs(testLangs()) do
+		local sep = langStrings(lang).BHP_SENTENCE_SEP
+		truthy(sep and sep:match("^ *$"), lang .. ": BHP_SENTENCE_SEP " .. tostring(sep))
+		if sep == "" then
+			truthy(cjkLang(lang) and lang ~= "ko", lang .. ": no space between sentences")
+		end
+	end
+end)
+end)()
+
+------------------------------------------------------------------------
+-- spec 11.64: the first group of a town with no lines starts out-and-back
+-- while its stops are too few for a loop (one besides the hub)
+------------------------------------------------------------------------
+;(function()
+local trace = require(P .. "trace.lua")
+local D = { x = 900, y = 300, name = "D" }
+-- town 43 (no stops, no lines) with the stops given as its fresh plan, in
+-- the game; m.townLines as the open read it unless lines is given
+local function smallTown(stops, lines)
+	local m = assert(model.open(43))
+	m.tab = "lines"
+	m.townLines = lines == true
+	m.state = planMod.fresh(43, 2, stops, {}, { kind = "cand", id = 200 }, lines == true)
+	m.history = planMod.history()
+	inGame(m)
+	return m
+end
+local function g0(m) return planMod.group(m.state, 0) end
+local function autoLines()
+	local out = {}
+	local list = trace.read({ kind = "plan.autoKind" }).entries
+	table.sort(list, function(a, b) return a.n < b.n end)
+	for _, e in ipairs(list) do
+		local d = e.data
+		out[#out + 1] = string.format("%s:%s>%s:%s/%s:%s", tostring(d.group), tostring(d.from), tostring(d.to),
+			tostring(d.stops), tostring(d.need), tostring(d.op))
+	end
+	return table.concat(out, ",")
+end
+
+test("spec 11.64: the first group's kind follows its stops until the player picks another kind, builds it or moves a stop between groups by hand", function()
+	reset()
+	-- 2 -> 1 stop (excluded) out-and-back, 1 -> 2 (put back) a loop one way;
+	-- each change a line of the trace
+	trace.reset()
+	local m = smallTown({ A, B })
+	eq(g0(m).kind, "loop1")
+	eq(g0(m).kindAuto, true)
+	truthy(model.exclude(m, "n1"))
+	eq(g0(m).kind, "p2p", "excluded down to one stop")
+	truthy(model.restore(m, "n1"))
+	eq(g0(m).kind, "loop1", "put back: two stops")
+	eq(autoLines(), "0:loop1>p2p:1/2:exclude,0:p2p>loop1:2/2:restore")
+	-- the coverage's option (plan.changeOption, stops to place): one stop,
+	-- then two
+	local mo = assert(model.open(43))
+	mo.townLines = false
+	mo.state = planMod.fresh(43, 2, { A, B }, {}, { kind = "cand", id = 200 }, false)
+	mo.history = planMod.history()
+	eq(g0(mo).kind, "loop1")
+	truthy(model.act(mo, "opt", function(st) return planMod.changeOption(st, 1, { A }, {}, nil, false) end, "option"))
+	eq(#planMod.groupStops(mo.state, 0), 1)
+	eq(g0(mo).kind, "p2p", "a smaller option: one stop")
+	truthy(model.act(mo, "opt", function(st) return planMod.changeOption(st, 2, { A, B }, {}, nil, false) end, "option"))
+	eq(#planMod.groupStops(mo.state, 0), 2)
+	eq(g0(mo).kind, "loop1", "a bigger option: two stops")
+	truthy(model.exclude(m, "n2"))
+	eq(g0(m).kind, "p2p")
+	-- the same kind pressed: nothing, the mark kept
+	eq(model.setKind(m, 0, "p2p"), false)
+	eq(g0(m).kindAuto, true, "the same kind pressed")
+	truthy(model.restore(m, "n2"))
+	eq(g0(m).kind, "loop1")
+	-- another kind pressed: the mark goes, the kind stays the player's
+	truthy(model.setKind(m, 0, "p2p"))
+	eq(g0(m).kindAuto, nil, "another kind pressed")
+	truthy(model.exclude(m, "n1"))
+	truthy(model.restore(m, "n1"))
+	eq(g0(m).kind, "p2p", "the player's out-and-back with two stops")
+	-- a loop refused for want of stops (grey, spec 11.38) leaves the mark
+	m = smallTown({ A })
+	eq(g0(m).kind, "p2p")
+	eq(model.setKind(m, 0, "loop1"), false, "a loop of one stop")
+	eq(g0(m).kindAuto, true, "refused grey")
+
+	-- built: the mark goes; a stop put back into it since keeps the kind
+	m = smallTown({ A, B, C })
+	truthy(model.exclude(m, "n2"))
+	truthy(model.exclude(m, "n3"))
+	eq(g0(m).kind, "p2p")
+	g0(m).veh = 0
+	sent = {}
+	model.build(m, build, function() end)
+	local creates = 0
+	for _, c in ipairs(sent) do if c.kind == "create" then creates = creates + 1 end end
+	eq(creates, 1, "one line, out-and-back with one stop besides the hub")
+	for _, l in ipairs(g0(m).lines) do alive[l] = true end
+	eq(planMod.status(m.state, g0(m)), "built")
+	eq(g0(m).kindAuto, nil, "built")
+	truthy(model.restore(m, "n2"))
+	eq(#planMod.groupStops(m.state, 0), 2)
+	eq(g0(m).kind, "p2p", "built, a stop put back")
+
+	-- moved by hand between groups: a new group with a stop (double click)
+	m = smallTown({ A, B, C })
+	truthy(model.doubleClick(m, "n3"))
+	eq(g0(m).kindAuto, nil, "the group a stop left for a new one")
+	truthy(model.exclude(m, "n2"))
+	eq(g0(m).kind, "loop1", "kept short of stops (spec 11.38)")
+	-- put into another group (join): both groups
+	m = smallTown({ A, B, C })
+	local other = planMod.newGroupRecord(m.state, "p2p")
+	other.kindAuto = true
+	m.state.current = other.id
+	truthy(model.join(m, "n3"))
+	eq(g0(m).kindAuto, nil, "the group the stop left")
+	eq(planMod.group(m.state, other.id).kindAuto, nil, "the group the stop joined")
+	truthy(model.exclude(m, "n2"))
+	eq(g0(m).kind, "loop1")
+	-- taken out of the group (leave)
+	m = smallTown({ A, B, C })
+	truthy(model.leave(m, "n3"))
+	eq(g0(m).kindAuto, nil, "the group the stop was taken out of")
+	truthy(model.exclude(m, "n2"))
+	eq(g0(m).kind, "loop1")
+	-- what does not move a stop between groups keeps the mark: the hub,
+	-- placing stops, excluding
+	m = smallTown({ A, B, D })
+	truthy(model.exclude(m, "n3"))
+	eq(g0(m).kindAuto, true, "excluded")
+	truthy(model.setHub(m, { kind = "stop", id = "n2" }, "B"))
+	eq(g0(m).kindAuto, true, "the hub")
+	eq(g0(m).kind, "p2p", "the hub on one of two stops: one left")
+end)
+
+test("spec 11.64: a saved plan opened where the reapply returns early still has its first group out-and-back with one stop besides the hub", function()
+	reset()
+	local m = assert(model.open(43))
+	-- the hub and one stop to place, the rest gone; no option, so the
+	-- open's reapply returns early (nooption)
+	local hubId = planMod.hubStopId(m.state)
+	local keepTwo = {}
+	for _, s in ipairs(m.state.stops) do
+		if s.id == hubId then table.insert(keepTwo, 1, s) end
+	end
+	for _, s in ipairs(m.state.stops) do
+		if #keepTwo < 2 and s.id ~= hubId and not s.phys then keepTwo[#keepTwo + 1] = s end
+	end
+	eq(#keepTwo, hubId and 2 or 1, "town 43's fresh plan: its hub and a stop to place")
+	m.state.stops = keepTwo
+	model.save(m)
+	local keep = store.load
+	local ok, err = pcall(function()
+		store.load = function(t)
+			local st = keep(t)
+			if st then st.option = nil end
+			return st
+		end
+		trace.reset()
+		local again = assert(model.open(43))
+		eq(again.reopen.why, "nooption")
+		eq(#planMod.groupStops(again.state, again.state.groups[1].id), 1)
+		eq(again.state.groups[1].kind, "p2p")
+		eq(again.state.groups[1].kindAuto, true)
+		truthy(autoLines():find(":open$"), "the open's line: " .. autoLines())
+		-- the e2e's state: groups[].kindAuto
+		freshBridge()
+		bridge.setPlanner({ token = {}, m = again, town = 43, gameCtx = {}, refresh = function() end })
+		local st = assert(call(loadExt(), "state", {}, { exists = function(e) return e == 43 end,
+			component = function(e, kind) if kind == "TOWN" and e == 43 then return {} end return nil end }))
+		eq(st.groups[1].kind, "p2p")
+		eq(st.groups[1].kindAuto, true)
+		bridge.reset()
+	end)
+	store.load = keep
+	if not ok then error(err, 0) end
+end)
+
+test("spec 11.64: the #1 of a town whose lines made no group has no auto mark", function()
+	reset()
+	-- readGroups (the open)
+	local m = assert(model.open(43))
+	eq(m.state.groups[1].kindAuto, true, "no lines")
+	m.townLines = true
+	model.readGroups(m)
+	eq(m.state.groups[1].kindAuto, nil, "readGroups, lines none of which became a group")
+	-- an edit that empties the plan (model.act gives pruneEmpty the town's
+	-- lines)
+	for _, lines in ipairs({ false, true }) do
+		m = smallTown({ A }, lines)
+		model.act(m, "empty", function(st)
+			st.groups = {}
+			planMod.pruneEmpty(st)
+			return true
+		end, "edit")
+		eq(m.state.groups[1].kindAuto, (not lines) or nil, "model.act's #1, lines " .. tostring(lines))
+	end
+	-- the open's and replanLost's reapply the same
+	local keepCO = planMod.changeOption
+	local ok, err = pcall(function()
+		planMod.changeOption = function(st)
+			st.groups = {}
+			planMod.pruneEmpty(st)
+			return true
+		end
+		for _, lines in ipairs({ false, true }) do
+			m = smallTown({ A }, lines)
+			m.candidates = m.candidates and #m.candidates > 0 and m.candidates or { { x = 0, y = 0 } }
+			m.options = m.options or {}
+			m.options[m.state.option] = m.options[m.state.option] or {}
+			model.reapplyOption(m)
+			eq(m.reopen.applied, true)
+			eq(m.state.groups[1].kindAuto, (not lines) or nil, "reapply's #1, lines " .. tostring(lines))
+		end
+	end)
+	planMod.changeOption = keepCO
+	if not ok then error(err, 0) end
+end)
+
+test("spec 11.64: undo and redo take the first group's kind and its auto mark together", function()
+	reset()
+	local m = smallTown({ A, B })
+	truthy(model.exclude(m, "n1"))
+	eq(g0(m).kind, "p2p")
+	model.undo(m)
+	eq(g0(m).kind, "loop1")
+	eq(g0(m).kindAuto, true)
+	model.redo(m)
+	eq(g0(m).kind, "p2p")
+	eq(g0(m).kindAuto, true)
+	model.undo(m)
+	truthy(model.setKind(m, 0, "p2p"))
+	eq(g0(m).kindAuto, nil)
+	model.undo(m)
+	eq(g0(m).kind, "loop1", "undo: the kind")
+	eq(g0(m).kindAuto, true, "undo: the mark")
+	model.redo(m)
+	eq(g0(m).kind, "p2p", "redo: the kind")
+	eq(g0(m).kindAuto, nil, "redo: the mark")
+end)
+
+test("spec 11.64: a group read from the game's lines, and a group the player made, never change kind by themselves", function()
+	reset()
+	local extra = { { entity = 310, x = 480, y = 500 }, { entity = 311, x = 700, y = 500 }, { entity = 312, x = 700, y = 700 } }
+	withLines({ [720] = { groups = { 310, 311, 312 } } }, function()
+		local m = assert(model.open(42))
+		local g = m.state.groups[1]
+		eq(g.kind, "loop1")
+		eq(g.kindAuto, nil, "read from the game")
+		local list = planMod.groupStops(m.state, g.id)
+		for i = 2, #list do truthy(model.exclude(m, list[i].id)) end
+		eq(#planMod.groupStops(m.state, g.id), 1)
+		eq(planMod.group(m.state, g.id).kind, "loop1", "read, one stop left")
+	end, extra)
+	-- made by the player: out-and-back with two stops stays so
+	local m = smallTown({ A, B, C })
+	truthy(model.doubleClick(m, "n3"))
+	local gid = m.state.current
+	eq(planMod.group(m.state, gid).kindAuto, nil)
+	truthy(model.join(m, "n2"))
+	eq(#planMod.groupStops(m.state, gid), 2)
+	eq(planMod.group(m.state, gid).kind, "p2p", "made, two stops")
 end)
 end)()
 

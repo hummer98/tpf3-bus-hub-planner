@@ -1,6 +1,6 @@
 -- Bus Hub Planner: the lane graph of a town, the ground BHP's own search
--- picks the ways of a "BHP" bus group on (spec 5.7 1, 11.36,
--- D-20261208-08). Pure Lua: game_read.readLanes reads the lanes from the
+-- picks the ways of a "BHP" bus group on (spec 5.7 1,
+-- 11.36). Pure Lua: game_read.readLanes reads the lanes from the
 -- game as plain numbers, this file makes the graph of them.
 --
 -- "A lane is an edge": every lane that takes buses (TRANSPORT_NETWORK's
@@ -8,9 +8,9 @@
 -- junctions at their ends (a junction's turning lane is one edge of its
 -- own), and of the stations of the hub's bus terminal and of the plan's
 -- terminal stops with the parts tying their platforms to their mouths
--- (an entity with neither BASE_NODE nor BASE_EDGE, E-20261208-route-hub's
--- 31567). A lane runs from its conns[1] to its conns[2] [計測:
--- TF3 notes/routing, "conns[1] → conns[2]"]: a one-way street has no lane
+-- (an entity with neither BASE_NODE nor BASE_EDGE, an e2e's
+-- 31567). A lane runs from its conns[1] to its conns[2] [計測]: a one-way
+-- street has no lane
 -- the other way, so the graph keeps it.
 --
 -- The nodes are the transport network's nodes, a NodeId { entity, index }
@@ -19,7 +19,7 @@
 -- two reads of one node would be two nodes [推測].
 --
 -- A tram group's ways are picked on a graph of its own (lanes.tramGraph,
--- spec 5.7 7, 11.44, D-20261210-04): the lanes trams take now, and those
+-- spec 5.7 7, 11.44): the lanes trams take now, and those
 -- they will once BHP laid its track.
 local lanes = {}
 
@@ -29,7 +29,7 @@ local roads = require(P .. "roads.lua")
 local weights = require(P .. "weights.lua")
 
 -- a node's key: entity * INDEX_SPAN + index; an index past it is no node
--- (a node of a station's network reached 93 in E-20261208-route-hub)
+-- (a node of a station's network reached 93 in an e2e)
 lanes.INDEX_SPAN = 65536
 -- the entities' kinds, as game_read.readLanes names them
 lanes.KINDS = { street = true, node = true, station = true, part = true }
@@ -135,7 +135,7 @@ function lanes.summary(g)
 end
 
 ------------------------------------------------------------------------
--- The graph of the trams (spec 5.7 7, 11.44, D-20261210-04: the trams' way is
+-- The graph of the trams (spec 5.7 7, 11.44: the trams' way is
 -- searched here, the track laid, then the way settled). The game's own search
 -- takes TRAM lanes only, so it has no way over a street BHP is still to lay
 -- track on, and BUS answers with U-turns no tram makes.
@@ -162,8 +162,7 @@ lanes.MADE_INDEX = 1000000
 --     mouths: no tram goes there before the build
 -- What is in it (spec 5.7 7):
 --   (a) the lanes with TRAM of streets, junctions and stations; a
---     junction's U-turn only at a dead end (a street is never turned on,
---     D-20261212-20)
+--     junction's U-turn only at a dead end (a street is never turned on)
 --   (b) of a street with no track one way (opts.streets has it, no
 --     construction's, road lanes there): the road lane that way where
 --     track.laneWants puts the track (the outermost one with traffic on
@@ -909,7 +908,7 @@ end
 ------------------------------------------------------------------------
 -- The hub (spec 5.7 4, 11.36). A hub that is a bus terminal has rows of
 -- platforms one way: a bus in from the other mouth, or out to it, drives
--- the loop round its rim [計測: E-20261208-route-hub, the modular_terminal
+-- the loop round its rim [計測: the modular_terminal
 -- of 2 mouths and 4 platforms]. W3 is added once each time a way enters
 -- the loop, and the two legs at the hub (the one arriving, the one
 -- leaving) are picked together, platform by platform.
@@ -1211,7 +1210,7 @@ function lanes.hubMouths(g, info, arrive, depart)
 end
 
 -- The other platforms of the hub a line's buses may stop at instead of
--- key, the one picked (spec 4.5 5, 11.36, D-20261208-08 追記 4: another
+-- key, the one picked (spec 4.5 5, 11.36: another
 -- platform only the same way round). With the mouths the line's way enters
 -- and leaves the hub by (lanes.hubMouths): a platform whose way from that
 -- mouth in and to that mouth out enters the loop no more often than the

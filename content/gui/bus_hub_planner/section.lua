@@ -1,12 +1,11 @@
 -- Bus Hub Planner: the measures of a group's section (the card on the
 -- planner's right side), with no game API, so the unit tests can check them.
--- The section follows the mock the user agreed to (2026-11-29,
--- bhp_section_mock_20261129) and the vanilla UI kit (tf3_vanilla_kit, the
--- guideline's §15): a ContentCard with the group's name as its heading, rows
+-- The section follows the agreed mock and the base game's UI: a
+-- ContentCard with the group's name as its heading, rows
 -- of icon + number, Segmented Controls for bus / tram and the three kinds.
 --
 -- Sizes are logical pixels (the game's CSS values; the screen shows them
--- x 1.5 at the user's UI scale), at the user's font setting "small" (body
+-- x 1.5 at a UI scale of 1.5), at the player's font setting "small" (body
 -- 14, annotation 12, headline 16: font_scaling.css.lua). medium and large
 -- make the text, not the buttons, bigger; they are not covered here.
 local present = require "hummer_bus_hub_planner::/gui/bus_hub_planner/present.lua"
@@ -15,17 +14,17 @@ local section = {}
 
 -- The side panel: base's TabWidget, as wide as SIDE; inside each tab a
 -- ScrollArea of the cards and the tab's foot. It was 396, and a row ran
--- past it: the English "1.1 km" at the right end showed as "1.1 kr" (BUG.md
--- BHP-18). The rows below are worked out for the widest English text, and
+-- past it: the English "1.1 km" at the right end showed as "1.1 kr"
+-- (BHP-18). The rows below are worked out for the widest English text, and
 -- SIDE is what they need (rowWidths, tests/run.lua).
 section.SIDE = 480
 -- the tab's content keeps base's padding, 8 on each side (TabWidget::Content,
--- the guideline's §11.3, builtin.css.lua:1017-1028): the tab's inside
+-- builtin.css.lua:1017-1028): the tab's inside
 section.TAB_PAD = 8
 section.TAB_INNER = section.SIDE - 2 * section.TAB_PAD
 -- the room the ScrollArea's vertical bar keeps at the right of the
 -- sections: base's bar, 8 wide (builtin.css.lua:1632-1637), and the gap of
--- 4 the mock the user agreed to (bhp_section_mock_20261129, drawn in screen
+-- 4 the agreed mock (drawn in screen
 -- px: its bar 12 and gap 6 are 8 and 4) has before it, so a section never
 -- reaches under the bar, shown or not
 section.SCROLL_BAR = 12
@@ -34,10 +33,10 @@ section.SCROLL_BAR = 12
 section.CARD_PAD = { 6, 10, 6, 10 }
 -- the card's outer width (its padding in it) and the width inside its
 -- padding. A size in the game's CSS is the box inside the padding: a
--- padding adds to it (the guideline's §4.3, the ActionButtonBar: size 24,
+-- padding adds to it (the ActionButtonBar: size 24,
 -- padding 4, measured 32). So the card's CSS size is INNER, not CARD: as
 -- CARD it was CARD + 20 wide, 4 past the scroll's 464, under the bar and
--- with a horizontal bar (the user, 2026-11-30)
+-- with a horizontal bar
 section.CARD = section.TAB_INNER - section.SCROLL_BAR
 section.INNER = section.CARD - section.CARD_PAD[2] - section.CARD_PAD[4]
 -- an open list (stops, vehicles) inside the card: its padding left + right;
@@ -64,8 +63,8 @@ section.FONT = { headline = 16, body = 14, annotation = 12 }
 -- !font-small, !font-medium, !font-large [ソース, build 40456]). FONT above
 -- is "small". The rows whose text sets a width (a stop row's name, a line
 -- row) take the sizes of the setting the game runs with (section.fonts),
--- since the e2e E-20261208-bhp-ui2 (en, large: an excluded stop's row ran
--- past its list, a line row past its card; aom-ui's U1-U7 review).
+-- since an e2e (en, large: an excluded stop's row ran
+-- past its list, a line row past its card; the look review).
 section.FONT_SCALES = {
 	small = { headline = 16, body = 14, annotation = 12 },
 	medium = { headline = 19, body = 17, annotation = 15 },
@@ -113,14 +112,14 @@ section.BUTTON_PAD = section.BUTTON_PADDING[2] + section.BUTTON_PADDING[4]
 -- (entity_window_util.css.lua:404-417); its icon is drawn 18 (the kit's s18)
 section.SMALL = 24
 section.SMALL_ICON = 18
--- the HUB button on a group's section (the user, 2026-11-30): the map's
+-- the HUB button on a group's section: the map's
 -- HUB tag (geometry.HUB_TAG 36 x 20, font 11) made smaller, no padding, so
 -- it stays within the row's 24 high small buttons [the size is chosen
 -- here, not the kit's]
 section.HUB_BUTTON = { 30, 18 }
 section.HUB_FONT = 10
 
--- the colour square of a group (the guideline's §15)
+-- the colour square of a group
 section.SWATCH = 14
 section.SWATCH_MARGIN = 6
 -- a bar in a vehicle row (§15): 70 x 10, margin 2 on each side (6
@@ -142,13 +141,13 @@ section.GRIP = 20
 section.SEG_HEIGHT = 24
 section.BUTTON_PAD_V = section.BUTTON_PADDING[1] + section.BUTTON_PADDING[3]
 
--- The icons, all base game textures (aom-ui's choices of 2026-11-29, and the
--- mock's): name = { path, size }. size is the texture's own (the @2x file's
--- width / 2), which base draws when no size is set (guideline §15).
+-- The icons, all base game textures (as chosen for the
+-- mock): name = { path, size }. size is the texture's own (the @2x file's
+-- width / 2), which base draws when no size is set.
 -- A value that is not read (the waiting people of a stop not on the game's
--- line yet; D-20261208-06 10 item 7): an en dash alone, grey (bhp-note), no
+-- line yet): an en dash alone, grey (bhp-note), no
 -- unit word. The dash is in the game's font's list; its look on the screen
--- is not measured (the kit's cannot.md) [ソース]
+-- is not measured [ソース]
 section.NO_VALUE = "\226\128\147"
 
 section.ICON = {
@@ -157,8 +156,8 @@ section.ICON = {
 	tram = { "::/gui/line_vehicle_mgmt/icons/vehicle_tram_18.tga", 18 },
 	-- the bus / tram switch of a group's first row: base's HUD bus and tram
 	-- (48 px @2x, drawn 24), so they are as large as the kinds' and the
-	-- stops button's 24 beside them (the user, 2026-12-05: the icons of the
-	-- first row differed in size). The vehicle rows keep the 18 ones above
+	-- stops button's 24 beside them (the icons of the
+	-- first row differed in size before). The vehicle rows keep the 18 ones above
 	-- (their width is counted against INNER)
 	mode_bus = { "::/gui/hud/icons/vehicle_bus.tga", 24 },
 	mode_tram = { "::/gui/hud/icons/vehicle_tram.tga", 24 },
@@ -184,7 +183,7 @@ section.ICON = {
 	-- the order row's "Reorder as recommended" (spec 3.6): base's vehicle
 	-- store's sort button (vehicle_store_window.tl 2034) [ソース]. It drew
 	-- symbol_arrows_refresh before, base's Replace picture and BHP's own
-	-- replace below (the user, 2026-12-09: it looked the same as the one for
+	-- replace below (it looked the same as the one for
 	-- replacing). base/_content.json has the @2x name only (2322
 	-- bytes: 48 px if 8-bit grey as base's gui pictures, as the refresh one
 	-- of the same size [推測]), written without it as base's own code does
@@ -195,8 +194,8 @@ section.ICON = {
 	replace = { "::/gui/line_vehicle_mgmt/icons/symbol_arrows_refresh.tga", 24 },
 	reverse = { "::/gui/line_vehicle_mgmt/icons/symbol_arrow_reverse.tga", 24 },
 	town = { "::/gui/menu/icons/map_town.tga", 24 },
-	-- the stops tab's label's second number (spec 11.41, D-20261211-06
-	-- 追記 1: "B" = town + industry): base's industry building
+	-- the stops tab's label's second number (spec 11.41: the
+	-- people living in range, then the people bound for its industries): base's industry building
 	-- (gui/entity_window/icons/building_industry@2x.tga in base/_content.json,
 	-- build 40459; the kit's i-building_industry) [ソース]
 	industry = { "::/gui/entity_window/icons/building_industry.tga", 24 },
@@ -213,9 +212,9 @@ section.ICON = {
 	stations = { "::/gui/entity_window/icons/building_stations.tga", 24 },
 	-- the lines tab's Build lines button (base's line manager's new line)
 	lineplus = { "::/gui/line_vehicle_mgmt/icons/line_plus.tga", 24 },
-	-- the three kinds (the user, 2026-11-30: icons again):
-	-- BHP's own pictures, not base's (aom-ui's, the kit's i-bhp_kind_*,
-	-- bhp_kind_*@2x.tga). 48 px @2x drawn 24, as aom-ui set them. Named with
+	-- the three kinds, as icons:
+	-- BHP's own pictures, not base's (the kit's i-bhp_kind_*,
+	-- bhp_kind_*@2x.tga). 48 px @2x drawn 24, as the kit sets them. Named with
 	-- @2x as AoM names its own pictures
 	-- (hummer_age_of_mobility::/features/aom_window/aom_logo@2x.tga),
 	-- the form known to load from a mod; rows stored bottom-up as base's
@@ -224,13 +223,13 @@ section.ICON = {
 	kind_loop1 = { "hummer_bus_hub_planner::/gui/bus_hub_planner/icons/bhp_kind_loop@2x.tga", 24 },
 	kind_loop = { "hummer_bus_hub_planner::/gui/bus_hub_planner/icons/bhp_kind_loop2@2x.tga", 24 },
 	-- a loop both ways' line rows lead with their direction (spec 3.6,
-	-- 11.39: the user, 2026-12-11: the directions as icons):
+	-- 11.39: the directions as icons):
 	-- clockwise the one-way loop's picture, anticlockwise the same picture
 	-- mirrored left to right, a file of its own (tests/test_icons.py checks
 	-- it is lane_cw's rows reversed), not flipped in the game
 	lane_cw = { "hummer_bus_hub_planner::/gui/bus_hub_planner/icons/bhp_kind_loop@2x.tga", 24 },
 	lane_ccw = { "hummer_bus_hub_planner::/gui/bus_hub_planner/icons/bhp_kind_loop_ccw@2x.tga", 24 },
-	-- the row beside the tabs (spec 11.14): the coverage, aom-ui's picture
+	-- the row beside the tabs (spec 11.14): the coverage, the kit's picture
 	-- of three overlapping discs (the kit's i-bhp_coverage,
 	-- bhp_coverage@2x.tga, already stored bottom-up as base's icons are, so
 	-- copied as it is), and the people, base's town window's people
@@ -250,8 +249,7 @@ section.ICON = {
 	-- [ソース: base/_content.json, the mock's undo.png])
 	undo = { "::/gui/node_editor/icons/undo.tga", 24 },
 	redo = { "::/gui/node_editor/icons/redo.tga", 24 },
-	-- the lines tab's weight rows (spec 3.9, 11.36; the mock
-	-- bhp_routeweight_mock_20261208, D-20261208-08 追記 2): the items' icons and
+	-- the lines tab's weight rows (spec 3.9, 11.36): the items' icons and
 	-- the levels' icons, each drawn WEIGHT_ICON (the mock's s27 screen px, the
 	-- kit's s18), not their textures' own 24 (48 px @2x); bhp.css.lua sizes
 	-- them. The items and 弱・中 are base's (the kit's icons/README.md:
@@ -259,13 +257,13 @@ section.ICON = {
 	-- prio_very_high, the paths base's own code names:
 	-- construction_react_util.tl 1731, line.tl 26-27 [ソース]); 無視 (a
 	-- prohibition sign) and 強 (three arrows, base's prio_high three times) are
-	-- BHP's own, the mock's PNGs (aom-ui's, 2026-12-08) stored as the kinds'
+	-- BHP's own, the mock's PNGs stored as the kinds'
 	-- (8-bit grey, its value the PNG's alpha, rows bottom-up)
 	w_turn = { "::/gui/construction/street_builder/build_mode_street_curve.tga", 18 },
 	w_homes = { "::/gui/line_vehicle_mgmt/icons/symbol_noise.tga", 18 },
 	w_hub = { "::/gui/entity_window/icons/symbol_arrow_reverse.tga", 18 },
-	-- a tram group's fourth row (spec 3.9, 11.44; aom-ui's pick in the mock
-	-- bhp_routeweight_tram_mock_20261212): the picture of track above
+	-- a tram group's fourth row (spec 3.9, 11.44): the picture of track
+	-- above
 	w_track = { "::/game_mechanics/finance/icons/infrastructure_tram_tracks.tga", 18 },
 	lv_0 = { "hummer_bus_hub_planner::/gui/bus_hub_planner/icons/bhp_prohibit@2x.tga", 18 },
 	lv_1 = { "::/gui/entity_window/icons/prio_high.tga", 18 },
@@ -286,7 +284,7 @@ function section.icon(name)
 end
 
 -- An excluded stop's × (base's window close, ICON.x) on its dark square:
--- the legend's swatch and the map's mark alike (aom-ui, U7: the legend and
+-- the legend's swatch and the map's mark alike (the legend and
 -- the map show the same thing). About X_SHARE of the square, rounded to
 -- the whole px nearest to it whose margin is even all round (so the icon
 -- sits in the square's very middle: 14 -> 10, margin 2; 16 -> 12, margin
@@ -321,11 +319,58 @@ local LATO = { 256, 269, 370, 580, 580, 801, 712, 204, 267, 267, 425, 580, 227, 
 	600, 800, 626, 542, 590, 735, 677, 1035, 649, 624, 602, 306, 452, 306, 580, 459,
 	400, 497, 560, 477, 560, 528, 350, 520, 558, 240, 240, 508, 236, 822, 558, 567,
 	560, 560, 364, 433, 358, 557, 516, 785, 498, 515, 452, 301, 250, 301, 580 }
+-- Lato Regular's widths past ASCII (the same units, read the same way;
+-- tests/fixtures/font_tables.json, made by tools/font_tables.py, 2026-12-18
+-- [ソース]): Latin-1 and Latin Extended-A from U+00A0, Cyrillic from
+-- U+0400, the quotation marks U+2018 to U+201E and the euro sign, so the
+-- Latin-script languages and Russian are counted as Lato draws them. 0:
+-- not counted here (U+00B7 · and U+00D7 × stay as before, so the English
+-- and Japanese widths do not change; U+0487 is not in Lato).
+local LATO_LATIN = {
+	256, 252, 580, 580, 580, 580, 253, 495, 400, 831, 367, 429, 580, 371, 831, 400,
+	414, 580, 334, 334, 400, 649, 700, 0, 400, 334, 402, 429, 734, 725, 742, 440,
+	677, 677, 677, 677, 677, 677, 930, 668, 577, 577, 577, 577, 280, 280, 280, 280,
+	768, 763, 800, 800, 800, 800, 800, 0, 800, 735, 735, 735, 735, 624, 598, 580,
+	497, 497, 497, 497, 497, 497, 805, 478, 528, 528, 528, 528, 240, 240, 240, 240,
+	566, 558, 567, 567, 567, 567, 567, 580, 566, 557, 557, 557, 557, 515, 560, 515,
+	677, 497, 677, 497, 676, 497, 668, 477, 668, 477, 668, 477, 668, 477, 760, 560,
+	768, 560, 577, 528, 577, 528, 577, 528, 577, 528, 577, 528, 730, 520, 730, 520,
+	730, 520, 730, 520, 763, 558, 771, 558, 280, 240, 280, 240, 280, 240, 280, 240,
+	280, 240, 735, 495, 422, 240, 662, 508, 508, 513, 236, 513, 236, 513, 236, 534,
+	371, 528, 308, 763, 558, 763, 558, 763, 558, 603, 763, 558, 800, 567, 800, 567,
+	800, 567, 1090, 873, 626, 364, 626, 364, 626, 364, 542, 433, 542, 433, 542, 433,
+	542, 433, 590, 358, 590, 357, 605, 362, 735, 557, 735, 557, 735, 557, 735, 557,
+	735, 557, 735, 557, 1035, 785, 624, 515, 624, 602, 452, 602, 452, 602, 452, 284 }
+local LATO_CYRILLIC = {
+	577, 577, 739, 538, 676, 542, 280, 280, 422, 1054, 1092, 747, 670, 763, 625, 735,
+	675, 620, 646, 538, 786, 577, 1038, 575, 763, 763, 670, 725, 928, 763, 800, 735,
+	600, 668, 590, 625, 782, 649, 780, 661, 1076, 1121, 737, 899, 608, 675, 1044, 665,
+	497, 585, 496, 413, 618, 528, 788, 449, 575, 575, 517, 585, 705, 563, 567, 563,
+	560, 477, 505, 515, 705, 498, 604, 515, 822, 864, 584, 721, 479, 482, 782, 493,
+	528, 528, 551, 413, 482, 433, 240, 240, 240, 837, 816, 558, 517, 575, 515, 563,
+	1075, 776, 725, 563, 952, 695, 697, 556, 995, 784, 821, 641, 1120, 872, 557, 440,
+	816, 763, 800, 567, 698, 539, 698, 539, 1310, 1076, 845, 628, 1076, 780, 1075, 776,
+	638, 459, 726, 0, 0, 0, 0, 0, 1119, 1083, 793, 611, 658, 522, 600, 560,
+	538, 413, 589, 457, 632, 489, 1088, 841, 575, 449, 714, 570, 704, 555, 720, 560,
+	799, 622, 808, 604, 1021, 746, 1084, 817, 831, 614, 668, 477, 594, 509, 622, 513,
+	641, 517, 683, 546, 908, 710, 705, 556, 661, 514, 635, 511, 848, 652, 848, 652,
+	280, 1038, 788, 701, 537, 763, 629, 763, 563, 801, 606, 661, 514, 966, 748, 280,
+	675, 497, 675, 497, 929, 805, 577, 528, 722, 528, 722, 528, 1038, 788, 575, 448,
+	587, 443, 763, 575, 763, 575, 800, 567, 800, 567, 800, 567, 675, 482, 625, 515,
+	625, 515, 625, 515, 661, 515, 539, 414, 899, 721, 589, 458, 689, 545, 693, 531 }
+local LATO_QUOTES = {
+	214, 213, 215, 213, 365, 365, 367 }
+local LATO_EURO = 580
+
 -- × in Lato (the one non-ASCII glyph a row's number uses)
 local TIMES = 580
--- a character past ASCII (CJK, kana, →): a full em, Noto Sans CJK's width
--- of the CJK characters [推測: the Latin glyphs of Noto are narrower, so
--- this errs wide]
+-- any other character past ASCII (CJK, kana, Hangul, full-width signs, →,
+-- ·): a full em, Noto Sans CJK's width of the CJK characters [推測: the
+-- Latin glyphs of Noto are narrower, so this errs wide]. Japanese, Korean
+-- and Chinese are counted alike: their ASCII as Lato's (they draw it with
+-- Noto, about as wide [推測]; the fontMap of ko, zh_CN and zh_TW scales it
+-- by 0.9, ja's does not, only its unicodeFontMap [ソース: base
+-- locale/*.lang.lua, 40464]), the rest a full em.
 local WIDE = 1000
 -- hinting and the renderer may round each glyph up: the estimate is made
 -- this much wider, plus one pixel
@@ -334,19 +379,51 @@ local SLACK = 1.05
 -- deprecated (a NUL never comes in a name or a label)
 local UTF8 = "[\1-\127\194-\244][\128-\191]*"
 
--- The width of s at font size px, in pixels (ceiled).
-function section.textWidth(s, px)
+-- The code point of one UTF-8 character ch (two or three bytes; nil for
+-- four, which no table here holds).
+local function codePoint(ch)
+	local a, b, c = ch:byte(1, 3)
+	if #ch == 2 then return (a - 0xC0) * 64 + (b - 0x80) end
+	if #ch == 3 then return (a - 0xE0) * 4096 + (b - 0x80) * 64 + (c - 0x80) end
+	return nil
+end
+
+-- The width of one character past ASCII in 1/1000 em.
+local function wideWidth(ch)
+	if ch == "×" then return TIMES end
+	local cp = codePoint(ch)
+	local w
+	if cp then
+		if cp >= 0xA0 and cp <= 0x17F then w = LATO_LATIN[cp - 0x9F]
+		elseif cp >= 0x400 and cp <= 0x4FF then w = LATO_CYRILLIC[cp - 0x3FF]
+		elseif cp >= 0x2018 and cp <= 0x201E then w = LATO_QUOTES[cp - 0x2017]
+		elseif cp == 0x20AC then w = LATO_EURO end
+	end
+	if w and w > 0 then return w end
+	return WIDE
+end
+-- (the tests compare these tables with the fixture)
+section.LATO_EXT = { latin = { 0xA0, LATO_LATIN }, cyrillic = { 0x400, LATO_CYRILLIC },
+	quotes = { 0x2018, LATO_QUOTES }, euro = { 0x20AC, { LATO_EURO } } }
+
+-- The units of s (1/1000 of the font size) before the slack: textWidth's
+-- sum.
+function section.textUnits(s)
 	local sum = 0
 	for ch in tostring(s or ""):gmatch(UTF8) do
 		if #ch == 1 then
 			local b = ch:byte()
 			sum = sum + (LATO[b - 31] or 580)
-		elseif ch == "×" then
-			sum = sum + TIMES
 		else
-			sum = sum + WIDE
+			sum = sum + wideWidth(ch)
 		end
 	end
+	return sum
+end
+
+-- The width of s at font size px, in pixels (ceiled).
+function section.textWidth(s, px)
+	local sum = section.textUnits(s)
 	if sum == 0 then return 0 end
 	return math.ceil(sum * px / 1000 * SLACK + 1)
 end
@@ -363,11 +440,11 @@ function section.personWidth(num, px)
 	return section.PERSON_ICON + section.PERSON_TIGHT + section.textWidth(num, px or section.FONT.annotation)
 end
 -- the hovered stop's label's ground (bhp.css.lua bhp-hover-label): the
--- legend mock's .tip (bhp_legend_mock_20261208: padding 6 x 9, border 1
+-- legend mock's .tip (padding 6 x 9, border 1
 -- screen px at the kit's 1.5 = 4 x 6 and 1 here), BaseDarkMedium with a
--- NeutralMedium edge; given since the e2e E-20261208-bhp-ui1, where the
--- label without a ground lay over the dots and the rectangles (aom-ui's
--- U1-U7 review)
+-- NeutralMedium edge; given since an e2e where the
+-- label without a ground lay over the dots and the rectangles (the look
+-- review)
 section.LABEL_PAD_V, section.LABEL_PAD_H, section.LABEL_BORDER = 4, 6, 1
 -- the hovered stop's label: its ground's padding and edge round its name,
 -- LABEL_GAP, the person icon and the number, at the map labels' 12 px
@@ -410,11 +487,11 @@ function section.fit(s, px, maxPx)
 	return ""
 end
 
--- s broken into lines of at most maxPx at font size px, not cut (the
--- user: cut names are to be avoided, D-20261208-06 10; spec 3.6). A line
+-- s broken into lines of at most maxPx at font size px, not cut (cut
+-- names are to be avoided; spec 3.6). A line
 -- breaks at its last space or after its last hyphen when it has one (Latin
 -- names: "Saint-Pierre"), else before the character that does not fit (CJK);
--- a word with neither wider than maxPx breaks inside (aom-ui's answer to
+-- a word with neither wider than maxPx breaks inside (the look review of
 -- 3bf3ac5 (b)). The spaces a break falls on go; a hyphen stays at the end
 -- of its line. Returns the lines (at least one, "" for nil or "").
 function section.wrapLines(s, px, maxPx)
@@ -441,7 +518,7 @@ function section.wrapLines(s, px, maxPx)
 				end
 			end
 			if at then
-				-- (no unpack with a range: the game's ignores it, BUG.md IWB-1)
+				-- (no unpack with a range: the game's ignores it, IWB-1)
 				local head, rest = {}, {}
 				-- a space goes with the break, a hyphen stays on its line
 				for i = 1, hyphen and at or at - 1 do head[#head + 1] = cur[i] end
@@ -471,36 +548,45 @@ function section.wrapLines(s, px, maxPx)
 end
 
 ------------------------------------------------------------------------
--- the Segmented Controls (guideline §15.1)
+-- the Segmented Controls
 ------------------------------------------------------------------------
 
--- The English text of the labels whose width sets a segment's W: W is the
--- same in every language, and the game hands the code only the language it
--- runs in. tests/run_game.lua checks these against strings.json.
+-- The English text of the labels whose width sets a segment's W.
+-- tests/run_game.lua checks these against strings.json.
 section.EN = {
 	BHP_MODE_BUS = "Bus",
 	BHP_MODE_TRAM = "Tram",
 	BHP_KIND_P2P = "Out-and-back",
 	BHP_SEC_KIND_LOOP1 = "1-way loop",
 	BHP_SEC_KIND_LOOP = "2-way loop",
-	-- the route switch (spec 3.9, 6.2; en 仮; the user, 2026-12-12: 標準 for
-	-- "vanilla", and カスタム as "BHP" says nothing to a player)
+	-- the route switch (spec 3.9, 6.2; en provisional: "Default" for
+	-- vanilla, and "Custom" as "BHP" says nothing to a player)
 	BHP_ROUTE_VANILLA = "Default",
 	BHP_ROUTE_BHP = "Custom",
 }
 -- The Japanese text of a word segment's labels that are wider in Japanese
 -- than in English: W takes the wider, so the switch's two buttons are one
--- width in both languages at the small font (guideline §15.1 3; "カスタム"
+-- width in both languages at the small font ("カスタム"
 -- is wider than "Custom", and with W from the English alone the ja buttons
 -- were 68 and 76). tests/run_game.lua checks these against strings.json.
 section.JA = {
 	BHP_ROUTE_VANILLA = "標準",
 	BHP_ROUTE_BHP = "カスタム",
 }
+-- The least W of a group of words is en's and ja's (the layout of 1.0, in
+-- every language); a language whose word is wider gets its own W, set where
+-- the window is made (T: the language drawn; whether the stylesheet can
+-- tell the language when it loads is not on record), through a class per
+-- px (bhp.css.lua bhp-segw-<w>, segClass) up to SEG_W_MAX. A wider word
+-- runs past its button's minSize, as at the medium and large fonts.
+section.SEG_W_MAX = 200
+-- the groups whose W follows the language drawn (their buttons carry
+-- segClass; their minSize is in those classes only)
+section.SEG_BY_LANG = { route = true }
 
 -- The groups: their choices in order, the label key (text) or icon of each.
 -- nameTip: the button shows an icon, so its tooltip starts with its name
--- (the key name, else label; the kinds, aom-ui: the names 往復・片回りループ・
+-- (the key name, else label; the kinds: the names 往復・片回りループ・
 -- 両回りループ go in the tooltips, the strings BHP_KIND_*)
 section.SEG = {
 	mode = { { value = "bus", icon = "mode_bus", label = "BHP_MODE_BUS", tip = "BHP_TIP_MODE_BUS" },
@@ -550,23 +636,49 @@ function section.levelTip(T, row, level)
 	return T(row.name) .. ": " .. T("BHP_LV_" .. tostring(level)) .. "\n" .. second
 end
 
--- W of a group: the widest choice (its icon, or its English label at body
--- size when it has no icon that can be drawn, its Japanese one when that
--- is wider: section.JA) and the button's padding.
-function section.segWidth(name)
+-- The widest word of a label at font size px: its English word, its
+-- Japanese word (section.JA) and, with T (model.T: the language drawn), its
+-- word in that language (a label that is no key, "60%", is its own word; T
+-- giving the key back, or no string, is no word).
+function section.segLabelWidth(label, px, T)
+	if label == nil then return 0 end
+	local w = section.textWidth(section.EN[label] or label, px)
+	if section.JA[label] then w = math.max(w, section.textWidth(section.JA[label], px)) end
+	if type(T) == "function" then
+		local ok, word = pcall(T, label)
+		if ok and type(word) == "string" and word ~= label then w = math.max(w, section.textWidth(word, px)) end
+	end
+	return w
+end
+
+-- W of a group: the widest choice (its icon, or its widest word at body
+-- size when it has no icon that can be drawn: section.segLabelWidth) and the
+-- button's padding. T: the language drawn (nil: en's and ja's words, the
+-- least W, as in 1.0); a W from a language's word is at most SEG_W_MAX.
+function section.segWidth(name, T)
 	local w = 0
+	local worded = false
 	for _, c in ipairs(section.SEG[name] or {}) do
-		local cw = c.icon and section.icon(c.icon) and section.iconWidth(c.icon)
-			or math.max(section.textWidth(section.EN[c.label] or c.label, section.FONT.body),
-				section.JA[c.label] and section.textWidth(section.JA[c.label], section.FONT.body) or 0)
+		local cw
+		if c.icon and section.icon(c.icon) then
+			cw = section.iconWidth(c.icon)
+		else
+			cw = section.segLabelWidth(c.label, section.FONT.body, T)
+			worded = true
+		end
 		if cw > w then w = cw end
 	end
-	return w + section.BUTTON_PAD
+	w = w + section.BUTTON_PAD
+	if worded and T ~= nil then w = math.min(w, math.max(section.SEG_W_MAX, section.segWidth(name))) end
+	return w
 end
+-- The class of a group of words whose W is w (bhp.css.lua has one per px
+-- from the least W to SEG_W_MAX)
+function section.segClass(w) return "bhp-segw-" .. string.format("%d", w) end
 
 -- The height of a group's buttons: SEG_HEIGHT, or its tallest drawn icon
 -- (square: its width) and the button's padding when that is more (the
--- kinds: 24 + 6 = 30, aom-ui's 32 x 30)
+-- kinds: 24 + 6 = 30, the kit's 32 x 30)
 function section.segHeight(name)
 	local h = section.SEG_HEIGHT
 	for _, c in ipairs(section.SEG[name] or {}) do
@@ -578,26 +690,26 @@ end
 
 -- The minSize bhp.css.lua gives a group's buttons, so each is segWidth x
 -- segHeight on the screen: the game adds a ToggleButton's padding outside
--- its minSize (the e2e E-20261205-bhp-848c read minSize 32 with padding
--- 4 + 4 as 40, BUG.md BHP-46), and segWidth / segHeight already count it.
-function section.segMinSize(name)
-	return { section.segWidth(name) - section.BUTTON_PAD, section.segHeight(name) - section.BUTTON_PAD_V }
+-- its minSize (an e2e read minSize 32 with padding
+-- 4 + 4 as 40, BHP-46), and segWidth / segHeight already count it.
+function section.segMinSize(name, T)
+	return { section.segWidth(name, T) - section.BUTTON_PAD, section.segHeight(name) - section.BUTTON_PAD_V }
 end
 
 -- The groups of words (option, route): their buttons' room left and
 -- right of the word, the kit's tf3-segment (--space-button-pad 12 screen
 -- px = 8). With the ew buttons' 4 the words touched the edges at the
 -- medium and large fonts, where a word is wider than minSize and the
--- button only its word and the padding (the e2e E-20261208-bhp-ui1, S17 to
--- S19). The padding and minSize the CSS gives such a group: the button is
+-- button only its word and the padding (seen in an e2e). The padding and minSize the CSS gives such a group: the button is
 -- segWidth + BUTTON_PAD wide at the small font as before (minSize its word
 -- at the English width, the padding outside it), and at a larger font
--- the word keeps SEG_PAD_X off each edge.
+-- the word keeps SEG_PAD_X off each edge. T: the language drawn
+-- (segWidth; nil the least W).
 section.SEG_PAD_X = 8
-function section.segWordStyle(name)
+function section.segWordStyle(name, T)
 	return {
 		padding = { section.BUTTON_PADDING[1], section.SEG_PAD_X, section.BUTTON_PADDING[3], section.SEG_PAD_X },
-		minSize = { section.segWidth(name) + section.BUTTON_PAD - 2 * section.SEG_PAD_X, section.segHeight(name) },
+		minSize = { section.segWidth(name, T) + section.BUTTON_PAD - 2 * section.SEG_PAD_X, section.segHeight(name) },
 	}
 end
 
@@ -643,7 +755,7 @@ end
 section.FREQ_MAX = "10000"
 
 -- The first row's parts in their order (ui.lua groupCard), by the names
--- the e2e's layoutrect reads them under (row1, BUG.md BHP-46)
+-- the e2e's layoutrect reads them under (row1, BHP-46)
 section.ROW1_PARTS = { "swatch", "name", "hub", "mode", "kind", "spacer", "stops" }
 
 -- What row1Fixed counts, part by part (UI px): swatch, swatchMargin (the
@@ -671,24 +783,31 @@ function section.nameRoom()
 	return math.max(0, section.INNER - row1Fixed())
 end
 
--- A vehicle row's age (the user, 2026-12-12: the same value as the Line
+-- A vehicle row's age (the same value as the Line
 -- Manager's): the text api.engine.util.formatAge gives, as base's line
 -- manager shows it. Whole years or months, base.mo's "{} year" / "{} month"
 -- (ja "{} 年" / "{} 月"; "{count} month" "{count} ヶ月") [ソース, base.mo
 -- 40460; 計測 IWB's dialog: "0 months", "0 月"]: the widest
 -- of these at font size px (a vehicle over 199 years is past any game
--- from 1900). The ja forms are narrower ("11 ヶ月" 3416, "199 年" 2996 of
--- textWidth's units, "11 months" 4712), so the en ones hold for both
+-- from 1900), over the 13 languages' base.mo, every plural form
+-- (tests/fixtures/age_forms.json, made by tools/age_forms.py from 40464):
+-- nl "11 maanden" (5436 of textWidth's units; en "11 months" 4712, ru
+-- "11 месяцев" 5247) and de "199 Jahre" (4365; en "199 years" 4333). The
+-- row's estimate does not know its language, so the widest of all holds
+-- for each; the window itself measures the ages it draws (ui.lua).
 -- (no CJK literal here: the fonts of a Latin game have none, test_glyphs)
-section.VEH_AGE_WIDEST = { "11 months", "199 years" }
-function section.vehAgeWidth(px)
+section.VEH_AGE_WIDEST = { "11 maanden", "199 Jahre" }
+-- forms: the ages to measure instead (one language's, for the tests:
+-- rowWidths' ages); nil or empty, VEH_AGE_WIDEST
+function section.vehAgeWidth(px, forms)
+	if type(forms) ~= "table" or #forms == 0 then forms = section.VEH_AGE_WIDEST end
 	local w = 0
-	for _, t in ipairs(section.VEH_AGE_WIDEST) do w = math.max(w, section.textWidth(t, px)) end
+	for _, t in ipairs(forms) do w = math.max(w, section.textWidth(t, px)) end
 	return w
 end
 
 -- A vehicle row's occupancy (ui.lua vehicleList): the occupancy icon
--- (passengers.tga, as a line row's; the user, 2026-12-12: the occupancy icon
+-- (passengers.tga, as a line row's: the occupancy icon
 -- as elsewhere, no 人) drawn VEH_OCC_ICON (the kit's s18: the row's text
 -- is the annotation's, and at 24 the worst row went past the list at the
 -- large font) GAP_TIGHT before its text (textW wide), as a value
@@ -712,7 +831,11 @@ end
 -- its widest row (occW, ageW: the list's widest texts at the font
 -- setting's size), at most VEH_NAME (the room of before the age), at
 -- least VEH_NAME_MIN. One room for the whole list, so its bars line up.
-section.VEH_NAME_MIN = 40
+-- VEH_NAME_MIN: the longest ages (nl "11 maanden", pl, ru) at the large
+-- font leave 29 (40 put the row 6-11 past the list); the name is cut
+-- sooner ("...", its tooltip names it in full) rather than the row going
+-- past. en and ja leave 42 and more, so their rooms are as before.
+section.VEH_NAME_MIN = 28
 function section.vehNameRoom(occW, ageW)
 	local room = section.SUB_INNER - section.vehRowRest(occW, ageW)
 	room = math.floor(room / 2) * 2
@@ -729,8 +852,9 @@ end
 -- lineButtons, lineValues: a line row's two halves (its direction and
 -- buttons; the frequency and the occupancy), which the large
 -- font may draw as two lines (section.lineValuesWrap). scale: the font
--- setting's name (section.fonts), nil "small".
-function section.rowWidths(str, scale)
+-- setting's name (section.fonts), nil "small". ages: the language's age
+-- texts (section.vehAgeWidth), nil the widest of every language.
+function section.rowWidths(str, scale, ages)
 	local function s(k) return str[k] or k end
 	local F = section.fonts(scale)
 	local A, B = F.annotation, F.body
@@ -751,8 +875,9 @@ function section.rowWidths(str, scale)
 	-- (the direction an icon since spec 11.39; its word where the icon
 	-- cannot be drawn, section.laneWidth)
 	local lane = 0
+	local laneCol = section.laneColumn(s("BHP_SEC_DIR_CW"), s("BHP_SEC_DIR_CCW"), B)
 	for _, d in ipairs({ { "lane_cw", "BHP_SEC_DIR_CW" }, { "lane_ccw", "BHP_SEC_DIR_CCW" } }) do
-		lane = math.max(lane, section.laneWidth(d[1], s(d[2]), B))
+		lane = math.max(lane, section.laneWidth(d[1], s(d[2]), B, laneCol))
 	end
 	local lineVeh = buttonWidth({ section.iconWidth("tram"), tw("99", B), section.iconWidth("open") })
 	local lineParts = { lane, lineVeh, buttonWidth({ section.iconWidth("copy") }),
@@ -776,7 +901,7 @@ function section.rowWidths(str, scale)
 	-- in the room the rest leaves, the bar, the occupancy, the spacer,
 	-- its age (the widest formatAge gives, section.vehAgeWidth) and the
 	-- camera's button
-	local vehAge = section.vehAgeWidth(A)
+	local vehAge = section.vehAgeWidth(A, ages)
 	local vehOcc = section.vehOccWidth(occText)
 	local vehName = section.vehNameRoom(vehOcc, vehAge)
 	local vehRow = vehName + section.vehRowRest(vehOcc, vehAge)
@@ -790,7 +915,8 @@ end
 -- setting's sizes (section.fonts; scale nil "small"). p: the texts drawn:
 -- laneIcon (the direction's icon, "lane_cw" or "lane_ccw", spec 11.39),
 -- lane (the direction's word, drawn when its icon cannot be; both nil:
--- none), vehicles (the count), headway (the
+-- none), laneCol (the direction's column, section.laneColumn; nil
+-- LANE_W), vehicles (the count), headway (the
 -- frequency's text, "{n} 秒" or "--", spec 11.39), occ (with its "%",
 -- drawn as the occupancy record's button, spec 11.40 3); a
 -- value
@@ -802,7 +928,7 @@ function section.lineRowWidth(p, scale)
 	local B = F.body
 	local tw = section.textWidth
 	local buttons = {}
-	local laneW = section.laneWidth(p.laneIcon, p.lane, B)
+	local laneW = section.laneWidth(p.laneIcon, p.lane, B, tonumber(p.laneCol))
 	if laneW > 0 then buttons[#buttons + 1] = laneW end
 	buttons[#buttons + 1] = buttonWidth({ section.iconWidth("tram"), tw(p.vehicles or "", B), section.iconWidth("open") })
 	for _, k in ipairs({ "copy", "replace", "manager" }) do buttons[#buttons + 1] = buttonWidth({ section.iconWidth(k) }) end
@@ -840,7 +966,7 @@ end
 -- screen px (CSS 36), which fits 6 legs without the mock's key column; with
 -- it 6 legs of 36 are 24 + 7 x 20 + 6 x 36 + 13 x 4 = 432, past the open
 -- list's inside (SUB_INNER 420 less its padding, 408), so 32 [仮]: 408.
--- E3's stage 0 (E-20261211-bhp-occ3s0) drew "share" evenly (7 legs: 25.0
+-- E3's stage 0 drew "share" evenly (7 legs: 25.0
 -- to 25.5 UI px a cell) but cut "100%" in it (BHP-83) [計測]: 4 legs a row
 -- since (model.RECORD_LEGS_PER_ROW_PROVISIONAL; recordCellWidth).
 section.REC_BAR_H = 10
@@ -851,8 +977,8 @@ section.REC_KEY_W = 24
 -- layoutrect measures (ui.lua REC_REFS), as many as a row takes at most
 -- (model.RECORD_LEGS_PER_ROW_PROVISIONAL 4, the fixed way's 6)
 section.REC_REF_LEGS = 6
--- the rows of that field whose legs layoutrect measures too (the user,
--- 2026-12-12: the legs' bars should be of one length, and were not; the first
+-- the rows of that field whose legs layoutrect measures too (the legs'
+-- bars should be of one length, and were not; the first
 -- row's alone could not tell why a second row's bars looked longer). A row
 -- past these is drawn, not measured
 section.REC_REF_ROWS = 6
@@ -905,7 +1031,7 @@ function section.recordRowWidth(legs, bars)
 end
 
 -- A "share" field's leg column (UI px) as the game lays it out: what the
--- row (SUB_INNER wide: 420 measured [計測 E-20261211-bhp-occ3s0 rowW])
+-- row (SUB_INNER wide: 420 measured [計測 rowW])
 -- leaves after the key (keyW; nil REC_KEY_W), legs + 1 tags (tagW; nil
 -- present.BADGE.SIZE) and TIGHT between all, shared by the legs evenly
 -- (25.0 to 25.5 at 7 legs, this says 25.1 [計測, same]). The field's
@@ -928,31 +1054,39 @@ end
 -- waiting number under it: the mock's 3rd version sizes them to their
 -- texts, 4c). Their widths go in steps of REC_W_STEP between REC_W_MIN and
 -- REC_W_MAX, a CSS class each (bhp.css.lua bhp-recw-<w>), since a Lua
--- StyleSheet takes no minSize or maxSize [計測: TF3 notes/gui, ui.lua
--- sizeSheet]. A text past REC_W_MAX is cut there.
+-- StyleSheet takes no minSize or maxSize [計測: ui.lua sizeSheet]. A
+-- text past REC_W_MAX is cut there.
 section.REC_KEY_ICON = section.SMALL_ICON
 section.REC_W_STEP = 2
 section.REC_W_MIN = 18
 section.REC_W_MAX = 48
+-- The key column's own cap: an out-and-back's "行き" / "帰り" in the
+-- language drawn, not cut at REC_W_MAX (the words had been shortened to
+-- fit 48 in some languages); the legs take what it leaves (recordPerRow
+-- takes fewer a row when a column cannot hold its share). English and
+-- Japanese are within 48 at every font, so their key column is as before.
+section.REC_KEY_W_MAX = 96
 -- 【仮】 a bar's own least width (the CSS's minSize of ProgressBar
 -- bhp-recbar; not REC_BAR_MIN, a leg column's least, above)
 section.REC_BAR_LEAST = 8
 
--- w as one of the steps: up to the next REC_W_STEP, within the bounds.
-function section.recordStepWidth(w)
+-- w as one of the steps: up to the next REC_W_STEP, within the bounds
+-- (max: the upper one; nil REC_W_MAX).
+function section.recordStepWidth(w, max)
 	w = tonumber(w) or 0
 	w = math.ceil(w / section.REC_W_STEP) * section.REC_W_STEP
-	return math.max(section.REC_W_MIN, math.min(section.REC_W_MAX, w))
+	return math.max(section.REC_W_MIN, math.min(max or section.REC_W_MAX, w))
 end
 
 -- The key column's width at font size px: the person icon, and the words
--- (an out-and-back's "行き", "帰り"; none or nil: the icon only).
+-- (an out-and-back's "行き", "帰り"; none or nil: the icon only), up to
+-- REC_KEY_W_MAX.
 function section.recordKeyWidth(px, words)
 	local w = section.REC_KEY_ICON
 	for _, t in ipairs(type(words) == "table" and words or {}) do
 		w = math.max(w, section.textWidth(t, px))
 	end
-	return section.recordStepWidth(w)
+	return section.recordStepWidth(w, section.REC_KEY_W_MAX)
 end
 
 -- A tag column's width at font size px: the badge, or the widest of texts
@@ -986,6 +1120,15 @@ function section.recordPerRow(maxPer, keyW, tagW, pctW)
 	return 1
 end
 
+-- What a leg's column must hold so an out-and-back's "折り返し" (turnW
+-- wide) fits the cell over one empty column and its tag's room (tagW),
+-- as ui.lua draws it: the column, the tag and TIGHT between. recordPerRow
+-- takes it with the shares' width, so the row takes fewer legs where the
+-- word would be cut (a language whose key column is wider, REC_KEY_W_MAX).
+function section.recordTurnNeed(turnW, tagW)
+	return (tonumber(turnW) or 0) - (tonumber(tagW) or 0) - section.GAP_TIGHT
+end
+
 -- A "share" field's leg cells' width (UI px; the CSS's bhp-reclegw-<w>,
 -- minSize and maxSize both). Every leg cell of the field gets it, in
 -- every row: the shares', the bars', the waits', the empty ones filling
@@ -995,7 +1138,7 @@ end
 -- the cells holding a share's text came out wider than the empty ones
 -- after them, so its shares stood off their bars (5b158db: the first
 -- row's share cells 61.5 like the bars, the second's 69.9 to 70.4 [計測
--- the user's game, layoutrect rows[]]). Whether a cell's minSize counts
+-- a played game, layoutrect rows[]]). Whether a cell's minSize counts
 -- in that sharing is not known [推測 either way: both fit the values], so
 -- the cells are not left to it: one width for all, what the row leaves
 -- them (recordCellWidth: 61.5 there, 61.45 measured), down to a whole px
@@ -1009,8 +1152,8 @@ function section.recordLegWidth(legs, keyW, tagW)
 end
 
 -- Whether a group's line rows put their frequency and occupancy on
--- a line of their own under the direction and the buttons (aom-ui's
--- answer to 9f9967c: by width, at every font size, not "large only"):
+-- a line of their own under the direction and the buttons (the look
+-- review of 9f9967c: by width, at every font size, not "large only"):
 -- when one row's estimate (lineRowWidth) is past the card's inside
 -- (INNER). A loop both ways' two rows go together: when one goes below,
 -- both do, so their buttons and values stay in line (11.26 e2e fix 2
@@ -1030,17 +1173,36 @@ section.LANE_MARGIN = 4
 -- A line row's direction as drawn, with the space after it (spec 3.6,
 -- 11.39): the icon (name, section.ICON: 24) when it can be drawn, else the
 -- word (text, at least LANE_W, as before the icon); 0 with neither.
-function section.laneWidth(name, text, font)
+-- least: the column's width (laneColumn; nil LANE_W).
+function section.laneWidth(name, text, font, least)
 	local w = name and section.iconWidth(name) or 0
 	if w > 0 then return w + section.LANE_MARGIN end
 	if text == nil then return 0 end
-	return math.max(section.textWidth(tostring(text), font or section.FONT.body), section.LANE_W) + section.LANE_MARGIN
+	return math.max(section.textWidth(tostring(text), font or section.FONT.body), least or section.LANE_W) + section.LANE_MARGIN
 end
 -- the least width of a line row's direction, so the two rows of a loop
 -- both ways ("CW" / "CCW") start their buttons at the same place (the
 -- mock's lane column): at least the wider of "右回り" and "CCW" at the body
 -- font (a test reads both languages' strings)
 section.LANE_W = 46
+-- The direction's column (UI px, a whole number) at font size px (nil the
+-- body font): LANE_W while both of the language's words (cw, ccw:
+-- BHP_SEC_DIR_CW, _CCW) fit LANE_W at the body font, as before (English
+-- and Japanese, at every font setting); past it, the wider word at px, so
+-- a language's words are not shortened to fit 46 and its two rows still
+-- start their buttons at one place. Up to LANE_W_MAX (bhp.css.lua has a
+-- class per px, laneClass); a wider word runs past it.
+section.LANE_W_MAX = 240
+function section.laneColumn(cw, ccw, px)
+	local small, wide = 0, 0
+	for _, t in ipairs({ tostring(cw or ""), tostring(ccw or "") }) do
+		small = math.max(small, section.textWidth(t, section.FONT.body))
+		wide = math.max(wide, section.textWidth(t, px or section.FONT.body))
+	end
+	if small <= section.LANE_W then return section.LANE_W end
+	return math.min(math.max(section.LANE_W, math.ceil(wide)), section.LANE_W_MAX)
+end
+function section.laneClass(w) return "bhp-lanew-" .. string.format("%d", w) end
 
 -- the vehicle name column of a vehicle row
 section.VEH_NAME = 130
@@ -1086,10 +1248,10 @@ section.WP_MARK = 16
 ------------------------------------------------------------------------
 -- the stop list's waiting people's column (spec 3.6 11b)
 ------------------------------------------------------------------------
--- The user (D-20261208-06 11b): a fixed column is easier to read. The column
+-- A fixed column is easier to read. The column
 -- is right of the row's spacer, left of its locate button: base's person icon
 -- and the number, each number padded at its front with U+2007 FIGURE SPACE (a
--- digit's width in a font with tabular figures, D-20261208-02) to the
+-- digit's width in a font with tabular figures) to the
 -- column's count of digits, so the numbers end at one x. A number not read is
 -- the grey dash alone (section.NO_VALUE, item 7) at the digits' end, the
 -- icon's room kept. The thousands' "," is not counted nor padded. Whether
@@ -1145,12 +1307,12 @@ function section.waitColumn(rows, total, px)
 		width = section.waitWidth(digits, px) }
 end
 
--- How a name and the tags after it share a row (aom-ui's answer to 3bf3ac5
+-- How a name and the tags after it share a row (the look review of 3bf3ac5
 -- (b), spec 3.6): on one line when the whole name fits beside the tags
 -- (beside: the name's room with the tags in the row); else the tags go on
 -- a line of their own under the name, which then has the room without
 -- them (full) and wraps only when it is wider than that too, at its spaces
--- and hyphens (wrapLines). The name is never cut with "..." (the user's wish)
+-- and hyphens (wrapLines). The name is never cut with "..."
 -- nor wrapped beside its tags: a row with tags beside a wrapped name was
 -- higher at the small font than at the large one, where the tags went under
 -- (the six characters' rule of 6c1d910, gone). name: the text; px: its font
@@ -1207,8 +1369,7 @@ end
 -- (the column's cell, GAP_TIGHT and a locate button's room, so the total
 -- stands under the column), GAP apart (bhp-srow). It was one line whatever
 -- its width, and with en's large text the word and the button pushed the
--- total right of the column and past the list (BUG.md BHP-63 [計測
--- E-20261209-bhp-ui6 K13]). As a stop row sends its tags under its name
+-- total right of the column and past the list (BHP-63 [計測]). As a stop row sends its tags under its name
 -- when the row would be too wide (stopRowLayout): on one line when it fits
 -- the list's inside (SUB_INNER); else the button goes on a line of its own
 -- under the word, and the word keeps the total beside it, wrapping (at its
@@ -1249,7 +1410,7 @@ end
 
 -- How a row of the stops tab's excluded list lays its name and its tag
 -- ("existing" / "planned") out, at the font setting's sizes F: as a stop's
--- row in the lines tab (nameTagsLayout, aom-ui's answer to 3bf3ac5 (c):
+-- row in the lines tab (nameTagsLayout, the look review of 3bf3ac5 (c):
 -- no "..." there either), the show and put-back buttons staying at the
 -- row's right. tag: the tag's text; back: the put-back button's word.
 -- Returns nameTagsLayout's.
@@ -1261,14 +1422,14 @@ function section.excludedRowLayout(name, tag, back, F)
 		section.excludedNameRoom(0, backW))
 end
 
--- The side column's height (BUG.md BHP-34, BHP-35). It was capped at the
+-- The side column's height (BHP-34, BHP-35). It was capped at the
 -- map's height + 60 and its scroll fixed at the map's - 120, numbers from
 -- before the rows under the map grew: the left column ended lower than the
 -- tabs (a band right of Undo / Redo). "grow" (9369598, BHP-34's fix) wrote
 -- no height and let the side, the tabs, the tab's column and the scroll
 -- stretch (gravity -1): the side then ended with the left column
--- [計測 E-20261130-19, one group], but with three groups the window was
--- 716 UI px high and the list scrolled about 15 [計測, the user's game,
+-- [計測, one group], but with three groups the window was
+-- 716 UI px high and the list scrolled about 15 [計測, a played game,
 -- BHP-35]; that the list asked for its cards' height and the side pushed
 -- the window up to its maxSize is the reading of those values [推測: the
 -- window's own rectangle was not read]. "cap" (the default): the side and the tabs are exactly the left
@@ -1279,21 +1440,21 @@ end
 -- compare in a game without a restart: "fixed" gives heights in UI px (a
 -- StyleSheet per widget).
 section.LAYOUT_SIDES = { "cap", "grow", "fixed" }
--- The bars over and under the map (spec 11.26 4, 5a, 6; the legend mock
--- bhp_legend_mock_20261208): over it the ranges toggle and the zoom, under it
+-- The bars over and under the map (spec 11.26 4, 5a, 6): over it the
+-- ranges toggle and the zoom, under it
 -- the legend and Undo / Redo, one row each, BAR_HEIGHT high (base's small
 -- buttons 24 and the toggle's padding 3 + 3) with BAR_GAP between a bar and
 -- the map, the same on both tabs (BHP-32: the window's height does not change
 -- with the tab; the lines tab keeps the toggle's place empty). The legend is
 -- swatches and short words on one line, not a sentence that wraps (the three
--- rows under the map of before took 109 UI px with a legend of 3 lines [計測
--- E-20261130-19]). The left column is the map + UNDER_HEIGHT: 520 + 68 = 588,
+-- rows under the map of before took 109 UI px with a legend of 3 lines
+-- [計測]). The left column is the map + UNDER_HEIGHT: 520 + 68 = 588,
 -- the same on both tabs [ソース: the CSS's min = max; to be measured,
 -- layoutrect's gaps.rows].
 section.BAR_HEIGHT = 30
 section.BAR_GAP = 4
 section.UNDER_HEIGHT = 2 * (section.BAR_HEIGHT + section.BAR_GAP)
--- The legend under the map on two lines (aom-ui's answer, spec 3.3 and
+-- The legend under the map on two lines (spec 3.3 and
 -- 11.28 14 (c)): when its entries do not fit the bar's first line beside
 -- Undo / Redo, the ones past it go on a second line under it, LEGEND_ROW2
 -- high (the annotation's 17 px at the large font is about 24 high, the
@@ -1339,7 +1500,7 @@ function section.sideHeight(mapHeight)
 	return mapHeight + section.UNDER_HEIGHT
 end
 -- (The window's highest was the map's height + 260 = 780 UI px until the
--- window followed its edges: BUG.md BHP-35, a side as tall as its cards
+-- window followed its edges: BHP-35, a side as tall as its cards
 -- pushed the window to it. Now it is WINDOW_MAX_VH of the screen, and the
 -- side's height in "cap" is what keeps the cards from pushing it.)
 -- The window's widest (bhp.css.lua's Window maxSize width, UI px): the
@@ -1355,7 +1516,7 @@ section.WINDOW_MAX_W = 1800
 -- height up to it.
 section.WINDOW_MAX_VH = 0.9
 
--- The window follows its edges (the user, 2026-12-05: the tabs' width stays,
+-- The window follows its edges (the tabs' width stays,
 -- the map grows, and the list takes the added height): what the window has
 -- over the size it opens at goes to the map, the width all of it, the height
 -- to the map and, as the side is as tall as the left column (sideHeight), to
@@ -1402,7 +1563,7 @@ function section.tabsHClass(h) return "bhp-tabsh-" .. string.format("%d", h) end
 function section.barWClass(w) return "bhp-barw-" .. string.format("%d", w) end
 
 -- The lines tab's route bar at the left of the bar over the map (spec
--- 3.9, the mock bhp_routeweight_mock_20261208): the group's colour square,
+-- 3.9): the group's colour square,
 -- its name, "経路" and the switch. The name is never cut: past the room the
 -- bar leaves it it wraps (spec 3.9: "名前を … で切らずに折り返す", as 3.6).
 -- ROUTE_NAME_GAP: after the name, before "経路" (the mock's 12 screen px
@@ -1424,10 +1585,10 @@ function section.routeNameRoom(barW, routeW, switchW)
 end
 -- The width of the switch's two buttons at a font of px with the words
 -- given (the drawn language's): each the wider of its least (segWordStyle's
--- minSize at the English width, and its padding) and its word with SEG_PAD_X
--- each side.
-function section.routeSwitchWidth(words, px)
-	local st = section.segWordStyle("route")
+-- minSize for the language drawn, T, and its padding: what the button's
+-- class bhp-segw-<w> gives) and its word with SEG_PAD_X each side.
+function section.routeSwitchWidth(words, px, T)
+	local st = section.segWordStyle("route", T)
 	local least = st.minSize[1] + 2 * section.SEG_PAD_X
 	local w = 0
 	for _, s in ipairs(type(words) == "table" and words or {}) do
@@ -1438,9 +1599,9 @@ end
 section.SCROLL_MIN = 120
 
 -- The lines tab's open stop list gets at least LIST_ROWS_MIN rows of the
--- group list's height (D-20261208-06 e2e のあとの直し 5 の 1: at the font
+-- group list's height (at the font
 -- setting's medium and large the list showed about 80 px). The heights
--- below are estimates in UI px, from E-20261208-bhp-ui3's layoutrect
+-- below are estimates in UI px, from an e2e's layoutrect
 -- [計測: a row of buttons 34 at medium, 36-37 at large; the tab 523-528 of
 -- a 588 side; the foot, less its sentence of 2 lines, about 85 at medium
 -- and 92 at large] and a text line at 1.39 times its font (the legend's
@@ -1480,8 +1641,8 @@ function section.listNeed(rowsAbove, F)
 		+ section.LIST_ROWS_MIN * section.listRowHeight(F) + section.CARD_PAD[3]
 end
 -- fixed's heights when the e2e gives none: the left column (sideHeight),
--- the tabs' row of indicators (about 43, base's finance window, the
--- guideline's §11.3), the tab's padding and a foot of the main button and
+-- the tabs' row of indicators (about 43, base's finance window), the
+-- tab's padding and a foot of the main button and
 -- one line [推測: the e2e gives the measured ones]
 section.TABS_HEAD = 43
 section.FOOT_GUESS = 72
@@ -1510,7 +1671,7 @@ function section.coverWidth(people, total)
 end
 
 -- The tab indicators' width: each tab's text at the indicator's font
--- (font-scale-tab-widget-indicator, small 16: the guideline's §11.3) and
+-- (font-scale-tab-widget-indicator, small 16) and
 -- its padding 18 on each side (builtin.css.lua:740-747). texts: the
 -- tabs' labels in the language drawn.
 section.TAB_FONT = 16

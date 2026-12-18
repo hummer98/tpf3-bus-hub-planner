@@ -5,7 +5,7 @@
 -- (gui/main/react.lua calls the recipe function and the joins without
 -- pcall). The engine then only logs "ReactFramework::Step() failed", reloads
 -- the whole UI ("try auto-reload") and the error text and the traceback are
--- not written anywhere (e2e E-20261127-04). Here the error is caught, written
+-- not written anywhere. Here the error is caught, written
 -- to the log once with its traceback, and the caller draws an error line.
 --
 -- Nothing is written while nothing fails. The line is printed right away:
@@ -15,12 +15,12 @@
 --
 -- Each caught error also goes to diag.lua (the e2e's errors command reads
 -- it from the GUI save data, in the player's game too), because no [BHP]
--- line came out in two e2e runs (BUG.md BHP-1).
+-- line came out in two e2e runs (BHP-1).
 -- The line goes out once, "[BHP] error <where> failed: ...", through
 -- debugPrint (print where there is none): the mod's debugPrint lines reach
--- stdout.txt as "MESSAGE - Main Thread" [計測, bhp 2026-12-09], so the
--- second line through print only doubled each error (the logging policy,
--- D-20261209-14). The lines printed (MAX_LOGS, one per error) are counted
+-- stdout.txt as "MESSAGE - Main Thread" [計測 2026-12-09], so the
+-- second line through print only doubled each error (the logging
+-- policy). The lines printed (MAX_LOGS, one per error) are counted
 -- in diag.lua, kept in the save data: a UI reload, a new Lua state, no
 -- longer starts the count again.
 local diag = require "hummer_bus_hub_planner::/gui/bus_hub_planner/diag.lua"
@@ -42,7 +42,7 @@ end
 
 -- t[i], ..., t[j], nils included. Not table.unpack: in the game's GUI Lua
 -- ("Lua 5.2") table.unpack(t, i, j) ignores i and j and gives the whole
--- table, and the global unpack is nil (BUG.md IWB-1, measured 2026-12-08).
+-- table, and the global unpack is nil (IWB-1, measured 2026-12-08).
 -- guard.wrap then answered true (pcall's) first for every callback, so a
 -- mouse handler's false reached the game as true (BHP-44).
 local function unpackRange(t, i, j)

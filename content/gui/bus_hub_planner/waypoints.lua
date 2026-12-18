@@ -1,12 +1,12 @@
 -- Bus Hub Planner: the waypoints a line of BHP's own ways (a "BHP" bus
 -- group's, a tram group's since spec 11.44) needs so the
 -- game's vehicles run BHP's own way (spec 4.5 1・2・3・6・10, 11.36,
--- 11.37, D-20261208-08 and 追記 3・4; a loop's second line is worked out
--- from its own BHP way as the first, D-20261210-07). Pure Lua: the model hands in the lane graph
+-- 11.37; a loop's second line is worked out
+-- from its own BHP way as the first). Pure Lua: the model hands in the lane graph
 -- (lanes.build's), the streets' ends and a function that asks the game's
 -- path search (read.findPath); this file only compares and places.
 --
--- The user (2026-12-08): a route found with other weights can be run against
+-- A route found with other weights can be run against
 -- the engine's by setting waypoints.
 --
 -- A leg (one stop to the next) is compared street by street: BHP's way and

@@ -1,5 +1,5 @@
 -- Bus Hub Planner: the GUI script's side of the occupancy record (spec
--- 11.40 1, 2; D-20261211-05 追記 3 "A": every bus and tram line, the
+-- 11.40 1, 2: every bus and tram line, the
 -- window open or not). Called on every frame by guiUpdate
 -- (content/bhp_residents.script.lua); not in the map editor.
 --
@@ -7,7 +7,7 @@
 -- day or more), then one round's frame (occrec.frame, the budget), then,
 -- when the record changed, a write at most every WRITE_EVERY_S_PROVISIONAL
 -- (real time). The save data is read and written through occlog only
--- (occlog.load, readMeta, store: the condition aom-master set, spec 11.40
+-- (occlog.load, readMeta, store: spec 11.40
 -- 10); nothing here names the key.
 --
 -- Another save loaded in this Lua state (whether the GUI script's Lua state
@@ -42,7 +42,7 @@ occgui.WRITE_EVERY_S_PROVISIONAL = 10
 -- (the plan's 5.4)
 occgui.WRITE_WARN_MS_PROVISIONAL = 5
 -- a day's game ms when GAME_SPEED cannot say (the calendar stopped: 0):
--- calendar speed 1 [計測: TF3 notes/script 53]
+-- calendar speed 1 [計測]
 occgui.DAY_MS = 4000
 
 local function finite(v)

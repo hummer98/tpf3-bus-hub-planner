@@ -17,8 +17,8 @@ Plan a town's bus and tram network on one map, then build the stops, the lines a
 
 1. Pick a town with no bus or tram lines yet, and build a road depot connected to its streets.
 2. Press "Open the planner" in the town window. The map already shows stops that reach 80 % of the town's buildings. Press "Place stops".
-3. Go to the Lines tab. At first, all stops are in one loop through the hub, run one way. Press "Build lines": one line is made, and buses are bought and start running.
-4. One loop is enough while the town is small. Now the fun begins. A group is the set of stops that one line serves (a loop both ways makes two lines, one in each direction). Right-click a stop on the map and choose "New group with this stop", then right-click other stops to put them into that group. Leave at least two stops besides the hub in the first loop. Press "Build lines" again, and the lines follow your groups.
+3. Go to the Lines tab. At first, all stops are in one loop through the hub, run one way. In a small town with only one stop besides the hub, they start as an out-and-back line instead. Press "Build lines": one line is made, and buses are bought and start running.
+4. This first line is enough while the town is small. Now the fun begins. A group is the set of stops that one line serves (a loop both ways makes two lines, one in each direction). Right-click a stop on the map and choose "New group with this stop", then right-click other stops to put them into that group. Leave at least two stops besides the hub in the first loop. Press "Build lines" again, and the lines follow your groups.
 
 ## How to use it
 
@@ -43,6 +43,8 @@ Plan a town's bus and tram network on one map, then build the stops, the lines a
 - If you change a loop both ways to one way or out-and-back and press "Build lines", one of its two lines is deleted and its vehicles move to the other.
 - Vehicles are sold only when you press "Replace" and confirm.
 
+Languages: English, Japanese, German, Spanish, French, Italian, Korean, Dutch, Polish, Portuguese (Brazil), Russian, Chinese (Simplified and Traditional). Translation corrections are welcome (comment here or open an issue on GitHub).
+
 License: MIT
 
 ---
@@ -66,8 +68,8 @@ License: MIT
 
 1. バスやトラムの路線がまだ無い町を選び、町の道路につながる場所に道路車庫を建てます。
 2. 町ウィンドウの「プランナーを開く」を押します。地図には、町の建物の 80% に届く停留所の案が出ています。「停留所を設置」を押します。
-3. 「路線」タブに移ります。はじめは、全部の停留所が、ハブを通る 1 つの片回りループに入っています。「路線を作る」を押すと、路線が 1 本でき、バスが購入されて走り始めます。
-4. 小さな町のうちは、このループで足ります。ここからが本番です。グループは、1 つの路線にまとめる停留所の組です（両回りループは、右回りと左回りの 2 本になります）。地図の停留所を右クリックして「この停留所で新しいグループ」を選び、ほかの停留所も右クリックでそのグループに入れます。もとのループにも、ハブのほかに停留所を 2 つ以上残してください。もう一度「路線を作る」を押すと、分けたとおりの路線になります。
+3. 「路線」タブに移ります。はじめは、全部の停留所が、ハブを通る 1 つの片回りループに入っています。ハブのほかに停留所が 1 つしかない小さな町では、ループでなく往復で始まります。「路線を作る」を押すと、路線が 1 本でき、バスが購入されて走り始めます。
+4. 小さな町のうちは、この 1 本で足ります。ここからが本番です。グループは、1 つの路線にまとめる停留所の組です（両回りループは、右回りと左回りの 2 本になります）。地図の停留所を右クリックして「この停留所で新しいグループ」を選び、ほかの停留所も右クリックでそのグループに入れます。もとのループにも、ハブのほかに停留所を 2 つ以上残してください。もう一度「路線を作る」を押すと、分けたとおりの路線になります。
 
 ## 使い方
 
@@ -91,5 +93,7 @@ License: MIT
 - 町の外へ出る路線と、往復でもループでもない路線は、地図に表示するだけで変えません。
 - 両回りループを片回りか往復に替えて「路線を作る」を押すと、2 本のうち 1 本が削除され、車両は残る路線に移ります。
 - 車両を売却するのは、「入れ替え」を押して確認したときだけです。
+
+対応言語：英語・日本語・ドイツ語・スペイン語・フランス語・イタリア語・韓国語・オランダ語・ポーランド語・ポルトガル語（ブラジル）・ロシア語・中国語（簡体字・繁体字）。訳の直しの提案を歓迎します（このページのコメントか、GitHub の issue へ）。
 
 ライセンス：MIT

@@ -1,7 +1,7 @@
 -- Bus Hub Planner: a group's route value, the way its stops are joined
--- (spec 3.9, 5.7, 11.36, D-20261208-08). Pure Lua.
+-- (spec 3.9, 5.7, 11.36). Pure Lua.
 --
--- The user (2026-12-08): the engine picks the routes without regard to many
+-- The engine picks the routes without regard to many
 -- problems, so the player gets weights to change and the route is optimised
 -- by them, and for the switch the levels Off to High with Vanilla beside
 -- them: per group, Vanilla (the engine picks the way, as before)
@@ -13,7 +13,7 @@
 -- "<mode>:<turn>:<homes>:<hub>", e.g. "bhp:3:2:0".
 --
 -- A tram group has a fourth item, track (the streets without track, spec
--- 3.9, 5.7 2, 11.44, D-20261212-20). Its switch is the group's tramMode,
+-- 3.9, 5.7 2, 11.44). Its switch is the group's tramMode,
 -- not r.mode (plan.tramMode, spec 11.51). r.track is nil until it is set (read as 0, 無視), and its text has
 -- a fifth field, "<mode>:<turn>:<homes>:<hub>:<track>" (weights.encodeTram;
 -- the mode the group keeps as a bus group's). In the save the fifth field
@@ -31,7 +31,7 @@ weights.MAX_LEVEL = 3
 -- a group with no value chosen yet (spec 3.9: Vanilla, each level 中)
 weights.DEFAULT_MODE = "vanilla"
 weights.DEFAULT_LEVEL = 2
--- the track item's (the user: Off by default, D-20261212-20)
+-- the track item's (Off by default)
 weights.DEFAULT_TRACK = 0
 
 -- The levels' table (spec 5.7 2, the bhp-2 proposal, 仮: changed after the

@@ -9,7 +9,7 @@ local town = {}
 
 -- A Vec2f as the game hands it: userdata with x and y, and an exception on
 -- any other field (z: "GetEntryOrNil: Exception calling std::stoi", a
--- minidump each, measured 2026-12-13, BUG.md BHP-94). town.badReads counts
+-- minidump each, measured 2026-12-13, BHP-94). town.badReads counts
 -- them, as a pcall round the read hides the error.
 town.badReads = 0
 function town.vec2f(x, y)
@@ -139,7 +139,7 @@ end
 -- The street id laid again with track as the game does it: a new id (now)
 -- between the same nodes, its stops' platforms with it on nodes of the same
 -- index, and each stop's two stations changed places in their group
--- (measured 2026-12-13, BUG.md BHP-95: 8998:1 of station 1 is 9177:1 of
+-- (measured 2026-12-13, BHP-95: 8998:1 of station 1 is 9177:1 of
 -- station 0 after, 8998:3 of station 0 is 9177:3 of station 1; 9210:4 ->
 -- 9014:4, 9195:5 -> 4745:5 the same). keep: the stations stay in their
 -- places (not seen in the game: nothing may hang on the change). defs,

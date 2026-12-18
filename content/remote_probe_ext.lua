@@ -19,8 +19,8 @@
 --     engine here;
 --   series and paths need what only the window has (the map's lines, the
 --     ways it worked out): they leave one ask (e2e_proto.ASK_KEY) that an
---     open window answers once (DUMP_KEY), at any time, also in the user's
---     own game with no changing command first (D-20261130-15); state and
+--     open window answers once (DUMP_KEY), at any time, also in the player's
+--     own game with no changing command first; state and
 --     linestops ask the same way for the window state when the window is
 --     not writing it (no test running);
 --   every other command leaves a request in the GUI save data, which the
@@ -311,7 +311,7 @@ end
 
 -- Leaves one ask for the window and waits for its answer in DUMP_KEY:
 -- done(entry) or done(nil, why). Works at any time, also in the player's
--- own game with no test running (D-20261130-15): a window that is open
+-- own game with no test running: a window that is open
 -- answers it once (e2e_bridge takeAsk), and nothing starts writing every
 -- second. Waits with the engine command that does nothing (e2e.tick), the
 -- only way to a later call in this state; the probe does not hold a reads
@@ -524,8 +524,8 @@ local function changing(name)
 end
 
 -- The occupancy record (spec 11.40): kept by the GUI script, whose Lua
--- state this runs in, so read here with no window (D-20261130-15: in the
--- user's own game too). The old residents' key (spec 11.42) is read for
+-- state this runs in, so read here with no window (in the
+-- player's own game too). The old residents' key (spec 11.42) is read for
 -- its lastTime only: the record that wrote it is gone, so it must not move.
 local RESIDENTS_KEY = "hummer_bus_hub_planner.residents"
 local function runOcc(args, ctx)

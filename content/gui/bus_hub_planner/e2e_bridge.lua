@@ -201,7 +201,11 @@ snapshotOf = function()
 	local routes, paths, modeLocks, oranges, lineRows, oneWays, nameTips = {}, {}, {}, {}, {}, {}, {}
 	local plannedWaypoints, lineWaypoints, expectWaypoints = {}, {}, {}
 	local rotated, waits = {}, {}
+	-- the groups whose kind follows their stops (spec 11.64, g.kindAuto):
+	-- not in the plan's text (codec), as the groups' other window-only reads
+	local kindAutos = {}
 	for _, g in ipairs(m.state.groups) do
+		if g.kindAuto then kindAutos[tostring(g.id)] = true end
 		-- the open's turn of its lines to start at the hub (spec 11.26 11b,
 		-- model.rotateLoops): { state (the group's: "refused" or "skipped"
 		-- when one line is, "pending" while one runs, else "done"), why,
@@ -350,7 +354,7 @@ snapshotOf = function()
 	-- row's × take it off at once, spec 11.48), hot (its list row has the
 	-- mouse), shown, sizePx, tooltip, look, planned (BHP's planned
 	-- waypoint, spec 3.6 11.36), menu (its right click opens the menu;
-	-- BUG.md BHP-77) }
+	-- BHP-77) }
 	local wpMarks = {}
 	for _, d in ipairs(type(m.mapWaypoints) == "table" and m.mapWaypoints or {}) do
 		wpMarks[#wpMarks + 1] = { group = d.group, stop = d.stop, index = d.index, wp = d.wp, line = d.line,
@@ -364,7 +368,7 @@ snapshotOf = function()
 	local okH, hub = pcall(model.hub, m)
 	local okC, cover = pcall(model.coverage, m)
 	-- the buildings the window read, and the cells the map drew last
-	-- (BUG.md BHP-3: read = 0 is the reading, drawn = 0 with read > 0 the map)
+	-- (BHP-3: read = 0 is the reading, drawn = 0 with read > 0 the map)
 	local sample = {}
 	for i = 1, math.min(3, #(m.buildings or {})) do
 		local bd = m.buildings[i]
@@ -648,7 +652,7 @@ snapshotOf = function()
 		-- k, stop, q, wp, state, at }
 		wpDelete = m.wpDelete,
 		-- the kind of the last sentence and the failure's dialog
-		-- (D-20261208-06 10, model.say): { kind, text, seq, shown (it went
+		-- (model.say): { kind, text, seq, shown (it went
 		-- up), why (when not), open (on screen now) }; the main buttons as
 		-- last drawn { label, enabled, progress }
 		messageKind = m.messageKind, dialog = bridge.dialogState(m), buttons = m.buttonsDrawn,
@@ -657,7 +661,7 @@ snapshotOf = function()
 		-- rows (over the list) }
 		sideScroll = m.sideScrollDrawn,
 		-- the first row's buttons drawn grey with their reason (ui.lua
-		-- segment, BUG.md BHP-61), by group id: { { segment, value, tooltip,
+		-- segment, BHP-61), by group id: { { segment, value, tooltip,
 		-- class } }
 		blockedButtons = (function()
 			local out = {}
@@ -665,7 +669,7 @@ snapshotOf = function()
 			return out
 		end)(),
 		-- the Buttons drawn grey with their reason in the tooltip, enabled
-		-- so the game shows it (ui.lua partsButton's why, BUG.md BHP-88):
+		-- so the game shows it (ui.lua partsButton's why, BHP-88):
 		-- { key (add:<group>:<k>, replace:<group>:<k>, build), tooltip,
 		-- class }, by key; as the lines tab last drew them
 		refusedButtons = (function()
@@ -688,6 +692,7 @@ snapshotOf = function()
 		-- greedy; the e2e's platformchoice)
 		platformChoice = platformsMod.choice(),
 		openStops = sortedKeys(m.openStops), openVeh = sortedKeys(m.openVeh), openVehLines = openVehLines, routes = routes, paths = paths, modeLocks = modeLocks, oneWays = oneWays,
+		kindAutos = kindAutos,
 		plannedWaypoints = plannedWaypoints, lineWaypoints = lineWaypoints, expectWaypoints = expectWaypoints,
 		-- the last build's waypoints (spec 4.5 9, 8: built.waypointsSent,
 		-- mismatchLegs; model.builtState)
@@ -745,7 +750,7 @@ snapshotOf = function()
 		-- (model.setColor, model.syncColors)
 		swatchesDrawn = framesOf(m.swatchDrawn), lastColor = m.lastColor,
 		-- the base game's path search as the window saw it at open, and its
-		-- last call (model.pathProbe, D-20261130-15)
+		-- last call (model.pathProbe)
 		pathProbe = model.pathProbe(m),
 		-- what the view the window opened at left out (model.viewPoints,
 		-- spec 11.22: { cargo, far } stops) and bus or tram for a group the
@@ -759,7 +764,7 @@ snapshotOf = function()
 		-- stop row's, spec 11.24), and whether a row's locate keeps it
 		hover = m.hover, hoverKept = m.hoverKept, hoverHub = m.hoverHub == true or nil,
 		mouse = { panButton = controls.panButton(), lastPan = m.lastPan, counts = m.mouseCounts or {} },
-		-- the stop rows' drags (spec 11.23): the user's drags are read
+		-- the stop rows' drags (spec 11.23): the player's drags are read
 		-- here, as a tool sends none
 		dnd = controls.dndRead(m),
 		-- the mouse over the stop rows (spec 11.24): whether a redraw sends
@@ -788,8 +793,8 @@ snapshotOf = function()
 		-- the open's turn of the loops (spec 11.26 11b) and the stop lists'
 		-- waiting people, by the group's id as text (rotated, waits above)
 		rotated = rotated, waits = waits,
-		-- the stops tab's excluded list's rows as last drawn (aom-ui's
-		-- answer to 3bf3ac5 (c), section.excludedRowLayout): { stop, room,
+		-- the stops tab's excluded list's rows as last drawn (the look
+		-- review of 3bf3ac5 (c), section.excludedRowLayout): { stop, room,
 		-- width, beside, lines, tagBelow, fontPx, text }; nil when that tab
 		-- drew no excluded stop
 		excludedRows = m.excludedRowsDrawn,
@@ -945,7 +950,7 @@ RUN.hub = withPlanner(function(m, a)
 end)
 
 -- A press of a first-row segment's button through the handler the
--- window drew (ui.lua segment, BUG.md BHP-61): a grey one does nothing.
+-- window drew (ui.lua segment, BHP-61): a grey one does nothing.
 RUN.segpress = withPlanner(function(m, a, p)
 	local ok, err = needGroup(m, a.group)
 	if not ok then return nil, err end
@@ -970,7 +975,7 @@ RUN.segpress = withPlanner(function(m, a, p)
 		selected = section.segIndex(a.segment, after) }
 end)
 
--- The failure's dialog (D-20261208-06 10) closed, as its 閉じる: the
+-- The failure's dialog closed, as its 閉じる: the
 -- e2e cannot click it. No planner needed (the dialog can outlive it).
 function RUN.dialogclose()
 	return { changed = replaceDialog.closeNotice(nil) }
@@ -992,7 +997,7 @@ end)
 -- circle the mouse also shows is not drawn (game GUI, not the planner's).
 -- hub = on: over the hub's tag or H (ui.lua hoverHub): its stop hovered
 -- as a stop's mark, or for a hub with no stop of its own its name only
--- (m.hoverHub; aom-ui's choice after E-20261208-bhp-ui1).
+-- (m.hoverHub; chosen after the look review).
 RUN.hover = withPlanner(function(m, a)
 	if a.stop ~= nil then
 		local ok, err = needStop(m, a.stop)
@@ -1036,8 +1041,8 @@ RUN.pick = withPlanner(function(m, a)
 	return { changed = changed, current = m.state.current, lastPick = m.lastPick }
 end)
 
--- The list's scroll to the current group's section, asked now (BUG.md
--- BHP-40): the same call as after a click on the map (ui.lua
+-- The list's scroll to the current group's section, asked now
+-- (BHP-40): the same call as after a click on the map (ui.lua
 -- scrollToCurrent, on the map's next frame), no change of the plan. Read
 -- what it did with layoutrect's card.tried.
 RUN.scrollto = withPlanner(function(m)
@@ -1245,7 +1250,7 @@ RUN.replace = withPlanner(function(m, a, p)
 end)
 
 -- A press of a lines tab's Button through the click's own function as
--- last drawn (ui.lua partsButton, m.pressDrawn; BUG.md BHP-88): add (a
+-- last drawn (ui.lua partsButton, m.pressDrawn; BHP-88): add (a
 -- line row's 1 編成増やす), replace (入れ替え: opens its dialog as the
 -- click does) or build (路線を作る). A grey one (state.refusedButtons) does
 -- nothing; a pressable one does what the click does. Answers pressed,
@@ -1283,7 +1288,7 @@ end)
 -- vehicle's window opens as the click opens it (controls.openVehicleWindow,
 -- selectEntity with stack true). Answers pressed, sent (the event went
 -- out), why (its error), fireType (the type of the fireEvent it was
--- given, BUG.md BHP-89) and pressSeq (state.lastVehWindow's seq)
+-- given, BHP-89) and pressSeq (state.lastVehWindow's seq)
 RUN.vehwindow = withPlanner(function(m, a)
 	local key = "vehwin:" .. tostring(a.vehicle)
 	local fn = type(m.pressDrawn) == "table" and m.pressDrawn[key] or nil
@@ -1381,8 +1386,8 @@ RUN.rowhover = withPlanner(function(m, a)
 	return { changed = changed, hover = m.hover }
 end)
 
--- The mouse on or off a group's 両回りループ (spec 11.28, the user
--- 2026-12-09), through the handler the button was last drawn with (its
+-- The mouse on or off a group's 両回りループ (spec 11.28), through the
+-- handler the button was last drawn with (its
 -- meta.onMouseOver): that group's one-way streets on the map and
 -- the legend's entry only while it is on. The leave waits for the
 -- window's next step (controls.kindLeaveStep); the command is that step.
@@ -1427,8 +1432,8 @@ end
 -- entry この通過点を削除 (spec 3.3, 3.6, 11.30, 11.48: the same function,
 -- model.dropWaypoint): the waypoint under or after the list's row stop (a
 -- stop id or "hub"), the index-th of that stop's (state groups[].rows[].
--- index, waypointMarks[].index), taken off the game's line at once
--- (D-20261213-08): a command that changes the game. Any group's, as the
+-- index, waypointMarks[].index), taken off the game's line at once:
+-- a command that changes the game. Any group's, as the
 -- row's ×: not only the current one's. Answers sent, why (busy, planned,
 -- gone, noLine, error), line (the entity), k and stop (its visit j); the
 -- game answers later: state wpDelete.state, linestops.
@@ -1901,7 +1906,7 @@ function bridge.cardPlace(m, gid)
 	if cref then cr, whyC = nodeRect(cref) end
 	local sr, whyS = nil, "the list was not drawn for the open planner"
 	if sref then sr, whyS = nodeRect(sref) end
-	-- the list's content (BUG.md BHP-62: whether the scroll's range had
+	-- the list's content (BHP-62: whether the scroll's range had
 	-- grown with an opened list when ensureVisible was called): its rect,
 	-- its height, the scroll's room (content less list, as layoutrect's
 	-- gaps.scrollRoom) and how far it is scrolled; nil when not read
@@ -2050,9 +2055,9 @@ end
 -- The UI scale (screen px per UI px) from a bridge.measure: the map's
 -- FloatingLayout over geometry.WIDTH, else its Chart's (CSS: the same
 -- WIDTH x HEIGHT). The layout's node ref gave 0 at all four corners in the
--- game [計測 E-20261130-07, TF3 notes/gui], so its scale came out 0 and
--- layoutrect had no UI px (BUG.md BHP-34's "scale 0, ui empty", read in
--- E-20261130-19): a scale of 0 is no scale. Returns scale, from ("layout"
+-- game [計測], so its scale came out 0 and
+-- layoutrect had no UI px (BHP-34's "scale 0, ui empty", read in an
+-- e2e): a scale of 0 is no scale. Returns scale, from ("layout"
 -- or "chart"), or nil.
 function bridge.uiScale(meas)
 	local sc = type(meas) == "table" and type(meas.scale) == "table" and meas.scale or {}
@@ -2063,7 +2068,7 @@ function bridge.uiScale(meas)
 	return nil
 end
 
--- layoutrect's row1 (BUG.md BHP-46: in ja the first row of a group's
+-- layoutrect's row1 (BHP-46: in ja the first row of a group's
 -- section ran some 6 UI px past the rows under it): the first group's
 -- section's first row (ui.lua ROW1_REFS: the row, its parts
 -- section.ROW1_PARTS, and the row under it, row2, whose right edge is the
@@ -2140,7 +2145,7 @@ end
 -- section.REC_REF_ROWS), { row, rowW, legs = { { row, pos, col, cell,
 -- bar, back, pct, text, cellX, barX, pctX } } } in UI px; allSpread and
 -- allCellSpread: the widest bar (go and back) and cell less the
--- narrowest over all of them (the user, 2026-12-12, saw a second row's
+-- narrowest over all of them (saw a second row's
 -- bars longer); allOffset: the most a share's cell stands off its leg's
 -- cell over all of them, by its left edge or its width (0: every row's
 -- shares over their bars, BHP-87; rows' legs carry pctX). Nothing open:
@@ -2246,7 +2251,7 @@ function bridge.recRead(m, nodes, unit, viewport, scale)
 end
 
 -- What the e2e's layoutrect reads (an ask: also in the player's own game;
--- BUG.md BHP-34, BHP-32, BHP-35): the window's columns as laid out now
+-- BHP-34, BHP-32, BHP-35): the window's columns as laid out now
 -- (ui.lua LAYOUT_REFS: the left column, the rows under the map, the side,
 -- the TabWidget and the shown tab's column, scroll, the scroll's content,
 -- foot and first heading) and the window itself (its own node), in screen
@@ -2321,7 +2326,7 @@ function bridge.layoutRect()
 	-- section taller than the list fits only so; geometry.cardInScroll);
 	-- tried: what the window did last (ui.lua scrollToCurrent: group, n,
 	-- retry, tries, ok, why, reached, calls = each call's card and scroll
-	-- read before it, BUG.md BHP-40)
+	-- read before it, BHP-40)
 	do
 		local idx = type(m.cardRefIndex) == "table" and m.cardRefIndex[m.state.current] or nil
 		local cref = idx and nodes and nodes.cardsM == m and type(nodes.cards) == "table" and nodes.cards[idx] or nil
@@ -2339,7 +2344,7 @@ function bridge.layoutRect()
 		out.card = card
 	end
 	-- the top group's first row part by part beside section.lua's
-	-- reckoning (BUG.md BHP-46); a failure there leaves the rest
+	-- reckoning (BHP-46); a failure there leaves the rest
 	do
 		local okR, row1 = pcall(bridge.row1Read, m, nodes, unit, out.viewport, out.scale)
 		if okR then out.row1 = row1 else errors.row1 = tostring(row1) end
@@ -2350,7 +2355,7 @@ function bridge.layoutRect()
 		if okC then out.rec = rec else errors.rec = tostring(rec) end
 	end
 	-- the window's size by its id (byId.getSize, in the same unit as the
-	-- node refs [計測 E-20261130-14: 0.4586 x 0.6417 of 5120 x 2160]), to
+	-- node refs [計測: 0.4586 x 0.6417 of 5120 x 2160]), to
 	-- check the window's node against: { w, h } in screen px and UI px
 	local win = meas.window
 	if type(win) == "table" and type(win.w) == "number" and type(win.h) == "number" then
@@ -2376,7 +2381,7 @@ function bridge.layoutRect()
 	-- screen px), the scale, reads, applies, forced (the e2e's resize),
 	-- failed (the window grew with its content: back to the base), the UI
 	-- scale the map's size is measured at and the size it was drawn at
-	-- (drawn: measured or asked, BUG.md BHP-48)
+	-- (drawn: measured or asked, BHP-48)
 	out.resize = resize.read(m.resize, m)
 	out.map = { w = geometry.WIDTH, h = geometry.HEIGHT }
 	-- the list's scrolls since this planner opened (ui.lua tabBody's
@@ -2387,7 +2392,7 @@ function bridge.layoutRect()
 	return out
 end
 -- What the e2e's mousetrace reads (an ask: also in the player's own game,
--- BUG.md BHP-44): the mouse trace (mousetrace.read: the newest entries,
+-- BHP-44): the mouse trace (mousetrace.read: the newest entries,
 -- after: only those past that seq) and, with a planner open, its tab and
 -- the list's scrolls since it opened (m.scrollSeen, as layoutrect's
 -- scroll). Read only when asked.
@@ -2409,7 +2414,7 @@ bridge.LAYOUT_NAMES = { "window", "body", "left", "topbar", "legend", "bottombar
 -- those with a ref per tab (ui.lua: <name>_stops, <name>_lines)
 bridge.LAYOUT_TAB_PARTS = { tab = true, scroll = true, content = true, foot = true, head = true }
 
--- The side column's layout (BUG.md BHP-34, controls.setLayout): for every
+-- The side column's layout (BHP-34, controls.setLayout): for every
 -- planner of this Lua state, also with none open; an open planner draws
 -- again. In no save.
 function RUN.layout(a)
@@ -2687,7 +2692,7 @@ function bridge.dump(ask)
 end
 
 -- Takes a new ask and writes its answer once, also when no test runs (a
--- read in the user's own game: D-20261130-15, the read commands work
+-- read in the player's own game: the read commands work
 -- without a changing command first): the ask is the only thing asked, so
 -- one answer is all that is written, never the heartbeat. Puts the stub in
 -- place of a dump older than DUMP_KEEP, and at the first poll of this Lua
@@ -2843,7 +2848,7 @@ function bridge.poll(gameCtx, force)
 end
 
 -- Called in a recipe's body: polls while the recipe is mounted.
--- The step and the join are guarded (BUG.md BHP-1: nothing on the way to
+-- The step and the join are guarded (BHP-1: nothing on the way to
 -- the window may fail unseen).
 function bridge.host(react, getGameCtx)
 	react.onStepTimer(guard.wrap("step bridge", function()

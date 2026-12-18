@@ -20,10 +20,10 @@ INPUT.json (or what --paths and --veh make):
              direction, the spec's (ii): its TRANSPORT_NETWORK edge's
              conns[1] -> conns[2] against the street's BASE_EDGE node0 ->
              node1 (1: node0 -> node1, -1: node1 -> node0, 0: not told;
-             TF3ナレッジ routing.md:15). docs/e2e.md has the eval that
+             measured in a game). docs/e2e.md has the eval that
              reads it. laneOffsets (the geometry's offset) is not taken:
              its sign is no direction (every right-hand lane read -2,
-             routing.md:36); given, it is listed in "ignored"
+             measured); given, it is listed in "ignored"
   streets (optional): [ { id, node0, node1 } ] - a stop whose street has
              an end node where only that street meets is a dead end
   deadEnds (optional): [ street entity ] - told directly
@@ -38,7 +38,7 @@ and after are one stop) and dead ends (spec 4.5 [読]).
 A turn back at a stop is
   (i)  the entity just before the stop's street in a read of the leg in
        and the one just after it in a read of the leg out are one street
-       on different lanes (TF3ナレッジ routing.md: 26838 lane 2 -> 28112
+       on different lanes (measured: 26838 lane 2 -> 28112
        -> stop -> 26838 lane 1); or
   (ii) the lanes of the stop's street in those reads run both ways
        (directions from laneDirs only; a lane not told is "unknown",
@@ -78,7 +78,7 @@ def parse(key):
 def direction(tables, entity, lane):
     """1, -1 or None for a lane of entity: laneDirs only (the lane's conns
     against the street's node0 -> node1). An offset's sign is no
-    direction (routing.md:36), so laneOffsets is never read here."""
+    direction, so laneOffsets is never read here."""
     dirs = tables.get("laneDirs") or {}
     d = (dirs.get(str(entity)) or {}).get(str(lane))
     if d in (1, -1) and not isinstance(d, bool):

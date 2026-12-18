@@ -1,5 +1,5 @@
 -- Bus Hub Planner: the occupancy record's form, and its one place in the
--- GUI save data (spec 11.40, 4.3; D-20261211-05 and its 追記 1-5).
+-- GUI save data (spec 11.40, 4.3).
 --
 -- The record, per line: the line's stops (their station groups, in the
 -- game's order: sig), and for each leg (stop i -> stop i + 1, the last
@@ -9,7 +9,7 @@
 -- leg that leads to it).
 --
 -- This file alone reads and writes the save data's key (KEY) and alone
--- knows the text form (the condition aom-master set, 2026-12-11, spec
+-- knows the text form (spec
 -- 11.40 10): the recording side (occrec.lua, the GUI script) and the
 -- window call its functions, so a later change of the form (a key per leg,
 -- say) is a change here only. No other file names the key; a unit test
@@ -27,7 +27,7 @@
 --
 -- Reading: an entry of another v is dropped unread; one with no v or no
 -- lines (a key never written: getGuiSaveData gives a non-nil value then
--- [計測: TF3 notes/gui 11]) is an empty record, no warning; a line whose
+-- [計測]) is an empty record, no warning; a line whose
 -- legs or stops are not as many as its sig's stops is dropped; a value
 -- outside its range or not a whole number is dropped alone; more than
 -- KEEP values keep the newest KEEP (codec.lua and the old residents'
@@ -45,7 +45,7 @@ occlog.V = "1"
 occlog.KEEP_PROVISIONAL = 10
 -- 【仮】 the entry's size past which no new line is taken in (spec 11.40
 -- 補った点: 768 KB; 1 MB was written and read back in one Lua state
--- [計測 E-20261211-bhp-occ1], whether it survives a save is not known)
+-- [計測], whether it survives a save is not known)
 occlog.MAX_BYTES_PROVISIONAL = 768 * 1024
 -- a pass at this occupancy or over is a full one (people >= seats)
 occlog.FULL = 100
@@ -249,7 +249,7 @@ end
 
 -- Whether two stop lists are the same line: "same"; "rotated" and k when
 -- b is a turned so it starts k stops later (b[i] = a[i + k], the hub put
--- first, spec 11.26 11b; the record is kept, D-20261211-05 追記 5);
+-- first, spec 11.26 11b; the record is kept);
 -- "different" otherwise (the record is dropped and taken again). a, b:
 -- lists or sigs.
 function occlog.sameSig(a, b)

@@ -1,6 +1,6 @@
 -- Bus Hub Planner: the occupancy record's round (spec 11.40 1, 2;
--- D-20261211-05 追記 3 "A": every bus and tram line, the window open or
--- not; 追記 4: a few vehicles a frame within a budget, a rest between two
+-- every bus and tram line, the window open or
+-- not; a few vehicles a frame within a budget, a rest between two
 -- rounds).
 --
 -- Each frame of the GUI script (guiUpdate) reads vehicles one at a time
@@ -13,7 +13,7 @@
 -- waiting at the stop it heads for to that stop's (occlog.addPass). One
 -- found at a stop with its departure changed has passed it unseen: counted
 -- as skipped, not recorded. The departures since the last read beyond one
--- are skipped too. As the spike counted [計測 E-20261211-bhp-occ1: speed 4
+-- are skipped too. As the spike counted [計測: speed 4
 -- and 16, 9 to 450 vehicles, skipped 0; its sweep.lua].
 --
 -- The list of lines and their vehicles is read again every
@@ -35,7 +35,7 @@ local occlog = require "hummer_bus_hub_planner::/gui/bus_hub_planner/occlog.lua"
 
 local occrec = {}
 
--- the work of one frame, µs: the spike's budget [計測 E-20261211-bhp-occ1:
+-- the work of one frame, µs: the spike's budget [計測:
 -- one frame's work p95 0.34-0.39 ms with it, 7 to 350 lines]
 occrec.BUDGET_US = 300
 -- 【仮】 a round starts no sooner than this (s, real time) after the
@@ -52,7 +52,7 @@ occrec.WINDOW_S = 10
 occrec.SKIPPED_WARN_PROVISIONAL = 0.05
 -- a frame's work over this (µs) is counted (occ's over2ms: kept, no limit)
 occrec.OVER_US = 2000
--- TRANSPORT_VEHICLE.state: 1 moving, 2 at a stop [計測 E-20261211-bhp-wait1]
+-- TRANSPORT_VEHICLE.state: 1 moving, 2 at a stop [計測]
 occrec.STATE_MOVING = 1
 -- units in one frame at most, whatever the clock says, and the units after
 -- which a frame stops when the clock has not moved at all since its start
@@ -175,7 +175,7 @@ end
 -- in one unit was 1.4 ms for 350 lines): the player's lines; then a line
 -- a unit (its LINE's stops, its vehicles, and its record against them:
 -- a line whose stops turned keeps its record turned, one whose stops
--- changed starts again, D-20261211-05 追記 5; either way its vehicles
+-- changed starts again; either way its vehicles
 -- are seen anew); then, the list read and not empty, a record a unit of a
 -- line not in it, which goes when its LINE is not read either (a fake
 -- line's, occfill, stays). Nothing goes on a list not read or empty.
@@ -364,8 +364,8 @@ local function readUnit(S, env, now)
 				-- or taken again, or no departure since: nothing to count.
 				-- A departure time of 0 or one gone back is no departure: the
 				-- line written back (makeLineUpdateCmd, the same stops too)
-				-- sets every lineStopDepartures to 0 [計測: TF3 notes/routing
-				-- 188], which would read as a departure from where it is
+				-- sets every lineStopDepartures to 0 [計測], which would
+				-- read as a departure from where it is
 				S.prev[v] = seen
 			else
 				S.prev[v] = seen

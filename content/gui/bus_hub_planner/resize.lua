@@ -1,6 +1,6 @@
 -- Bus Hub Planner: the planner's content follows the window's size (pure
 -- Lua; ui.lua reads the window and draws, section.resizeLayout gives the
--- parts' sizes). The user, 2026-12-05: when the window grows, the tabs' width
+-- parts' sizes). When the window grows, the tabs' width
 -- stays and the map takes it; added height goes to the scrolled list; the
 -- heads and feet keep their height, and the smallest size is about the size
 -- it opens at.
@@ -26,11 +26,11 @@
 -- size while its content grows is not on record].
 --
 -- The map's own size is the one its Chart is measured at, not the one
--- asked (BUG.md BHP-48, the user's choice 2026-12-09: follow the stretch):
+-- asked (BHP-48: follow the stretch):
 -- the Chart stretches with its parent (base's CSS gives Chart gravity
 -- {-1, -1}, builtin.css.lua 1541-1543; ui.lua places it h = v = -1 in the
 -- map's FloatingLayout) [ソース], a StyleSheet's size did not make it that
--- size [計測 E-20261205-bhp-ceb9: 940 x 720 asked, 780 x 520 UI came],
+-- size [計測: 940 x 720 asked, 780 x 520 UI came],
 -- and a window dragged larger stretched it past even the base classes'
 -- maxSize [計測 2026-12-09 testplay: 2532 x 882 screen px at the base
 -- 640 x 520]. Drawn at the size asked, the map's 640 x 520 px spread over
@@ -88,7 +88,7 @@ end
 
 -- The window's size in screen px from byId.getSize's { w, h } and the
 -- viewport { w, h }: a top-level window's comes as fractions of the screen
--- [計測 2026-12-04, TF3 notes/gui], so both under 1.5 count as fractions.
+-- [計測 2026-12-04], so both under 1.5 count as fractions.
 -- nil when not usable.
 function resize.windowPx(size, viewport)
 	if type(size) ~= "table" or not finite(size.w) or not finite(size.h) or size.w <= 0 or size.h <= 0 then return nil end

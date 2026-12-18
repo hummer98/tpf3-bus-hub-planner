@@ -105,7 +105,7 @@ local function markOf(mk)
 		-- people in reach
 		if mk.hoverLabel then
 			out.hoverLabel = true
-			-- right over its mark since the review of E-20261208-bhp-ui1:
+			-- right over its mark since the look review:
 			-- the mark it is over (markX, markY, world), the mark's top
 			-- (markTop, map px over its middle), how far the label's
 			-- bottom is over the mark's middle (lift: markTop + 2 unless
@@ -504,7 +504,7 @@ function dump.paths(m, args)
 				-- what the automatic order weighs the stops apart by: "bhp"
 				-- (BHP's costs, spec 5.7 5), nil (the streets' metres)
 				orderBy = info.orderBy,
-				-- how a loop's automatic order was chosen (BUG.md BHP-112,
+				-- how a loop's automatic order was chosen (BHP-112,
 				-- route.evalRecord): method all / twoOpt / angle, n, count,
 				-- order, cost, dir (the way it runs: cw, or nearFirst when
 				-- nearly on one line with one end clearly nearer the hub),
@@ -512,8 +512,8 @@ function dump.paths(m, args)
 				-- (each pair's cost, est: guessed), est. nil for an
 				-- out-and-back and a fixed order (hand, built)
 				orderEval = info.orderEval,
-				-- where the last stop joined to the group's line went (BUG.md
-				-- BHP-115, the record route.insert's fields): each place and
+				-- where the last stop joined to the group's line went
+				-- (BHP-115, the record route.insert's fields): each place and
 				-- what it adds; nil when none was in this window
 				insertEval = type(m.insertEval) == "table" and m.insertEval[g.id] or nil,
 				graph = { mode = mode, throughCon = (model.GRAPH[mode] or {}).throughCon == true,

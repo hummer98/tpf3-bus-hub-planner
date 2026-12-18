@@ -647,8 +647,8 @@ end
 -- router's ways are: { d, points, edges, enter, leave }. byId: the streets
 -- read (model.streetById); a step on an entity that is no street read
 -- (inside a station, past the read) has no shape here: the streets on both
--- sides of it are joined by a straight line (the user's list of
--- 2026-11-30, 1). a, b: where the leg starts and ends ({x, y}, the stops'
+-- sides of it are joined by a straight line. a, b: where the leg starts
+-- and ends ({x, y}, the stops'
 -- working points). points: from a's place on its street (when the path
 -- starts on a street read: its stop is on it) or the first street's end
 -- the path comes in by, along the streets' ends, to b's place on its

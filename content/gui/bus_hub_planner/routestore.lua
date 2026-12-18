@@ -1,7 +1,7 @@
 -- Bus Hub Planner: the groups' routes kept in the savegame, per line (spec
--- 3.9, 4.3, 11.36, D-20261208-08).
+-- 3.9, 4.3, 11.36).
 --
--- The groups are not saved (D-20261130-20: the window makes them from the
+-- The groups are not saved (the window makes them from the
 -- game's lines at each open), so a route chosen for a group is kept by the
 -- ids of the lines the build made with it, and a group read at the next
 -- open takes the value of its first line. The last value the player chose

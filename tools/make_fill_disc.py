@@ -10,7 +10,7 @@ import math, struct, sys
 N = 256
 # the disc's width at its 50 % alpha edge: present.lua's FILL.DISC_PX and
 # FILL.DISC_D are these two, and the fill sizes its frame by their ratio so
-# the disc's edge meets the range line (BUG.md BHP-31); tests/run_game.lua
+# the disc's edge meets the range line (BHP-31); tests/run_game.lua
 # measures the picture's disc against them
 DISC = 250
 R = DISC / 2

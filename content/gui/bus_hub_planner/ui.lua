@@ -1,9 +1,9 @@
 -- Bus Hub Planner: the window (react recipes). Left the minimap with, under
 -- it, the building display, the map's legend and Undo/Redo; right two tabs
 -- (base's TabWidget): the stops (the placement options, the excluded stops,
--- placing them) and the lines (the hub, the groups, building). The mock the
--- user agreed to is the reference (2026-11-29, bhp_tabs_mock_20261129;
--- D-20261129-25: placing stops and editing lines are apart). The map and the
+-- placing them) and the lines (the hub, the groups, building). The agreed
+-- mock is the reference (placing stops and
+-- editing lines are apart). The map and the
 -- row under it stay for both tabs; only the right side changes, and only a
 -- click on a tab changes it.
 --
@@ -14,10 +14,10 @@
 -- stops are (spec 11.5, present.FILL). The building cells were Components
 -- with a styled size and colour, but those styles never matched (base
 -- styles builtin.Component as R::Component) and the cells drew nothing
--- (BUG.md BHP-3); a building is a small square filled with thin chart
+-- (BHP-3); a building is a small square filled with thin chart
 -- strokes, drawn as the streets are (geometry.dot, BHP-5). Its size is
 -- geometry.WIDTH/HEIGHT: the size its Chart is measured at (resize.lua,
--- BUG.md BHP-48: the Chart stretches with the window; the base classes of
+-- BHP-48: the Chart stretches with the window; the base classes of
 -- bhp.css.lua as the window opens, a StyleSheet asks for more when the
 -- player makes the window larger, section.resizeLayout). The Chart keeps a fixed
 -- strip free inside its box (left 8, right 2 screen px by its formula; its
@@ -25,7 +25,7 @@
 -- much off the buttons.
 --
 -- No game calls in the recipe bodies: react runs them on worker threads too
--- (remote probe docs/KNOWN_BEHAVIOR.md). open() reads the town on the main
+-- (a game call there is not safe). open() reads the town on the main
 -- thread and hands the model to the window; the running game's numbers come
 -- in a react.enqueueJoin (model.refreshLive). Every body and callback runs
 -- through guard.lua, so an error shows in the window and in the log instead
@@ -36,7 +36,7 @@
 -- layout as a recipe's child ("Recipe child must be a layout", in the game
 -- binary) and fails the whole step after the recipe returned, out of reach of
 -- any pcall (AoM 01e8015 found it with a Component as a plugin's root; the
--- planner's root was a Component, BUG.md BHP-1). A Component goes inside one.
+-- planner's root was a Component, BHP-1). A Component goes inside one.
 --
 -- Opening the window leaves marks (diag.lua) while an e2e runs, and the
 -- open command's parts draws only a part of it, to find which part makes a
@@ -86,7 +86,7 @@ local function build()
 	-- base's "Select Terminals" from a built group's stop row (spec 11.47
 	-- stage 2)
 	local terminal = require "hummer_bus_hub_planner::/gui/bus_hub_planner/terminal.lua"
-	-- the content follows the window's size (the user, 2026-12-05)
+	-- the content follows the window's size
 	local resizeMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/resize.lua"
 	-- spike: what the window's onMovedChange hands over (the e2e's state
 	-- windowMoved; read only, the window's behaviour unchanged)
@@ -132,7 +132,7 @@ local function build()
 	local RAIL_MARK = geometry.RAIL_MARK
 	-- The map's layers over one another, bottom up. The engine draws a
 	-- FloatingLayout's child that was attached last on top, whatever its
-	-- place in children [推測: it fits BUG.md BHP-92 and BHP-93, and the
+	-- place in children [推測: it fits BHP-92 and BHP-93, and the
 	-- author of "Better Minimap" saw it on his, minimap_hud.script.tl], so
 	-- marks placed side by side in the map changed their order when the
 	-- map was moved or another group chosen. Every layer is attached on the
@@ -218,13 +218,13 @@ local function build()
 	-- values)
 	local GREY = present.MAP_COLORS.OTHER_LINE
 	local ROAD = present.MAP_COLORS.ROAD
-	-- tram track, as the colour of the street's own line (the user,
-	-- 2026-11-30: no rails beside it): to lay (the tram groups'
+	-- tram track, as the colour of the street's own line (no rails
+	-- beside it): to lay (the tram groups'
 	-- reservation), failed at a build in this window, and no catenary on a
 	-- built group's way in the years only electric trams are on sale: base's
 	-- Warning #daa520 (the group's row about it is a warning too) [推測:
 	-- told apart from the orange in a game]. A street with track and none of
-	-- these keeps the street's colour (the user, 2026-12-01: the dark one
+	-- these keeps the street's colour (the dark one
 	-- was hard to tell). The width the street's (ROAD's 3)
 	local TRACK_PLAN = present.PLAN_ORANGE
 	local TRACK_FAIL = present.MAP_COLORS.TRACK_FAIL
@@ -241,13 +241,12 @@ local function build()
 	local ROUTE_WIDTH, ROUTE_WIDTH_OTHER, ROUTE_ALPHA = 4, 2, 0.95
 	local ROUTE_FAINT_WIDTH, ROUTE_FAINT_WIDTH_OTHER, ROUTE_FAINT_ALPHA = 2, 1, 0.45
 	-- the current group's thin line as opaque as a built one: at 0.45, and
-	-- blinking on top of it, it was barely seen on the dark map (the user,
-	-- 2026-12-03: very hard to see); built and not built still differ by the
+	-- blinking on top of it, it was barely seen on the dark map; built and not built still differ by the
 	-- width. The other groups' thin lines stay 0.45, so the current one stands
 	-- out [推測: a provisional value, kept here alone]
 	local ROUTE_FAINT_ALPHA_CURRENT = 0.95
-	-- the routes off the street's middle, to the side their lanes are on
-	-- (the user, 2026-11-30), by map pixels, not metres (a lane's 2 m is about a
+	-- the routes off the street's middle, to the side their lanes are on,
+	-- by map pixels, not metres (a lane's 2 m is about a
 	-- pixel on the map): the blinking line of the current group (6 px by
 	-- default, present.FLOW_DEFAULT) keeps off the track's line (3 px) with 0.5
 	-- px between, so the street's colour shows beside it and a line the other
@@ -267,7 +266,7 @@ local function build()
 	-- are worked out once per zoom for the view and PAN_MARGIN views on each
 	-- side of it, in the Chart's units of that view; a drag within that
 	-- margin works none of them out again (it did on every frame of a drag,
-	-- and the user found a drag heavy where only a zoom may be), only one
+	-- and a drag felt heavy where only a zoom may be), only one
 	-- past it does, around the new view. A zoom works them out again.
 	--   "shift": the drag moves those points and cuts them to the Chart's 0..1
 	--     box, so nothing depends on how the Chart draws a line past its axes
@@ -323,7 +322,7 @@ local function build()
 	-- The calls go to the main thread by react.enqueueJoin (as
 	-- scrollToCurrent): a row's leave, follow and drag's end come from a
 	-- step, which may run on a worker thread, and a game call there is not
-	-- safe (TF3 notes/gui: getApplicationTime in a step crashed the game).
+	-- safe (getApplicationTime in a step crashed the game).
 	-- All of them are queued, the mouse's too, so a circle shown and one
 	-- cleared keep their order. Without enqueueJoin: not called.
 	local function onMain(fn, what)
@@ -376,20 +375,19 @@ local function build()
 		return st
 	end
 	-- tooltip: on the number's TextView, the one part that cannot be
-	-- mouse-transparent, of a badge that stands alone (E-20261208-bhp-ui3)
+	-- mouse-transparent, of a badge that stands alone
 	-- gone: the stop list's waypoints that the next build takes off (the
 	-- neutral badge fainter, its number grey: section.WP_GONE_ALPHA)
 	-- small: a waypoint's mark on the map (bhp-wpmark: section.WP_MARK)
-	-- hot: a waypoint's mark whose list row has the mouse (spec 11.30, bhp's
-	-- 補った点 6): its ground not clear (1.0) and its edge white
+	-- hot: a waypoint's mark whose list row has the mouse (spec 11.30): its ground not clear (1.0) and its edge white
 	-- (NeutralLightest), its size as it was
 	-- dry: no node at all, only the look and why (a badge off the map:
-	-- a node made and not placed is a WARNING every frame, BUG.md BHP-67)
+	-- a node made and not placed is a WARNING every frame, BHP-67)
 	-- inMark: a map mark's (BhpStopMarker), function(face) giving the mark's
 	-- Button with the number as its content, laid over the pictures: base's
 	-- own form (stopNumberButton's Button over its ground). With the badge
 	-- and the mark two children of the map, the number took the mouse and
-	-- the mark got no hover, no right click (BUG.md BHP-91). The box is not
+	-- the mark got no hover, no right click (BHP-91). The box is not
 	-- mouse-transparent then, as base's is not
 	local function numberBadge(label, rgb, alpha, tooltip, gone, small, hot, dry, inMark)
 		local S = small and ", bhp-wpmark" or ""
@@ -490,7 +488,7 @@ local function build()
 		if not now then return nil end
 		return colors, now, rgb
 	end
-	-- The columns the e2e's layoutrect measures (BUG.md BHP-34, BHP-32), by
+	-- The columns the e2e's layoutrect measures (BHP-34, BHP-32), by
 	-- name: the body's row, the left column, the three rows under the map,
 	-- the side, the TabWidget, and of the shown tab only its column, scroll,
 	-- the scroll's content (BHP-35: how far it can scroll), foot and first
@@ -517,11 +515,10 @@ local function build()
 	local CARD_REFS = 40
 	-- The first row's parts of the top group's section (section.ROW1_PARTS),
 	-- the row itself (row1) and the row under it (row2: its right edge is
-	-- the card's inside), for the e2e's layoutrect row1 (BUG.md BHP-46: the
+	-- the card's inside), for the e2e's layoutrect row1 (BHP-46: the
 	-- row ran past the rows under it). One node ref each, made on every
 	-- draw and put on the first group's section only, so a ref is on one
-	-- widget per draw (two widgets with one ref reloaded the UI [計測
-	-- E-20261130-11, TF3 notes/gui]) and stays on the same place's widgets.
+	-- widget per draw (two widgets with one ref reloaded the UI [計測]) and stays on the same place's widgets.
 	local ROW1_REFS = { "row1", "row2" }
 	for _, k in ipairs(section.ROW1_PARTS) do ROW1_REFS[#ROW1_REFS + 1] = k end
 	-- The first open occupancy field's parts (spec 11.40 5; the plan's S14
@@ -535,10 +532,10 @@ local function build()
 	-- the first field drawn only (one widget a ref, as ROW1_REFS)
 	local REC_REFS = section.recRefKeys()
 	-- The group list scrolls to the section the map made current (spec
-	-- 11.9, the user 2026-12-03). The ScrollArea has no place to set [ソース:
-	-- TF3 notes/overflow_clip_sources_20261201]; a node ref's ensureVisible is
+	-- 11.9). The ScrollArea has no place to set [ソース]; a node ref's
+	-- ensureVisible is
 	-- the one way known, and on base's own window it was called but did not
-	-- move it [計測 2026-11-19, TF3 notes/gui]. Whether it moves this list is
+	-- move it [計測 2026-11-19]. Whether it moves this list is
 	-- read by the e2e's layoutrect (card, cardInScroll). focus() is not used:
 	-- it made the UI load again there. Off (false) leaves the list as it is,
 	-- should ensureVisible do nothing or harm (no other way is stacked on it).
@@ -548,7 +545,7 @@ local function build()
 	local SCROLL_TRIES = 3
 	-- A tall section's top this far under the list's top (UI px) is at the
 	-- top: ensureVisible itself leaves 20 screen px at 2 screen px a UI px
-	-- [計測 E-20261209-bhp-ui7 F09 call 3: y0 681 under the list's 661];
+	-- [計測 call 3: y0 681 under the list's 661];
 	-- that the gap is 10 UI px at any scale is [推測] (only scale 2 read).
 	-- A smaller slack would call again on a section already there. The screen
 	-- px per UI px is the last measure's (bridge.uiScale), else
@@ -582,25 +579,24 @@ local function build()
 	-- the planner drew after the ask, on the main thread (a join, as the
 	-- measures), one call a frame: each reads where the section is
 	-- (e2e_bridge.cardPlace) and calls ensureVisible again while it does
-	-- not lie within the list, SCROLL_TRIES at most (BUG.md BHP-40: after a
+	-- not lie within the list, SCROLL_TRIES at most (BHP-40: after a
 	-- double click's new group one call moved the list only as far as the
 	-- section before it [計測]; why is not settled [推測: the new section's
 	-- size not yet laid out]). In the list counts only when the section
-	-- and the list have the size the call before read (BUG.md BHP-62: the
+	-- and the list have the size the call before read (BHP-62: the
 	-- stops list opened with ja's large text: the section's w went 928 ->
 	-- 912 under the first call and its y0 stayed, yet the tall section's
-	-- top was in the list, so no call followed [計測 E-20261208-bhp-ui5
-	-- H09]; that the call came before the list laid out its new content is
+	-- top was in the list, so no call followed [計測]; that the call came before the list laid out its new content is
 	-- read from the w [推測]): a size that changed is called again, within
 	-- SCROLL_TRIES; past them, a section in the list is reached whatever
 	-- its size did (nothing more would be called).
 	-- A tall section whose top is in the list but stopped short of its top
 	-- with room left (geometry.topShort) is called again too, within the
-	-- same SCROLL_TRIES (BUG.md BHP-62: with the group's vehicle list open,
+	-- same SCROLL_TRIES (BHP-62: with the group's vehicle list open,
 	-- the first call moved the list only by the room it had before the
 	-- stops list opened, 96 px, though the content was already 1588 high,
-	-- and nothing changed size before the second read [計測 E-20261209-bhp-
-	-- ui7 F15-F17]; a call on the next frame went all the way [計測 F09].
+	-- and nothing changed size before the second read [計測]; a call
+	-- on the next frame went all the way [計測].
 	-- That the scroll's range grows a frame late is [推測]; the call again
 	-- is decided on the read values only). One call a frame whatever the
 	-- reasons; a section that fits the list is not held to the top.
@@ -614,7 +610,7 @@ local function build()
 	-- why } } } (card, scroll and content: screen px, read before that
 	-- call's ensureVisible; sized = { card, scroll, content }: each one's
 	-- size differs from the call before's read; resized: card or scroll of
-	-- them, content is read only, BUG.md BHP-62; short: the tall section's
+	-- them, content is read only, BHP-62; short: the tall section's
 	-- top short of the list's with room left, nil when not read; again:
 	-- why this call was made after the first, the reasons that held
 	-- ("not in the list", "resized", "short") joined by "+", and in tried
@@ -646,7 +642,7 @@ local function build()
 			place = place or { why = whyP }
 			local call = { k = #tried.calls + 1, draw = m.plannerDraws, card = place.card, scroll = place.scroll,
 				inScroll = place.inScroll, topInScroll = place.topInScroll, tall = place.tall, why = place.why,
-				-- the list's content as this call found it (BUG.md BHP-62,
+				-- the list's content as this call found it (BHP-62,
 				-- read only: whether the scroll's range had grown yet)
 				content = place.content, contentH = type(place.content) == "table" and place.content.h or nil,
 				scrollRoom = place.scrollRoom, scrolled = place.scrolled }
@@ -686,7 +682,7 @@ local function build()
 			local function capped(reason)
 				call.capped = reason
 				read.log("scroll cap", "scroll to group " .. tostring(want.group) .. ": " .. tostring(SCROLL_TRIES)
-					.. " ensureVisible calls, still " .. reason .. " (BUG.md BHP-40, BHP-62, card.tried)")
+					.. " ensureVisible calls, still " .. reason .. " (BHP-40, BHP-62, card.tried)")
 			end
 			if tried.tries > 0 and inList and (why == nil or tried.tries >= max) then
 				if why and tried.retry then capped(why) end
@@ -754,8 +750,8 @@ local function build()
 	end
 	-- the fixed layout's StyleSheet for one widget: size w x h (UI px). A
 	-- Lua StyleSheet takes size only: writing minSize or maxSize raised
-	-- "no writable member" [計測 E-20261130-14, TF3 notes/gui]; a size of
-	-- a Component's StyleSheet took [計測 E-20261130-17], a TabWidget's
+	-- "no writable member" [計測]; a size of
+	-- a Component's StyleSheet took [計測], a TabWidget's
 	-- and a ScrollArea's are not on record [推測]. Made in the body as the
 	-- range discs' are (an e2e switch only); nil and why in info when the
 	-- game gives none
@@ -773,8 +769,8 @@ local function build()
 		return st
 	end
 	-- The legend under the map, worked out once for the map and the bar
-	-- (the bar's second line takes its height from the map, aom-ui's
-	-- answer, spec 3.3, 11.28 14 (c)): its entries (present.legend), their
+	-- (the bar's second line takes its height from the map,
+	-- spec 3.3, 11.28 14 (c)): its entries (present.legend), their
 	-- widths at the font setting's annotation size and the lines they take
 	-- in the bar as wide as the map (section.legendRows). Returns { entries,
 	-- rows, room, width, extra, barW }.
@@ -861,39 +857,77 @@ local function build()
 
 	------------------------------------------------------------------
 	-- a group's card that makes its group the current one on a click in
-	-- its empty part (the user, 2026-11-30: the toggle at the card's top
-	-- left is gone). A button in the card takes its own press and release
+	-- its empty part (the toggle at the card's top left is gone). A button in the card takes its own press and release
 	-- (base's buttons return true for them, builtin.lua:629-649), so they
 	-- come here only from the card's ground, its texts and icons. q.make
 	-- draws the card (a function, so the card is not also a parameter of
 	-- this recipe), q.onPick makes the group current, q.group is its id
 	-- (the mouse trace's).
 	-- Every event the card gets goes to the mouse trace with what the card
-	-- answered (BUG.md BHP-44: the wheel does not scroll the list over a
+	-- answered (BHP-44: the wheel does not scroll the list over a
 	-- card, and whether the wheel reaches the card at all is read there).
 	------------------------------------------------------------------
+	-- The card's left press waiting for its release (spec 11.63): which
+	-- card took it, and whether a stop row's drag started since. Base's
+	-- release carries endsDragAndDrop only from build 40456 on; on an older
+	-- build the release of a drag let go in the card it began in would be a
+	-- click. Kept here, not in a state: setting a state when the row is
+	-- grabbed would draw the card again, and the row with it, which may cut
+	-- the drag. One for all cards: one mouse, one press at a time.
+	local cardPress = { card = nil, dragged = false }
 	local Card = react.RegisterRecipe("BhpCard", function(q)
 		-- the card itself, to tell a release on it from one elsewhere as
 		-- base's ToggleButton does (containsPosition); without it (the unit
 		-- tests' react) every release after a press on the card counts
 		local selfRef = react.useSelfRef and react.useSelfRef() or nil
+		-- which card took the press: its group (kept over a redraw that
+		-- makes the card again), else this card's own token
+		local tokenRef = react.useRef(nil)
+		if tokenRef:get() == nil then tokenRef:set({}) end
+		local key = q.group
+		if key == nil then key = tokenRef:get() end
+		-- why the last release was no click (nil: it was one), for the trace
+		local noClick
 		local function take(evt)
+			noClick = nil
 			local ok, Type = pcall(function() return api.gui.mouse.Event.Type end)
 			if not ok or evt.button ~= 0 then return false end
-			if evt.type == Type.Pressed then return true end
+			if evt.type == Type.Pressed then
+				-- a new press: what an earlier drag left goes (a drag whose
+				-- release never came to a card)
+				cardPress.card, cardPress.dragged = key, false
+				return true
+			end
 			if evt.type == Type.Released then
+				-- any release ends the press, whatever it is taken as
+				local pressedHere, dragged = cardPress.card == key, cardPress.dragged
+				cardPress.card, cardPress.dragged = nil, false
 				-- the release that ends a stop row's drag is no click (spec
 				-- 11.23; gui.d.tl endsDragAndDrop, as base's CheckBox reads
 				-- it, builtin.lua:644): the drag does not pick the group
 				local okE, ends = pcall(function() return evt.endsDragAndDrop end)
-				if okE and ends == true then return true end
+				if okE and ends == true then
+					noClick = "endsDnd"
+					return true
+				end
+				-- a press taken by another card (or none): no click here
+				if not pressedHere then
+					noClick = "noPress"
+					return true
+				end
+				-- a stop row's drag started after the press (a build with no
+				-- endsDragAndDrop): no click either (spec 11.63)
+				if dragged then
+					noClick = "drag"
+					return true
+				end
 				local inside = true
 				if selfRef then
 					pcall(function()
 						inside = selfRef:get():containsPosition(api.type.Vec2i.new(evt.x, evt.y))
 					end)
 				end
-				if inside then q.onPick() end
+				if inside then q.onPick() else noClick = "outside" end
 				return true
 			end
 			return false
@@ -901,8 +935,12 @@ local function build()
 		react.onMouseEvent(guard.wrap("mouse BhpCard", function(evt)
 			local took = take(evt)
 			-- after the answer and guarded on its own: the trace never
-			-- changes what the card takes
-			pcall(mousetrace.mouse, "card", q.group, evt, took)
+			-- changes what the card takes. A release tells whether it was a
+			-- click and why not (spec 11.63: read by the e2e)
+			local extra = nil
+			local okR, isRel = pcall(function() return evt.type == api.gui.mouse.Event.Type.Released end)
+			if took and okR and isRel then extra = { click = noClick == nil, noClick = noClick } end
+			pcall(mousetrace.mouse, "card", q.group, evt, took, extra)
 			return took
 		end, false))
 		local ok, out = guard.call("render BhpCard", function() return root({ q.make() }) end)
@@ -1003,11 +1041,17 @@ local function build()
 		if react.onDragAndDrop then react.onDragAndDrop({
 			grab = guard.wrap("grab BhpStopRow", function()
 				local item = q.grab(function(res, data) return api.gui.DataTransferItem.new(res, data) end)
-				pcall(mousetrace.dnd, "srow", q.group, "grab", { stop = q.stop, ok = item ~= nil })
+				-- cardPress: whether a card's press waits for its release (the
+				-- release then is no click, spec 11.63)
+				pcall(mousetrace.dnd, "srow", q.group, "grab", { stop = q.stop, ok = item ~= nil,
+					cardPress = item ~= nil and cardPress.card ~= nil or nil })
 				-- refused: nil, so no drag starts (base's react.lua:701 returns
 				-- false; {} would still start one, with the grab cursor,
 				-- react.lua:705-718). No part above the row takes a drag
 				if not item then return nil end
+				-- the drag started: the card's release that follows is no
+				-- click (spec 11.63; base's grab runs on DragStarted)
+				cardPress.dragged = true
 				grabbed:set(true)
 				return { item }, nil, rowRef or true
 			end),
@@ -1065,7 +1109,7 @@ local function build()
 	end)
 
 	------------------------------------------------------------------
-	-- a heading with a mouse handler that only records (BUG.md BHP-44's
+	-- a heading with a mouse handler that only records (BHP-44's
 	-- read): it never takes an event, so set beside the cards it tells
 	-- whether a handler that answers false is itself enough to keep the
 	-- wheel from the list (the wheel over the heading scrolls or not), or
@@ -1152,8 +1196,7 @@ local function build()
 	-- rows at its top left (spec 3.9, 11.36). A press, release or double
 	-- click of any button on them is theirs (a button in them takes its
 	-- own first, as base's do), so none reaches the map under them: no
-	-- stop or line picked, no right-click menu, no drag (spec 3.9, bhp's
-	-- 補った点). The map's own handler still gets each one, handled: a
+	-- stop or line picked, no right-click menu, no drag (spec 3.9). The map's own handler still gets each one, handled: a
 	-- press there ends no drag of its own and starts none
 	-- (controls.mapPressHandled), a release ends one begun off the rows
 	-- (controls.mapRelease). The wheel and the moves are left to the map
@@ -1326,12 +1369,12 @@ local function build()
 		end
 		c.roads = { cap = MAX_ROAD_SERIES, lines = #m.roads, pieces = #pieces, drawn = #pieces - dropped,
 			dropped = dropped }
-		-- tram track, as the colour of the street's own line (the user,
-		-- 2026-11-30: the track's state is no longer told at an offset beside the
+		-- tram track, as the colour of the street's own line (the
+		-- track's state is no longer told at an offset beside the
 		-- street): to lay = orange (not drawn since 2026-12-03,
 		-- present.DRAW_TRACK_LAY), failed at a build, + or 入れ替え in this
-		-- window = red; a street whose track wants nothing is not drawn (the
-		-- user, 2026-12-01). No yellow for a built group's streets without
+		-- window = red; a street whose track wants nothing is not drawn.
+		-- No yellow for a built group's streets without
 		-- the catenary since 2026-12-03: + and 入れ替え put it up (spec 3.3,
 		-- 11.12). Under the routes, which run beside the middle
 		-- (ROUTE_OFFSET_PX). Only the tram groups' streets, on the lines tab.
@@ -1353,13 +1396,13 @@ local function build()
 				failed[#failed + 1] = e
 			end
 		end
-		-- red: only the streets a build in this window failed to lay (the
-		-- user, 2026-11-30: a built group nobody touched is not "could not
+		-- red: only the streets a build in this window failed to lay (a
+		-- built group nobody touched is not "could not
 		-- be laid"); a built group's streets without track are no street
 		-- to lay (its build is not run again), drawn as streets
 		for _, f in ipairs(model.trackFailed(m)) do fail(f.street) end
 		-- and the streets without track of a built tram line's cut legs
-		-- (spec 3.3, 11.50; the user, 2026-12-15: show where the track is missing):
+		-- (spec 3.3, 11.50: show where the track is missing):
 		-- the same red, a street that failed too drawn once (as failed)
 		local cut = {}
 		for _, e in ipairs(model.cutStreets(m)) do
@@ -1381,10 +1424,9 @@ local function build()
 		end
 		if m.tab == "stops" then failed, lay, cut = {}, {}, {} end
 		-- the one-way streets that keep a group from a loop both
-		-- ways (spec 11.28: the user's wish), on the lines tab, drawn as the red
+		-- ways (spec 11.28), on the lines tab, drawn as the red
 		-- is, before it; only while the mouse is on the group's 両回りループ
-		-- (the user, 2026-12-09; model.onewayDrawn; any group, the user's
-		-- choice (a))
+		-- (model.onewayDrawn; any group)
 		if m.tab ~= "stops" then
 			local drawn = model.onewayDrawn(m)
 			if #drawn > 0 then
@@ -1415,7 +1457,7 @@ local function build()
 		if present.DRAW_TRACK_LAY then centre(lay, TRACK_PLAN, "lay") end
 		-- the player's bus and tram lines that are no group's: thin grey (the
 		-- mod never touches them), on the lines tab only and along the
-		-- streets they take (spec 11.29 2, the user's choice B;
+		-- streets they take (spec 11.29 2;
 		-- model.otherLineDraws:
 		-- searched once a read, not on a redraw), off the street's middle to
 		-- the lanes' side as the groups' lines (geometry.sideOffset). A leg
@@ -1432,8 +1474,7 @@ local function build()
 		-- same colour when new or changed; a leg with no way on the streets
 		-- (or not asked of the base game yet) is a thin straight one, built
 		-- or not. No dashes: cutting a leg into pieces made a series of
-		-- each (the user, 2026-11-30: dashes cost too much, and agreed to drawing
-		-- them so)
+		-- each, so dashes cost too much
 		-- the current group last: on top of the other groups' routes
 		local order = {}
 		for _, g in ipairs(m.state.groups) do
@@ -1470,7 +1511,7 @@ local function build()
 				local current = g.id == m.state.current
 				-- a built solid leg of a group not the current one: darker,
 				-- the same hue (spec 11.10); its thin see-through legs keep
-				-- the colour (the user: no darker plan lines)
+				-- the colour (no darker plan lines)
 				local solidRGB = current and rgb or present.dim(rgb, present.MAP_COLORS.DIM_OTHER)
 				local width = current and ROUTE_WIDTH or ROUTE_WIDTH_OTHER
 				-- (waypoints removed only: drawn as built, it runs so). A
@@ -1510,7 +1551,7 @@ local function build()
 						-- the alpha as off (only the current group blinks:
 						-- a solid leg and a thin one both 0.95), the width
 						-- the flow command's (wider than off: the blink was
-						-- hard to see, the user 2026-11-30), cut into the
+						-- hard to see), cut into the
 						-- layers' pieces with no gaps: one record for the
 						-- leg, its pieces as pieces of it
 						local lw = solid and fw.solid or fw.faint
@@ -1586,7 +1627,7 @@ local function build()
 			-- is drawn, not the hover: a hover that draws nothing, a pressable
 			-- button's, keeps the lines; review)
 			oneways = table.concat(model.onewayDrawn(m), ","),
-			-- the red of cut track (BUG.md BHP-108): from the live read, a
+			-- the red of cut track (BHP-108): from the live read, a
 			-- cut that went (or came) draws the lines again
 			cut = model.cutKey(m),
 			-- the current group's numbers: a numbered stop has no
@@ -1824,7 +1865,7 @@ local function build()
 			-- layout and on each Chart, made per widget as the range discs'
 			-- are. The legend's second line under the map takes its height
 			-- off the map (extra: 0 or section.LEGEND_ROW2), so the window
-			-- keeps its height (aom-ui's answer, spec 3.3, 11.28 14 (c));
+			-- keeps its height (spec 3.3, 11.28 14 (c));
 			-- the "2" classes are the base's and the free's that much lower
 			local extra = parts == "all" and legendPlan(m).extra or 0
 			if type(m.resize) == "table" then m.resize.legendExtra = extra end
@@ -1847,7 +1888,7 @@ local function build()
 				m.mapSizeDrawn = nil
 			end
 			-- drawn at the size the Chart came out at, not the one asked
-			-- (BUG.md BHP-48: it stretches with the window; the size asked
+			-- (BHP-48: it stretches with the window; the size asked
 			-- until it was measured with a UI scale, resize.mapSize). A new
 			-- height keeps the metres per pixel about the same middle, so a
 			-- larger map shows more round it (the legend's line likewise)
@@ -2066,8 +2107,8 @@ local function build()
 				if byClass then info.clamped = z0.clamped end
 				-- no disc at all while the widest range's (a bus station's
 				-- 175 m) frame is past the widest measured to draw right:
-				-- wider ones came out as ellipses off their marks (BUG.md
-				-- BHP-33, cause not known yet). One test for every disc, so
+				-- wider ones came out as ellipses off their marks
+				-- (BHP-33, cause not known yet). One test for every disc, so
 				-- they all go and come back at the same zoom. The zoom stops
 				-- at this size (controls.maxZoom), so in play only a town too
 				-- small for it at MIN_ZOOM gets here; kept as the safe side.
@@ -2230,7 +2271,7 @@ local function build()
 			-- this map, are not seen in the game yet (docs/e2e.md).
 			-- room: a part as large as the map in each layer. A layout with
 			-- none put its children at the left edge whatever their h and v
-			-- [計測 E-20261130-17, TF3 notes/gui 146]. The layer's gravity -1
+			-- [計測]. The layer's gravity -1
 			-- (bhp.css.lua) is as base has it for its own markers
 			-- (finances.css.lua [ソース]); that base has it there against
 			-- this is a guess [推測: the file gives no reason]
@@ -2270,7 +2311,7 @@ local function build()
 			-- make: a function that makes the mark's node, called only when
 			-- the mark is in view: a node made for a mark off the map and
 			-- not placed was a "Preserved props ... not attached to the
-			-- tree" WARNING every frame (BUG.md BHP-67; zoomed in, most
+			-- tree" WARNING every frame (BHP-67; zoomed in, most
 			-- stops and stations are off the map)
 			-- layer: the one of MAP_LAYERS it goes in
 			-- childKey: the node's own key where it is not the mark's
@@ -2289,9 +2330,9 @@ local function build()
 			end
 			local hubX, hubY = geometry.markAt(hub)
 
-			-- the waypoints of the current group's game lines (the user,
-			-- 2026-12-09: the waypoints in the stop list, to be deleted there,
-			-- and agreed to bhp's marks on the map; model.waypointMarks): each on
+			-- the waypoints of the current group's game lines (the
+			-- waypoints in the stop list, to be deleted there,
+			-- and marks on the map; model.waypointMarks): each on
 			-- the stop list's waypoint badge (base's line editor's
 			-- waypoint: NeutralMedium half clear, line_vehicle_mgmt
 			-- manager_hud_util.tl 67-72), as big as a stop's round mark
@@ -2321,7 +2362,7 @@ local function build()
 			-- A planned mark (a BHP group's not built or changed, spec 3.6
 			-- 11.36: the next build puts it in) has no menu, so no such mark
 			-- and no "右クリック: メニュー" line (spec 11.48: the menu on the
-			-- live ones only, D-20261213-08)
+			-- live ones only)
 			for _, g in ipairs(model.waypointMarkGroups(m)) do
 				for i, mk in ipairs(model.waypointMarks(m, g)) do
 					local name = tostring(model.waypointStopName(m, g, mk) or "")
@@ -2363,10 +2404,10 @@ local function build()
 			end
 
 			-- a stop's mark's tooltip: its name, its range's people, on the
-			-- stops tab the lines that stop there under it (the user: to
+			-- stops tab the lines that stop there under it (to
 			-- tell the trucks' stops from the buses'); an excluded stop a
 			-- game line still stops at says so (lineIn: read so at open,
-			-- the line keeps it after a build too; D-20261130-20 追記 2);
+			-- the line keeps it after a build too);
 			-- last what the mouse does there (spec 11.26 5a)
 			local function markTip(s)
 				local onS = m.tab == "stops"
@@ -2375,13 +2416,13 @@ local function build()
 				local markKind = (s.excluded and "excluded") or ((not onS and not g) and "loose") or "stop"
 				local actKey = present.actionsKey(m.tab, markKind)
 				-- (the stops tab: no range's people, the label the mouse
-				-- shows over the mark has them; D-20261208-06 10 item 8,
-				-- D-20261126-22; what its two numbers are instead, spec
+				-- shows over the mark has them,
+				-- so they are not said twice; what its two numbers are instead, spec
 				-- 11.41 3, not on the ×)
 				local reachKey = present.reachKey(m.tab, s.excluded and "excluded" or "stop")
 				-- (the lines tab: the stops tab's two numbers, the same
 				-- values and "–" while the map was not read, as its label
-				-- shows them; spec 11.41, D-20261211-06)
+				-- shows them; spec 11.41)
 				local reach = nil
 				if reachKey == "BHP_STOP_TIP_TWO" then
 					reach = T(reachKey, { town = present.thousands(s.cap or 0),
@@ -2398,11 +2439,11 @@ local function build()
 			-- one or the other). The text fills its tag and is centred in it
 			-- (bhp.css.lua), so a narrow left-aligned text cannot be cut or
 			-- hidden. Its name is not on the map at all times any more: only
-			-- in the hovered stop's label with its range (spec 11.26 2, the
-			-- user: no name shown all the time, only with the range under the mouse),
-			-- and in its tooltip. A train station is shown but is no hub to choose
-			-- (the user, 2026-11-30): a small grey station icon with no border or
-			-- ground, as a display is drawn (the kit's cannot.md: a border or
+			-- in the hovered stop's label with its range (spec 11.26 2:
+			-- no name shown all the time, only with the range under the mouse),
+			-- and in its tooltip. A train station is shown but is no hub to choose:
+			-- a small grey station icon with no border or
+			-- ground, as a display is drawn (a border or
 			-- a ground makes it look like a button), in the station's
 			-- middle (geometry.markAt). Its tooltip names the station (spec
 			-- 11.6), so it takes the mouse as the hub tag does: a plain Component
@@ -2413,21 +2454,21 @@ local function build()
 			-- manual in-game check (docs/e2e.md), and a left click there
 			-- chooses no line (controls.pickAt leaves the mark's box out,
 			-- spec 11.9). The terminals had a
-			-- square here that made them the hub; they are stops now (the
-			-- user's list of 2026-11-30, A: all alike but the hub),
+			-- square here that made them the hub; they are stops now (all
+			-- alike but the hub),
 			-- drawn with the stops below and made the hub from their menu.
 			-- The train stations' layer is under the stops', so a stop over
-			-- one stays on top and clickable. On both tabs alike (spec 11.29 4, the
-			-- user: the stops tab too): the stops tab took no click on
+			-- one stays on top and clickable. On both tabs alike (spec 11.29 4:
+			-- the stops tab too): the stops tab took no click on
 			-- them either (controls.pickAt chooses nothing there).
 			local function candMark(mk, c)
 				mk.calcX, mk.calcY = c.x, c.y
 				mk.station, mk.choosable = c.kind, controls.hubChoosable(c)
 			end
-			-- The icon inside carries the mark's tooltip too: the user saw no
-			-- station name over the mark (2026-12-09) though the mark had it [計測
-			-- series]. As the number badge's TextView (numberBadge,
-			-- E-20261208-bhp-ui3), the part inside takes the mouse; which one the
+			-- The icon inside carries the mark's tooltip too: no station name
+			-- showed over the mark though the mark had it [計測
+			-- series]. As the number badge's TextView (numberBadge),
+			-- the part inside takes the mouse; which one the
 			-- game gives it is not measured [推測], with the same text on both
 			-- either shows it.
 			local railIcon = section.icon("stations")
@@ -2459,7 +2500,7 @@ local function build()
 				if controls.doubleClickStop(m, id) then p.refresh() end
 			end
 			-- the mouse over a stop's mark, or the hub's (spec 3.3, 11.26 2
-			-- and aom-ui's choice for the hub after E-20261208-bhp-ui1: the
+			-- and, for the hub, after an e2e: the
 			-- hub's marks show its range and its name as every stop's do)
 			-- node: the mark's own key. A click on another group's stop makes
 			-- it a number, another node under the mouse (stopMark): the old
@@ -2522,7 +2563,7 @@ local function build()
 			end
 			-- stops. The stops tab: base's neutral group colour 0 for a
 			-- stop in a group, filled = in the game, white with the colour's
-			-- edge = to place (the user's choice, 2026-11-30: a dark ground
+			-- edge = to place (a dark ground
 			-- in the same colour was hard to tell from the filled one), its
 			-- ground blinking to the edge's colour (bhp.css.lua); the grey
 			-- NeutralMedium for a placed stop in no group (bhp-stop-nogroup,
@@ -2531,8 +2572,8 @@ local function build()
 			-- its colour and size, also one it shares: model.stopGroup), the
 			-- placed stops only (the lines use those), a small grey mark for
 			-- one in no group; no mark of an excluded stop, also one a game line runs
-			-- through (lineIn: the line is drawn through its place), the
-			-- user's wish (the list of 2026-11-30, 4). planned counts the stops tab's
+			-- through (lineIn: the line is drawn through its place), as
+			-- wished. planned counts the stops tab's
 			-- marks of stops to place (the hub's "H" among them), the number Place
 			-- stops shows.
 			local planned = 0
@@ -2550,7 +2591,7 @@ local function build()
 				local cls, size, label, xIcon
 				if s.excluded then
 					-- its × base's window close icon, as the legend's
-					-- (bhp-map-x; aom-ui, U7); the text × where the icon
+					-- (bhp-map-x); the text × where the icon
 					-- cannot be drawn
 					cls, size, label = "bhp-stop, bhp-stop-excluded", 16, "×"
 					xIcon = section.icon("x")
@@ -2743,14 +2784,13 @@ local function build()
 			if hovered or (m.hoverHub and not hubStop) then
 				-- the stop's name and its people in reach as base's person
 				-- icon and the number (spec 11.26 2, 3b: the name shows only
-				-- here, for every stop alike, D-20261130-22 (1); the people
-				-- as the tabs' row shows them; no metres, the user
-				-- 2026-12-03), one label on a ground (the legend mock's
+				-- here, for every stop alike, the hub no different; the
+				-- people as the tabs' row shows them; no metres), one label on a ground (the legend mock's
 				-- .tip) right over the stop's mark, kept inside the map,
 				-- mouse-transparent. Over the range disc's top edge, as
 				-- before, it was some 95 px off its stop and read as another
-				-- stop's name (E-20261208-bhp-ui1, aom-ui's U1-U7 review).
-				-- The hub's tag or H (aom-ui's choice after that e2e): its
+				-- stop's name (the look review).
+				-- The hub's tag or H (as chosen after that e2e): its
 				-- name over the tag, which stays; its stop's people, or the
 				-- name only for a hub with no stop of its own (no range)
 				local isHub = hovered == nil or hovered.id == hubStop
@@ -2771,7 +2811,7 @@ local function build()
 				local num = hovered and present.thousands(hovered.cap or 0) or nil
 				-- the stops tab: the residents by the town's icon and the
 				-- people whose destination is a reached shop or work by
-				-- the industry's (spec 11.41, D-20261211-06), "–" when not
+				-- the industry's (spec 11.41), "–" when not
 				-- read; the lines tab's row hover (11.24) keeps the person
 				-- and the one number
 				local two = onStops and num ~= nil
@@ -2834,7 +2874,7 @@ local function build()
 			-- the weight rows at the map's top left (spec 3.9, 11.36: the
 			-- lines tab, a bus group on "BHP" or a tram group), over the marks
 			-- and under the menus; p.weights draws them (BhpPlanner). Made
-			-- only when shown (a node made and not placed: BUG.md BHP-67)
+			-- only when shown (a node made and not placed: BHP-67)
 			if type(p.weights) == "function" and controls.routeBar(m).rowsShown then
 				layers.weights[1] = builtin.FloatingLayoutChild{ localKey = "weights", h = 0, v = 0,
 					item = OverMap{ make = p.weights } }
@@ -2901,8 +2941,8 @@ local function build()
 	end)
 
 	------------------------------------------------------------------
-	-- the groups: one section per group (the mock the user agreed to,
-	-- 2026-11-29; the measures and icons in section.lua). Its rows:
+	-- the groups: one section per group (the agreed mock;
+	-- the measures and icons in section.lua). Its rows:
 	--   1. the current toggle, the colour, the state, the Line Manager
 	--      button(s) at the right end (always there; not built: disabled)
 	--   2. bus / tram and the three kinds as Segmented Controls, the length
@@ -2910,8 +2950,7 @@ local function build()
 	--      the average occupancy
 	-- then the open lists, and under a line the notes: a short word on
 	-- screen, the sentence it stood for in its tooltip. Pressable things
-	-- have a border or a ground, values (icon + number) neither (guideline
-	-- §15.2).
+	-- have a border or a ground, values (icon + number) neither.
 	------------------------------------------------------------------
 	local A, B, HEAD = "font-scale-annotation", "font-scale-body", "font-scale-headline"
 	-- an icon by its name in section.ICON; nil when it cannot be drawn (the
@@ -2958,7 +2997,7 @@ local function build()
 	-- An item of a ComboBox whose text may be another on the next draw
 	-- (another hub, the first consist bought): with no localKey the box
 	-- kept the old text while the chosen item's place in the list stayed
-	-- the same (BUG.md BHP-96). Base gives such an item a localKey that
+	-- the same (BHP-96). Base gives such an item a localKey that
 	-- changes with the text, "required to trigger re-render with updated
 	-- name" (vehicle_store_window.tl 2097-2101). The value is in it too:
 	-- two items may read the same
@@ -2977,14 +3016,18 @@ local function build()
 	end
 	-- a loop both ways' line row's direction (spec 3.6, 11.39): its icon
 	-- (section.ICON lane_cw, lane_ccw) in a box with the tooltip, or its
-	-- word (bhp-lane, at least LANE_W) where the icon cannot be drawn
-	local function laneHead(r)
+	-- word (bhp-lane, at least LANE_W; as wide as the language's wider
+	-- word, section.laneColumn, so both rows' buttons start at one place)
+	-- where the icon cannot be drawn
+	-- col: the column (section.laneColumn at the font setting's body size)
+	local function laneHead(r, col)
 		local pic = icon("lane_" .. r.lane)
 		if pic then
 			return builtin.Component{ meta = { class = "bhp-lane-icon", tooltip = r.laneTip }, layout = hbox({ pic }, 1) }
 		end
-		return builtin.TextView{ meta = { class = "bhp-text, bhp-lane, " .. B, tooltip = r.laneTip },
-			text = T(r.lane == "cw" and "BHP_SEC_DIR_CW" or "BHP_SEC_DIR_CCW") }
+		col = col or section.LANE_W
+		return builtin.TextView{ meta = { class = "bhp-text, bhp-lane, " .. section.laneClass(col) .. ", " .. B,
+			tooltip = r.laneTip }, text = T(r.lane == "cw" and "BHP_SEC_DIR_CW" or "BHP_SEC_DIR_CCW") }
 	end
 	-- a text with a tooltip (a value's word: no border, it is not pressable)
 	local function tipText(s, class, tooltip, ref)
@@ -2993,7 +3036,7 @@ local function build()
 	-- a button of icons and text (parts in order; a string is a text)
 	-- opts.why: why the button cannot be pressed now (with opts.enabled
 	-- false), its tooltip. The game shows no tooltip on a disabled button
-	-- (TF3 notes/gui [計測 E-20261208-bhp-ui3]; BUG.md BHP-61, BHP-88), so
+	-- ([計測]; BHP-61, BHP-88), so
 	-- such a button is drawn as segment draws a refused one and as base's
 	-- construction menu draws an entry it cannot build (construction.tl
 	-- 335-364 [ソース]): the Button enabled, with the class disabled for
@@ -3056,7 +3099,7 @@ local function build()
 		local ref = canRef and react.useNodeRef() or nil
 		local ok, out = guard.call("render BhpTermButton", function()
 			-- (in a layout: a recipe's root must be one, "Recipe child must be
-			-- a layout", BUG.md BHP-1)
+			-- a layout", BHP-1)
 			return hbox({ smallButton("terminals", "terminal", "T", function()
 				local x, y = nil, nil
 				if ref then
@@ -3088,7 +3131,7 @@ local function build()
 					if type(it.pick) == "function" then it.pick() end
 				end, { class = "bhp-ew, secondary, bhp-term-item", textClass = "bhp-text, " .. A })
 			end
-			-- (in a layout: a recipe's root must be one, BUG.md BHP-1)
+			-- (in a layout: a recipe's root must be one, BHP-1)
 			return hbox({ col(kids, "bhp-term-menu") })
 		end)
 		if not ok then return errorView(out) end
@@ -3118,8 +3161,9 @@ local function build()
 		return out
 	end)
 	terminal.hostRecipe = TermHost
-	-- a Segmented Control (guideline §15.1): one ToggleButtonGroup, its W
-	-- from section.segWidth through the class bhp-seg-<name>
+	-- a Segmented Control: one ToggleButtonGroup, its W
+	-- from section.segWidth through the class bhp-seg-<name> (and for a
+	-- group of section.SEG_BY_LANG, bhp-segw-<w> of the language drawn)
 	-- only: the one value that may be chosen (the others look and are
 	-- disabled, base's ToggleButtonGroup button meta.enabled, as the game
 	-- bar's pause; their tooltip onlyTip), nil: every value
@@ -3132,9 +3176,9 @@ local function build()
 	-- A button that cannot be pressed now (only: the one value allowed, its
 	-- reason onlyTip; blocked: { [value] = reason }) is drawn as base's
 	-- construction menu draws an entry it cannot build (construction/
-	-- construction.tl 335-364 [ソース], KB gui.md): the button stays
+	-- construction.tl 335-364 [ソース]): the button stays
 	-- enabled, so the game shows its tooltip (it shows none on a disabled
-	-- one: BUG.md BHP-61 [計測 E-20261208-bhp-ui3 tip_05]), with the class
+	-- one: BHP-61 [計測]), with the class
 	-- disabled for base's grey (bhp.css.lua), and only its icon or word is
 	-- enabled = false. Pressing it does nothing: onPick is not called. The
 	-- group shows what selected says on every draw, also after such a
@@ -3175,7 +3219,7 @@ local function build()
 			if (content and c.nameTip) or c.headTip then tip = T(c.name or c.label) .. (tip and ("\n" .. tip) or "") end
 			if opt.tips and opt.tips[i] then tip = opt.tips[i] end
 			-- a group of words (option, route): bhp-seg-word centres the
-			-- word on its button (the user, 2026-12-12: "BHP" sat left of the
+			-- word on its button ("BHP" sat left of the
 			-- middle); an icon's group drawn as its word when the icon cannot be
 			-- drawn keeps its look
 			if not content then
@@ -3186,8 +3230,8 @@ local function build()
 			if hover and hover.value == c.value then meta.onMouseOver = hover.fn end
 			local why = nil
 			-- every refused button: its name (the word of its tooltip when it
-			-- can be pressed), then the reason, on two lines (aom-ui's review of
-			-- E-20261208-bhp-ui4: the grey トラム had no name)
+			-- can be pressed), then the reason, on two lines (the grey トラム
+			-- had no name before)
 			-- (the reason: onlyTip, else the value's own tip without its
 			-- name; none: the name alone)
 			if only ~= nil and c.value ~= only then
@@ -3211,7 +3255,12 @@ local function build()
 			if c and refused[i] and opt.onRefused then opt.onRefused(c.value) end
 		end)
 		if press then press[name] = onValueChange end
-		return withRef(ref, builtin.ToggleButtonGroup, { meta = { class = "bhp-seg, bhp-seg-" .. name .. (changed and ", bhp-seg-changed" or "")
+		-- a group whose W follows the language drawn (the route switch): the
+		-- class of its W for this language (bhp.css.lua bhp-segw-<w>; en and
+		-- ja the least W, as in 1.0)
+		local wCls = section.SEG_BY_LANG[name] and (", " .. section.segClass(section.segWidth(name, T))) or ""
+		return withRef(ref, builtin.ToggleButtonGroup, { meta = { class = "bhp-seg, bhp-seg-" .. name .. wCls
+			.. (changed and ", bhp-seg-changed" or "")
 			.. (opt.class and (", " .. opt.class) or "") }, buttons = buttons,
 			selected = section.segIndex(name, current) or 1,
 			onValueChange = onValueChange })
@@ -3236,7 +3285,7 @@ local function build()
 	-- trace: the heading records the mouse (TraceHead, the hub's: BHP-44)
 	-- Each node is made only where it goes into the tree: a node made and
 	-- left out is a "Preserved props ... not attached to the tree" WARNING
-	-- every frame (BUG.md BHP-67; a plain card made before a group's Card
+	-- every frame (BHP-67; a plain card made before a group's Card
 	-- took its place was one per group and draw)
 	local function sectionOf(title, cardChildren, pick, headRef, sectionRef, trace)
 		if pick then
@@ -3272,15 +3321,14 @@ local function build()
 		-- a built group is not built again, so the planner lays no track
 		-- on its streets: it has no "to lay" row (its tooltip says the
 		-- track is laid when the lines are built, which a built group is
-		-- not; mod-keeper, 2026-11-29), and "could not be laid" only after
-		-- a build or + in this window failed to lay some (the user,
-		-- 2026-11-30: a group nobody touched is not that). Else the state
+		-- not), and "could not be laid" only after
+		-- a build or + in this window failed to lay some (a group nobody
+		-- touched is not that). Else the state
 		-- of its lines as the base game's search finds them
 		-- (model.builtTram): no way for trams, and for a consist that needs
 		-- the catenary the streets + and 入れ替え put it up on first (not a
 		-- warning: nothing for the player to do, spec 6.1, 11.12). Track on
-		-- every street says nothing (aom-text's strings_section_20261129.md
-		-- (3)).
+		-- every street says nothing.
 		local nf
 		local bt = st == "built" and model.builtTram(m, g) or nil
 		if bt then
@@ -3336,8 +3384,8 @@ local function build()
 			out[#out + 1] = { T("BHP_SEC_NO_TURN"), T("BHP_NO_TURN", { stop = mt.name or "?" }), true }
 		end
 		-- a built tram group short of trams with no tram depot on its
-		-- line: nothing is built, the player builds one and presses +
-		-- (decision D)
+		-- line: nothing is built (the planner builds no depot), the player
+		-- builds one and presses +
 		if model.noTramDepot(m, g) then
 			out[#out + 1] = { T("BHP_SEC_TRAM_NODEPOT"), T("BHP_TRAM_NODEPOT"), true }
 		end
@@ -3361,7 +3409,7 @@ local function build()
 		-- 3.6 11b 2: the plan's hub stop is a row of such a group's order)
 		local lineHead = model.groupHub(m, g)
 		-- what the list drew, row by row, for the e2e's state (groups[].
-		-- rows, D-20261130-15): kind ("stop", "hub", "turn", "order"), the
+		-- rows): kind ("stop", "hub", "turn", "order"), the
 		-- stop, and what a stop row shows (its excluded tag; filled in by
 		-- the row's own draw, parts below)
 		local drawn = {}
@@ -3379,12 +3427,12 @@ local function build()
 		-- went with 11.26 11a); the hub rows do not move
 		-- noBadge: the row's stop excluded (no badge); hubRow: the plan's hub
 		-- stop as a row (no range, as the hub rows and the hub's marks);
-		-- exclLine: excluded, but the group's game line stops there (lineIn,
-		-- D-20261130-20 追記 2): a grey word 「除外」 right of the name, its
+		-- exclLine: excluded, but the group's game line stops there (lineIn):
+		-- a grey word 「除外」 right of the name, its
 		-- tooltip the map's × says too, and the name wrapped, not cut
 		-- the text sizes at the player's font setting (model.open,
 		-- refreshLive: m.fontScale): the names' room is worked out at the
-		-- sizes drawn (E-20261208-bhp-ui2, en large: an excluded stop's row
+		-- sizes drawn (en large: an excluded stop's row
 		-- ran past the list at the small sizes' estimate)
 		local F = section.fonts(m.fontScale)
 		-- the waiting people's column (spec 3.6 11b, section.waitColumn):
@@ -3418,7 +3466,7 @@ local function build()
 		end
 		local waitTip = T("BHP_TIP_WAIT")
 		-- the waypoints of the group's game line, one row each under the
-		-- row of the stop they follow (spec 3.6, 11.30; the user, 2026-12-09:
+		-- row of the stop they follow (spec 3.6, 11.30:
 		-- folding the waypoints up was harder to read than listing them, so one
 		-- numbered row each right under the stop before them;
 		-- model.waypointListRows): the grip's room, the number on base's neutral
@@ -3433,7 +3481,7 @@ local function build()
 		-- row is no place to drop a stop (controls.dropCheck refuses a
 		-- waypoint's).
 		-- The × on a live row only (on the game's line now and no planned
-		-- row: any group's, D-20261213-08); a BHP group's planned rows
+		-- row: any group's); a BHP group's planned rows
 		-- (spec 3.6 11.36: not built or changed, the next build puts them
 		-- in) have none, their room kept (model.waypointListRows)
 		local wpRows = model.waypointListRows(m, g)
@@ -3471,7 +3519,7 @@ local function build()
 		local function stopRow(num, name, tag, target, stopId, noBadge, hubRow, exclLine, wait)
 			-- the stop: the row's stop, or for a hub row the plan's hub (its
 			-- id as the state's hub.id: a stop's or a station's, docs/e2e.md;
-			-- model.hub's table has no id, BUG.md BHP-59)
+			-- model.hub's table has no id, BHP-59)
 			-- (a group's own first stop heading its list, spec 11.26 11b: that
 			-- stop's id, its candidate's or its station group)
 			local hubId = not stopId and (g.start and type(target) == "table"
@@ -3496,8 +3544,7 @@ local function build()
 			end
 			-- a name on more than one line (or the tags under it): the row's
 			-- parts at its top, by the name's first line, not in its middle
-			-- (bhp.css.lua bhp-srow-top; aom-ui's review of E-20261208-bhp-ui4
-			-- S11b). A one-line row stays centred as before. The waiting
+			-- (bhp.css.lua bhp-srow-top). A one-line row stays centred as before. The waiting
 			-- people's column (wc.width) is in the row, so the name's room
 			-- and its lines are worked out with it: the same layout parts
 			-- draws, made once here for both (the waiting cell is among the
@@ -3505,8 +3552,8 @@ local function build()
 			-- the name and its tags (section.stopRowLayout): on one line
 			-- when the whole name fits beside the tags, else the tags on a
 			-- line of their own under the name, which wraps only past the
-			-- row's room without them (aom-ui's answer to 3bf3ac5 (b));
-			-- never cut (spec 3.6: the user's wish). An excluded stop's row
+			-- row's room without them (the look review of 3bf3ac5 (b));
+			-- never cut (spec 3.6). An excluded stop's row
 			-- (exclLine)
 			-- has the grey word right of the name
 			local word = exclLine and T("BHP_TAG_EXCLUDED") or nil
@@ -3616,8 +3663,8 @@ local function build()
 					end }
 						or builtin.Component{ meta = { class = "bhp-term-none" }, mouseTransparent = true, layout = hbox({}) },
 				}) do kids[#kids + 1] = k end
-				-- no ↑ ↓: a stop moves by a drag only (spec 3.6, 11.26 11a, the
-				-- user: drag and drop only); the e2e's move still calls
+				-- no ↑ ↓: a stop moves by a drag only (spec 3.6, 11.26 11a:
+				-- drag and drop only); the e2e's move still calls
 				-- controls.moveStop
 				return kids
 			end
@@ -3685,7 +3732,7 @@ local function build()
 		end
 		-- the column's cell right of the order row's button, and the
 		-- buttons' room after it (a stop row's locate; no ↑ ↓ since 11a), so the
-		-- total stands under the column (spec 3.6 11b 6 [仮→aom-ui 案])
+		-- total stands under the column (spec 3.6 11b 6, provisional)
 		-- (one part, its own gaps the stop rows' tight one: the order row's
 		-- are wider)
 		local function totalCells()
@@ -3710,7 +3757,7 @@ local function build()
 			for i, s in ipairs(orders[1]) do
 				-- its waiting people in the column (spec 3.6 11b): not read
 				-- (not on the game's line yet) the grey dash alone
-				-- (D-20261208-06 10 item 7)
+				--
 				local tag = s.phys and "" or T("BHP_TAG_PLANNED")
 				stopRow(tostring(nums[s.id] or i), s.name, tags(tag, info.noRoad[s.id]), s, s.id, s.excluded == true,
 					s.id == planStopHub, s.excluded == true and s.lineIn == true, waitOf(i + 1))
@@ -3724,7 +3771,7 @@ local function build()
 					text(T("BHP_SEC_TURN_BACK"), "bhp-text, " .. A) }, "bhp-srow, bhp-srow-tight",
 					T("BHP_SEC_TIP_TURN_BACK"), 4)
 			end
-			-- the order row, whatever the order (the user, 2026-12-09: how "the
+			-- the order row, whatever the order (how "the
 			-- line's order" differs from the automatic one was unclear): whose
 			-- order the list shows (the game's line as it runs, moved by hand
 			-- since, or the recommended one) and one button to the recommended
@@ -3741,7 +3788,7 @@ local function build()
 			local btnText = T("BHP_REORDER")
 			-- on one line when it fits the list, else the button on a
 			-- line of its own under the word, the total kept beside the
-			-- word under the column (section.orderRowLayout, BUG.md
+			-- word under the column (section.orderRowLayout,
 			-- BHP-63: en's large text pushed the total past the list)
 			local lay = section.orderRowLayout(word, btnText, F, wc.total and wc.width or nil)
 			drawn[#drawn + 1] = { kind = "order", order = orderKind, grip = false, total = wr.total, totalText = wc.total,
@@ -3753,7 +3800,7 @@ local function build()
 			end, { enabled = orderKind ~= "auto" and controls.canAutoOrder(m, g.id), tooltip = reorderTip,
 				textClass = "bhp-text, " .. A })
 			-- the game shows no tooltip on a button that cannot be pressed
-			-- (TF3 notes/gui: E-20261208-bhp-ui3 [計測]), so in the
+			-- ([計測]), so in the
 			-- recommended order, where the button is grey, the word carries
 			-- the tooltip that says what the recommended order is
 			local wordTip = orderKind == "auto" and reorderTip or nil
@@ -3793,7 +3840,7 @@ local function build()
 	-- the open vehicle list of a group (k: the line row's, 0 for a group
 	-- with no lines). A row: the name (a button: the vehicle's window,
 	-- controls.openVehicleWindow), the bar, the occupancy, the age at
-	-- the right end (the user, 2026-12-12: the same value as the Line Manager's;
+	-- the right end (the same value as the Line Manager's;
 	-- read.vehicleAge, read by model.refreshLive, not here) and the camera's
 	-- button. The names take what the list's widest occupancy and age leave
 	-- (section.vehNameRoom, the font setting's sizes). What was drawn, for the
@@ -3819,7 +3866,7 @@ local function build()
 		else
 			for i, v in ipairs(vs) do
 				local name = section.fit(v.name, F.body, room)
-				-- a name cut to its room (the large font leaves 40-50)
+				-- a name cut to its room (the large font leaves 28-78)
 				-- says itself in full in the tooltip, so the row can
 				-- still be told for which vehicle it is
 				local winTip = T("BHP_TIP_VEH_WINDOW")
@@ -3829,24 +3876,24 @@ local function build()
 				drawn.rows[i] = { entity = v.entity, name = name, occ = occs[i], age = ages[i],
 					band = model.recordBand(v.occ), nameButton = { class = "secondary", tooltip = winTip } }
 				list[#list + 1] = srow({
-					-- the name opens the vehicle's window (the user, 2026-12-12):
+					-- the name opens the vehicle's window:
 					-- base's secondary frame, as the row's other button, since
-					-- the row holds values (the occupancy's icon and number): the kit's
-					-- cannot.md and the guideline's §15.2 1 want a frame or
-					-- a ground on a pressable thing beside a value, so not
+					-- the row holds values (the occupancy's icon and number): a
+					-- pressable thing beside a value wants a frame or
+					-- a ground, so not
 					-- a link's bare AccentLight word. The e2e's vehwindow
 					-- presses it (m.pressDrawn "vehwin:<entity>")
 					partsButton("vehicle window", { name }, function()
 						controls.openVehicleWindow(react.fireEvent, m, v.entity)
 					end, { tooltip = winTip, textClass = "bhp-text, bhp-vname, bhp-vnamew-" .. room .. ", " .. B,
 						m = m, key = "vehwin:" .. tostring(v.entity) }),
-					-- the occupancy record's ground and bands (the user,
-					-- 2026-12-12; bhp.css.lua bhp-vehbar); no band for an
+					-- the occupancy record's ground and bands
+					-- (bhp.css.lua bhp-vehbar); no band for an
 					-- unknown count
 					builtin.ProgressBar{ meta = { class = vehBarClass(v.occ) },
 						value = math.max(0, math.min(1, (v.occ or 0) / 100)), applyGradient = false },
 					-- the occupancy icon before the numbers, as a line
-					-- row's (the user, 2026-12-12: the occupancy icon as elsewhere, no
+					-- row's (the occupancy icon as elsewhere, no
 					-- 人), a value: no border
 					builtin.Component{ meta = { class = "bhp-value" },
 						layout = hbox({ icon("occupancy", "bhp-vehocc-icon"), text(occs[i], "bhp-text, " .. A) }, 2) },
@@ -3867,7 +3914,7 @@ local function build()
 	end
 
 	-- The occupancy record's field under line row k of a built group (spec
-	-- 11.40 5-9; the mock's 案 A, 3rd version). Its head: one line, the
+	-- 11.40 5-9). Its head: one line, the
 	-- note's sentence (unread: grey "記録を読めません"; off: yellow "記録が止
 	-- まっています…" 【仮】; stale, fresh, none: grey "まだ 1 周していません…")
 	-- or else "記録 {n} 回" (n: model.recordRows' laps). Then per row of
@@ -3948,7 +3995,11 @@ local function build()
 		local keyW = section.recordKeyWidth(px, trip and { goWord, backWord } or nil)
 		local tagW = section.recordTagWidth(px, waitTexts)
 		local per = model.recordLegsPerRow()
-		if not fixed then per = section.recordPerRow(per, keyW, tagW, pctW) end
+		-- (an out-and-back: "折り返し" over one empty column and its room
+		-- too, section.recordTurnNeed: a wider key in some languages leaves
+		-- the legs less)
+		local needW = trip and math.max(pctW, section.recordTurnNeed(section.textWidth(T("BHP_REC_TURN"), px), tagW)) or pctW
+		if not fixed then per = section.recordPerRow(per, keyW, tagW, needW) end
 		local keyCls, tagCls = ", bhp-recw-" .. keyW, ", bhp-recw-" .. tagW
 		-- the leg cells' width, one for the whole field whatever a cell
 		-- holds (BHP-87: a shorter row's shares stood off their bars): what
@@ -3982,7 +4033,7 @@ local function build()
 				layout = hbox({ (numberBadge(label, numbered and rgb or nil, nil, tip)) }, 1) })
 		end
 		-- a leg's bar. The full passes' "{k}/{n}" that stood after it is
-		-- not drawn (the user, 2026-12-12, asked what to read from it: nothing, so
+		-- not drawn (asked what to read from it: nothing, so
 		-- it goes): it led to no action and narrowed the bar at large
 		-- fonts; the record keeps its values (occlog), the e2e's rec too
 		local function barLine(lg, ref)
@@ -4203,7 +4254,7 @@ local function build()
 		local pressOut = {}
 		m.segPressDrawn = m.segPressDrawn or {}
 		m.segPressDrawn[g.id] = pressOut
-		-- the 両回りループ's mouse over (spec 11.28, the user 2026-12-09: the
+		-- the 両回りループ's mouse over (spec 11.28: the
 		-- one-way streets on the map only while the mouse is on it), also
 		-- for the e2e's kindhover
 		local kindHoverFn = guard.wrap("hover kind loop", function(on)
@@ -4231,8 +4282,8 @@ local function build()
 		end, { tooltip = T(m.openStops[g.id] and "BHP_SEC_TIP_STOPS_CLOSE" or "BHP_SEC_TIP_STOPS_OPEN"), ref = R("stops") })
 		-- the name as the heading's font, cut to what the row leaves
 		-- (section.nameRoom: the row stays one line)
-		-- the colour first: base's colour chooser (the user's plan A,
-		-- 2026-12-05: line_react_util.tl LineColorPicker, the colours of
+		-- the colour first: base's colour chooser
+		-- (line_react_util.tl LineColorPicker, the colours of
 		-- base's line window), showing the group's own colour (its line's,
 		-- or the one chosen), not the palette's nearest. A colour chosen
 		-- goes to a built group's lines at once (controls.setColor). No
@@ -4246,7 +4297,7 @@ local function build()
 				-- in the plain square's box (bhp-swatch: its size and
 				-- margin), which the row centres as it centres the plain
 				-- one; the chooser alone was put at the row's top, 6 UI
-				-- above the name (BUG.md BHP-47 [計測]: its node's cy 403.5,
+				-- above the name (BHP-47 [計測]: its node's cy 403.5,
 				-- the plain square's and the name's 409.5)
 				return withRef(R("swatch"), builtin.Component, { meta = { class = "bhp-swatch" }, layout = hbox({
 					builtin.ColorChooserButton{ meta = { class = "bhp-swatch-pick",
@@ -4266,8 +4317,8 @@ local function build()
 				-- a new or changed group's state, then its lines' names in the
 				-- game; a built group's names alone (spec 11.39 9, 2026-12-12)
 				model.nameTip(m, g), R("name")),
-			-- stops at the hub or not (the user's list of 2026-11-30, 6; its
-			-- look the user's of 2026-11-30): the map's HUB tag as a small Button,
+			-- stops at the hub or not:
+			-- the map's HUB tag as a small Button,
 			-- bright while the lines stop at the hub, in base's disabled grey while
 			-- not (bhp-hubbtn-off), pressable in both: a press switches it
 			-- (controls.setNoHub)
@@ -4278,13 +4329,13 @@ local function build()
 				onClick = guard.wrap("click hub stop", function()
 					if controls.setNoHub(m, g.id) then refresh() end
 				end) }),
-			-- bus or tram (the user's decision A: per group, bus by default);
+			-- bus or tram (per group, bus by default);
 			-- a group whose lines run vehicles: only their kind (spec 3.6,
 			-- 11.7; model.modeLock, read again with the live numbers)
 			segment("mode", mode, function(v) if controls.setMode(m, g.id, v) then refresh() end end,
 				model.modeLock(m, g), T("BHP_TIP_MODE_LOCKED"), orange.mode, R("mode"), nil, blockedOut, pressOut),
 			-- the loop both ways grey while the first line runs on a one-way
-			-- street (spec 11.28, D-20261208-10); both loops while the group
+			-- street (spec 11.28); both loops while the group
 			-- is short of stops for one (spec 11.38, BHP-81): model.kindRefused
 			segment("kind", g.kind, function(v) if controls.setKind(m, g.id, v) then refresh() end end,
 				nil, nil, orange.kind, R("kind"), model.kindRefused(m, g),
@@ -4293,9 +4344,9 @@ local function build()
 			stopsButton,
 		}
 		children[#children + 1] = srow(r1, nil, nil, nil, R("row1"))
-		-- 2. the vehicles (spec 3.6, 11.11; the user: the information right, the
+		-- 2. the vehicles (spec 3.6, 11.11: the information right, the
 		-- buttons left). A group with no lines: the planned number with
-		-- - and + (no frequency: spec 11.39, the user: no preview of it is needed).
+		-- - and + (no frequency: spec 11.39, no preview of it is needed).
 		-- A group with lines: a row per line in the game (two both ways, each led
 		-- by its direction): its vehicles, "1 編成増やす", "入れ替え", the Line
 		-- Manager, then its frequency as the base line window has it (11.39) and
@@ -4318,7 +4369,7 @@ local function build()
 				smallButton("vehicles minus", "minus", "-", function() if controls.vehMinus(m, g.id) then refresh() end end,
 					{ enabled = controls.canVehMinus(m, g.id) }),
 				smallButton("vehicles plus", "add", "+", function() if controls.vehPlus(m, g.id) then refresh() end end),
-				-- (no length since spec 11.39 5: the user, 2026-12-11: the km told
+				-- (no length since spec 11.39 5: the km told
 				-- nothing)
 				spacer(),
 			}, "bhp-srow, bhp-srow-tight", nil, 4, R("row2"))
@@ -4330,11 +4381,12 @@ local function build()
 			-- a line row's values go under its buttons when a row's
 			-- estimate is past the card at the font setting's sizes, both
 			-- rows of a loop both ways together (section.lineValuesWrap;
-			-- aom-ui's answer to 9f9967c: by width, not "large only"); what
+			-- the look review of 9f9967c: by width, not "large only"); what
 			-- was drawn, for the e2e's state (groups[].valuesBelow,
 			-- valuesWidth)
 			local lineRows = model.lineRows(m, g)
 			local texts = {}
+			local laneCol = section.laneColumn(T("BHP_SEC_DIR_CW"), T("BHP_SEC_DIR_CCW"), section.fonts(m.fontScale).body)
 			for ri, r in ipairs(lineRows) do
 				-- (the direction's icon, or its word where the icon cannot
 				-- be drawn: laneIcon nil then)
@@ -4342,6 +4394,7 @@ local function build()
 				texts[ri] = {
 					laneIcon = laneIcon and section.icon(laneIcon) and laneIcon or nil,
 					lane = r.lane and T(r.lane == "cw" and "BHP_SEC_DIR_CW" or "BHP_SEC_DIR_CCW") or nil,
+					laneCol = laneCol,
 					vehicles = tostring(r.vehicles),
 					headway = r.frequency,
 					occ = r.occ and (tostring(r.occ) .. "%") or nil,
@@ -4366,19 +4419,19 @@ local function build()
 				local name = model.lineName(m, line)
 				local veh = ORANGE("veh")
 				local row = {
-					-- the direction (spec 3.6, 11.39: the user, 2026-12-11: the
+					-- the direction (spec 3.6, 11.39: the
 					-- directions as icons): the one-way loop's picture, mirrored for
 					-- anticlockwise; its tooltip the direction and the line's name; the
 					-- word as before where the icon cannot be drawn
-					r.lane and laneHead(r) or nil,
+					r.lane and laneHead(r, laneCol) or nil,
 					partsButton("line vehicles", { icon(tram and "tram" or "bus"), text(tostring(r.vehicles), "bhp-text, " .. B .. veh),
 						icon(open and "close" or "open") }, function()
 						if controls.toggleVehicles(m, g.id, k) then refresh() end
 					end, { tooltip = T(open and "BHP_SEC_TIP_VEH_CLOSE" or "BHP_SEC_TIP_VEH_OPEN") }),
-					-- base's own buttons' pictures (manager_window.tl 6534-6535;
-					-- the user: the base game's own pictures for the add button)
+					-- base's own buttons' pictures (manager_window.tl 6534-6535:
+					-- the base game's own pictures for the add button)
 					-- not pressable: grey with the reason in the tooltip, a
-					-- press doing nothing (partsButton's why, BUG.md BHP-88)
+					-- press doing nothing (partsButton's why, BHP-88)
 					partsButton("add consist", { icon("copy", nil, r.add.disabled) or "+" }, function()
 						controls.addConsist(m, buildMod, g.id, k, refresh)
 						refresh()
@@ -4393,7 +4446,7 @@ local function build()
 						controls.openLineManager(react.fireEvent, m, g.id, k)
 					end, { class = "bhp-ew, secondary, bhp-lm",
 						-- the line's name alone, as the game has it (the
-						-- user, 2026-12-12: the line's real name; the icon says
+						-- line's real name; the icon says
 						-- what it opens, as the train station mark's name
 						-- alone, f7d2e54). Not through T: a name holds what
 						-- the player typed ("{n}")
@@ -4407,9 +4460,9 @@ local function build()
 					-- 11.39 10)
 					r.frequency and value("headway", r.frequency, r.frequencyTip or r.frequencyExact) or nil,
 					-- the average occupancy is the button of the line's
-					-- occupancy record (spec 11.40 3, the user 2026-12-11: choice B):
-					-- secondary's frame, as a pressable thing beside values (guideline
-					-- §15.2), the arrow down when closed, up when open; no button with no
+					-- occupancy record (spec 11.40 3):
+					-- secondary's frame, as a pressable thing beside values,
+					-- the arrow down when closed, up when open; no button with no
 					-- share read
 					r.occ and partsButton("line record", { icon("occupancy"), text(tostring(r.occ) .. "%", "bhp-text, " .. B),
 						icon(recOpen and "close" or "open") }, function()
@@ -4419,8 +4472,8 @@ local function build()
 				if valuesBelow then
 					-- a row past the card: the frequency and the
 					-- occupancy on a line of their own, at the right as on
-					-- one line (E-20261208-bhp-ui2, en large: they ran past
-					-- the card's right edge; aom-ui's review)
+					-- one line (en large: they ran past
+					-- the card's right edge)
 					-- (a row with no values, a line with no vehicles: no
 					-- empty line under it)
 					-- (its spacer made only for a line of values: one left
@@ -4492,8 +4545,8 @@ local function build()
 				notes[#notes + 1] = srow({ text(rn.text, "bhp-text, bhp-note, bhp-wrap, " .. A) }, "bhp-srow", rn.tip)
 			end
 		end
-		-- each line's problems in one short row of BHP's (spec 6.1, 11.50;
-		-- the user, 2026-12-15: one kind of warning, BHP's own), the
+		-- each line's problems in one short row of BHP's (spec 6.1, 11.50:
+		-- one kind of warning, BHP's own), the
 		-- base game's long sentence no more; a cut leg's row starts with the
 		-- tram track icon, as "could not be laid" (one row made, BHP-67)
 		local okN, lineNotes = pcall(model.lineNotes, m, g)
@@ -4532,8 +4585,8 @@ local function build()
 			children = { col(cardChildren, "bhp-card") } } }
 	end
 	-- the bottom of a tab, out of its scroll: the tab's lines (rows) and its
-	-- main button. No sentence of what was done last (D-20261208-06 10:
-	-- model.say; a press running shows on its button, a failure in a
+	-- main button. No sentence of what was done last
+	-- (model.say; a press running shows on its button, a failure in a
 	-- dialog), so the height goes to the list above.
 	-- tab: the tab it is the foot of (the e2e's ref, layoutrect)
 	-- after: rows under the main button (the lines tab's consists)
@@ -4550,17 +4603,17 @@ local function build()
 	-- a tab's content: its sections in a ScrollArea, its foot under it.
 	-- No horizontal bar (base's finance table, finances_table.tl:675): the
 	-- sections are as wide as the scroll less its vertical bar's room
-	-- (section.SCROLL_BAR), so nothing is left to scroll sideways (the
-	-- user, 2026-11-30: a horizontal scroll bar showed)
+	-- (section.SCROLL_BAR), so nothing is left to scroll sideways (a
+	-- horizontal scroll bar showed before)
 	-- The column, the scroll and the foot are as tall as the side lets them
-	-- (bhp.css.lua, BUG.md BHP-34, BHP-35): in "cap" and "grow" the column
+	-- (bhp.css.lua, BHP-34, BHP-35): in "cap" and "grow" the column
 	-- and the scroll stretch (bhp-tab, bhp-groups), in the e2e's "fixed" the scroll gets
 	-- its height in a StyleSheet (bhp-groups-fixed). tab: whose body it is
 	-- (the e2e's refs go on the shown tab's only).
 	-- onScroll only counts (m.scrollSeen, the e2e's layoutrect; and the
-	-- mouse trace, to set it beside the wheel's events: BUG.md BHP-44):
+	-- mouse trace, to set it beside the wheel's events: BHP-44):
 	-- whether the wheel reaches the list is read in the player's game with
-	-- no command that changes it (BUG.md BHP-35). base's ScrollAreaParam has onScroll
+	-- no command that changes it (BHP-35). base's ScrollAreaParam has onScroll
 	-- : function(Vec2i, Vec2i), no return (builtin.d.tl:757) [ソース], so the
 	-- engine takes nothing back from it; base itself sets none, and what
 	-- the two vectors hold is not on record [推測]: both are kept as given.
@@ -4628,7 +4681,7 @@ local function build()
 				tipText(T("BHP_STOPS_ADD", { n = add }), "bhp-text, " .. A, T("BHP_TIP_STOPS_ADD")),
 				-- no count of the stops gone from the game (m.gone): the
 				-- words alone did not tell what it meant and the player
-				-- cannot act on it (the user, 2026-12-11); model.sync takes
+				-- cannot act on it; model.sync takes
 				-- them out of the plan silently, the e2e reads m.gone
 			}, nil, nil, 4),
 		}, nil, layRef("head", "stops"))
@@ -4644,7 +4697,7 @@ local function build()
 			-- the name as a stop's in the lines tab's list, at the font
 			-- setting's sizes: never cut with "...", the tag under it when
 			-- the whole name does not fit beside it (section.
-			-- excludedRowLayout; aom-ui's answer to 3bf3ac5 (c), the user's wish);
+			-- excludedRowLayout; the look review of 3bf3ac5 (c));
 			-- what was drawn, for the e2e's state (excludedRows)
 			local F = section.fonts(m.fontScale)
 			local drawn = {}
@@ -4683,7 +4736,7 @@ local function build()
 			cards[#cards + 1] = sectionOf(T("BHP_EXCLUDED", { n = #ex }), rows)
 		end
 		-- while it places: its label is the step (model.say "progress"),
-		-- greyed (D-20261208-06 10)
+		-- greyed
 		local placeLabel = (m.progress and m.progress.button == "place") and m.progress.text or T("BHP_PLACE", { n = add })
 		m.buttonsDrawn = m.buttonsDrawn or {}
 		m.buttonsDrawn.place = { label = placeLabel, enabled = controls.canPlace(m),
@@ -4701,7 +4754,7 @@ local function build()
 	local function hubCard(m, refresh)
 		local hub = model.hub(m)
 		local combo, value = {}, nil
-		-- a train station is no hub to choose (the user, 2026-11-30): not in
+		-- a train station is no hub to choose: not in
 		-- the list, unless it is the hub now (the list's 2 made it one, with
 		-- a street stop beside it), so the list shows the hub it has
 		for i, c in ipairs(m.snap.hubs) do
@@ -4766,14 +4819,13 @@ local function build()
 		end
 		-- keyed: the row "追加する車両" comes and goes over the two, and
 		-- with no key the bus row took the part that was the tram row, its
-		-- text with it (BUG.md BHP-82; base keys against "taking another
+		-- text with it (BHP-82; base keys against "taking another
 		-- child's identity", vehicle_store_window.tl 3205)
 		return srow({ icon(kind), box }, first and "bhp-srow, bhp-consist-row, bhp-consist-first" or "bhp-srow, bhp-consist-row",
 			nil, 2, nil, "consist-" .. kind)
 	end
 
-	-- Whether the lines tab's whole side scrolls (D-20261208-06 e2e のあと
-	-- の直し 5 の 1): an open stop list needs LIST_ROWS_MIN rows under its
+	-- Whether the lines tab's whole side scrolls: an open stop list needs LIST_ROWS_MIN rows under its
 	-- section's top (section.listNeed, the rows over it as groupCard
 	-- counted them), the group list gives the side less the foot
 	-- (section.listRoom; over, under: the foot's rows). The largest need of
@@ -4840,7 +4892,7 @@ local function build()
 		m.relayDrawn = relay
 		-- the loops left out for want of stops (spec 11.38 2, BHP-81): the
 		-- first one's name and reason instead of "変更はありません", every
-		-- one's in the tooltip. The name is not cut (the user: cut names are to be
+		-- one's in the tooltip. The name is not cut (cut names are to be
 		-- avoided, spec 3.4 4): the sentence is short so that 「グループ 12」 fits
 		-- at the large font, also CARD wide (bhp-wide-in; tests/run_game.lua checks
 		-- the sum)
@@ -4853,15 +4905,15 @@ local function build()
 		if blockTip then needTip = needTip and (needTip .. "\n" .. blockTip) or blockTip end
 		local label, tip
 		if m.progress and m.progress.button == "build" then
-			-- a build, + or 入れ替え running: the step, greyed (D-20261208-06
-			-- 10; + and 入れ替え are icons, so their steps show here)
+			-- a build, + or 入れ替え running: the step, greyed (+ and
+			-- 入れ替え are icons, so their steps show here)
 			label = m.progress.text
 		elseif new + rebuild == 0 and needLabel then
 			-- before "作成済み" too (the coordinator, 2026-12-10: right after
 			-- a build the player is told a group was left out)
 			label, tip = needLabel, needTip
 		elseif new + rebuild == 0 and model.builtLabel(m) then
-			-- built: what it cost, until the next change (追記 2 の 2)
+			-- built: what it cost, until the next change
 			label, tip = model.builtLabel(m), T("BHP_TIP_BUILD_NONE")
 		elseif new + rebuild == 0 then
 			label, tip = T("BHP_NOTHING"), T("BHP_TIP_BUILD_NONE")
@@ -4886,7 +4938,7 @@ local function build()
 		-- What was worked out, for the e2e's state (sideScroll)
 		-- not pressable with a reason (no group changed, a group left out):
 		-- grey with it in the tooltip, a press doing nothing (partsButton's
-		-- why, BUG.md BHP-88). While a build, a purchase or the placing
+		-- why, BHP-88). While a build, a purchase or the placing
 		-- runs, disabled as before: its tooltip then would tell the
 		-- reason of the plan, not of the wait
 		local canBuild = controls.canBuild(m)
@@ -4897,8 +4949,8 @@ local function build()
 			refresh()
 		end, { class = inScroll and "bhp-wide, bhp-wide-in, primary" or "bhp-wide, primary", enabled = canBuild,
 			tooltip = tip, why = buildWhy, m = m, key = "build" })
-		-- the consists bought, under the build button (spec 3.5 6; the user: plan
-		-- A, a little below the build button)
+		-- the consists bought, under the build button (spec 3.5 6: a little
+		-- below the build button)
 		local consists = { consistRow(m, "bus", refresh, true, inScroll), consistRow(m, "tram", refresh, false, inScroll) }
 		local footNode = foot(m, rows, buildButton, "lines", consists, inScroll)
 		if inScroll then
@@ -4908,13 +4960,13 @@ local function build()
 		return tabBody(m, cards, footNode, "lines")
 	end
 
-	-- base's tabs, on top and to the left (the guideline's §11.3); the tab
+	-- base's tabs, on top and to the left; the tab
 	-- shown is the model's (m.tab), so a draw keeps it
 	local NORTH = nil
 	pcall(function() NORTH = builtin.type.TabOrientation.North end)
 	-- The coverage and the people at the right end of the tabs' row, on
 	-- both tabs (spec 11.14): shown, not pressable, so no border and no
-	-- ground (the kit's cannot.md "押せるもの"); each with its tooltip,
+	-- ground (a border or a ground reads as pressable); each with its tooltip,
 	-- its name first. The numbers come from one count (model.coverage)
 	local function coverRow(m)
 		local c = model.coverage(m)
@@ -4932,7 +4984,7 @@ local function build()
 				indicator = withRef(ref, builtin.TextView, { meta = { class = "font-scale-tab-widget-indicator" }, text = T(key) }),
 				item = item }
 		end
-		-- as tall as the left column (bhp.css.lua, BUG.md BHP-34, BHP-35):
+		-- as tall as the left column (bhp.css.lua, BHP-34, BHP-35):
 		-- the classes of the layout drawn (lay.classes); the e2e's "fixed"
 		-- gives the side and the tabs their heights in StyleSheets
 		local fixed = lay and lay.side == "fixed"
@@ -4961,7 +5013,7 @@ local function build()
 
 	------------------------------------------------------------------
 	-- the bars over and under the map, for both tabs (spec 11.26 4, 5a, 6;
-	-- the legend mock bhp_legend_mock_20261208, its bars the agreed ones):
+	-- the legend mock's bars, the agreed ones):
 	-- over it the ranges toggle (the stops tab; the lines tab keeps its
 	-- place empty, so nothing moves with the tab) and the zoom at the
 	-- right; under it the legend (swatches and short words, by tab) and
@@ -4973,13 +5025,12 @@ local function build()
 	local function barWidth(m)
 		return type(m.resize) == "table" and m.resize.layout and m.resize.layout.underW or geometry.BASE_WIDTH
 	end
-	-- the lines tab's route bar (spec 3.9, 11.36; the mock
-	-- bhp_routeweight_mock_20261208, its A and B): where the stops tab has
+	-- the lines tab's route bar (spec 3.9, 11.36): where the stops tab has
 	-- the ranges, the current group's colour square and name, then "経路"
 	-- and the switch "標準｜カスタム" (a tram group's too, spec 3.9 11.51: its
 	-- 標準 grey with the reason while controls.routeBar's vanillaBlocked,
 	-- BHP-61's grey button that does nothing). The square
-	-- is a value, not the card's chooser (guideline §15.2: no border or
+	-- is a value, not the card's chooser (no border or
 	-- ground). The name is never cut: past what the bar leaves it, it
 	-- wraps (section.routeNameRoom). While a build runs the switch is
 	-- greyed and does nothing (spec 3.9; model.setRoute refuses it too).
@@ -4990,7 +5041,7 @@ local function build()
 		if not g then return nil end
 		local F = section.fonts(m.fontScale)
 		local routeWord = T("BHP_ROUTE")
-		local switchW = rb.switch and section.routeSwitchWidth({ T("BHP_ROUTE_VANILLA"), T("BHP_ROUTE_BHP") }, F.body)
+		local switchW = rb.switch and section.routeSwitchWidth({ T("BHP_ROUTE_VANILLA"), T("BHP_ROUTE_BHP") }, F.body, T)
 			or nil
 		local room = section.routeNameRoom(barWidth(m), section.textWidth(routeWord, F.annotation), switchW)
 		local lines = section.wrapLines(tostring(g.name or ""), F.annotation, room)
@@ -5086,8 +5137,7 @@ local function build()
 		end
 		return srow({
 			-- One ToggleButton alone: the kit's solo toggle (its border while
-			-- off, guideline §15), the coverage's picture and the word (the
-			-- mapbar mock)
+			-- off), the coverage's picture and the word
 			onStops and builtin.ToggleButton{ meta = { class = "bhp-solo", tooltip = T("BHP_TIP_RANGES") },
 				content = builtin.Component{ layout = hbox({ icon("coverage", "bhp-bar-icon"),
 					text(T("BHP_RANGES"), "bhp-text, " .. A) }, 2) },
@@ -5122,8 +5172,8 @@ local function build()
 			else
 				shownKeys[#shownKeys + 1] = e.key
 				-- the excluded swatch's ×: base's window close icon (the kit's
-				-- symbol_close_18) in the swatch's middle (aom-ui's review of
-				-- E-20261208-bhp-ui2: the text × sat about 4.5 px low, S09);
+				-- symbol_close_18) in the swatch's middle (the
+				-- text × sat about 4.5 px low);
 				-- the dark square stays as agreed
 				local mk = e.icon and icon(e.icon, "bhp-legend-x") or nil
 				if mk then marks[e.key] = { icon = section.icon(e.icon), class = "bhp-legend-x" } end
@@ -5137,7 +5187,7 @@ local function build()
 			end
 		end
 		local undoLabel, redoLabel = planMod.undoLabel(m.history), planMod.redoLabel(m.history)
-		-- Undo / Redo: icons only (the user: with icons), what they take back in
+		-- Undo / Redo: icons only, what they take back in
 		-- the tooltip, base's words in front (base.mo: "もとに戻す", "やり直す";
 		-- spec 3.8)
 		local undoTip = undoLabel and T("BHP_UNDO_WHAT", { what = undoLabel }) or T("BHP_UNDO")
@@ -5153,7 +5203,7 @@ local function build()
 		m.barsDrawn.legendMarks = marks
 		m.barsDrawn.undo = { enabled = canUndo, tooltip = undoTip, icon = section.icon("undo") }
 		m.barsDrawn.redo = { enabled = canRedo, tooltip = redoTip, icon = section.icon("redo") }
-		-- the legend's lines (aom-ui's answer, spec 3.3, 11.28 14 (c)):
+		-- the legend's lines (spec 3.3, 11.28 14 (c)):
 		-- what does not fit beside Undo / Redo goes on a second line under
 		-- the first, Undo / Redo stay at the first's right
 		local first, second, row2Keys = {}, {}, {}
@@ -5275,7 +5325,7 @@ local function build()
 		-- nothing would cost frame time with many streets, so model.liveDraw
 		-- says when one is due: at once for what is in liveSig (the map's
 		-- stop numbers too, spec 11.45) and an open list, every 10 s at most
-		-- for the line rows' frequency and occupancy alone (BUG.md BHP-116)
+		-- for the line rows' frequency and occupancy alone (BHP-116)
 		react.onStepTimer(guard.wrap("step BhpPlanner", function()
 			if not (cur:get() and cur:get().m) then return end
 			-- not while a stop row is dragged (spec 11.23): an open stop list
@@ -5308,12 +5358,12 @@ local function build()
 				local win = resizeMod.windowPx(bridge.env.sizeById(WINDOW_ID), bridge.env.viewport())
 				-- each reason once a window (read.log writes a key once a
 				-- session: keyed "resize" alone, a failure after the first
-				-- window's was never written, E-20261205-bhp-ceb9); the open's
+				-- window's was never written); the open's
 				-- serial, as the same e2e again gives the same text
 				local function log(msg)
 					read.log("resize " .. tostring(opened.serial) .. " " .. tostring(msg), msg, "debug")
 				end
-				-- the map's Chart now and its measure again (BUG.md BHP-48:
+				-- the map's Chart now and its measure again (BHP-48:
 				-- the Chart stretches with the window's edge with no draw;
 				-- the map's step then draws at the size measured)
 				local function chartNow() return bridge.chartNow(lm) end
@@ -5343,7 +5393,7 @@ local function build()
 		-- the window's own Lua time, without the map's (its recipe draws
 		-- after this body), for the e2e state: a drag draws the map only
 		local watch = stopwatch()
-		-- the side's layout (controls.layout, BUG.md BHP-34) and this draw's
+		-- the side's layout (controls.layout, BHP-34) and this draw's
 		-- refs for the parts below; what was drawn, for layoutrect
 		local lo = controls.layout()
 		-- the size laid out (resize.lua; the base's until the window grows)
@@ -5406,7 +5456,7 @@ local function build()
 	-- whose section this opens, stands at the right edge, so the planner
 	-- goes to the left edge, middle height (0 / 0.5, anchor { 0, 0.5 }):
 	-- with 0.5 and the default top-left anchor its left edge sat at the
-	-- centre and its right part under the town window (e2e E-20261127-06).
+	-- centre and its right part under the town window.
 	-- autoFocusOnBecomingVisible: as base's vehicle store opened from an
 	-- entity window, so that where they still overlap (a high UI scale on
 	-- a narrow screen) the planner, not the town window that was clicked,
@@ -5416,7 +5466,7 @@ local function build()
 		diag.mark("body BhpWindow start")
 		-- the unit tests hand an open over as params; the game, { serial }
 		local c = (type(p) == "table" and p.opened) and p or current or {}
-		-- the window's own node for the e2e's layoutrect (BUG.md BHP-35: did
+		-- the window's own node for the e2e's layoutrect (BHP-35: did
 		-- the window reach its maxSize). A hook, so made on every draw, the
 		-- error window's too; base's wrapper recipes of builtin.Window use
 		-- hooks (useRef, useState: construction.tl:3083, context_helper_
@@ -5449,7 +5499,7 @@ local function build()
 			end), "BhpWindow:moved")
 		end)
 		-- which of build 40456's fields this build's WindowParam takes
-		-- (BUG.md BHP-99: 40444 takes neither, and one it does not take
+		-- (BHP-99: 40444 takes neither, and one it does not take
 		-- fails the whole window). Asked once a Lua state, at the first draw
 		local caps = windowMove.caps(function() return api.gui.react.params.builtin.Window end,
 			function(msg) read.log("windowcaps", msg, "warn") end)
@@ -5501,7 +5551,7 @@ local function build()
 			opened.m = m
 			m.resize = resizeMod.new()
 			-- the loops through the hub turned to start there and written
-			-- back to the game (spec 11.26 11b, D-20261208-06 追記 3). The
+			-- back to the game (spec 11.26 11b). The
 			-- game answers in a later frame: the window drawn by then
 			-- (the bridge's planner) is drawn again
 			guard.call("rotate " .. tostring(town), model.rotateLoops, m, buildMod, function()

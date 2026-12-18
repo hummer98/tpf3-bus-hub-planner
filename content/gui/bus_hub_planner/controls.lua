@@ -22,8 +22,8 @@ local controls = {}
 
 -- What the last click on the map chose, for the e2e's state (lastPick,
 -- read only, also in the player's own game): clicks and drags cannot be
--- sent by a tool, so the user's own clicks are read to see whether the
--- line clicks land (spec 11.9, D-20261130-15). rec: { via ("stop": a
+-- sent by a tool, so the player's own clicks are read to see whether the
+-- line clicks land (spec 11.9). rec: { via ("stop": a
 -- stop's mark; "mouse": a press on the map; "pick": the e2e's pick),
 -- stop, screen = {x, y} (screen px), map = {px, py} (map px), world =
 -- {x, y} (metres), group (chosen; nil: none), why, distPx (to the nearest
@@ -42,7 +42,7 @@ end
 -- the window drew again (m.scrollTo, ui.lua scrollToCurrent): when the map
 -- made the group current (a stop's or a line's click, a new group made
 -- there; spec 11.9), not on a click on a section, which is in view.
--- now: at once, with no draw first (the e2e's scrollto, BUG.md BHP-40).
+-- now: at once, with no draw first (the e2e's scrollto, BHP-40).
 local function askScroll(m, gid, now)
 	local at = m.plannerDraws or 0
 	if now then at = at - 1 end
@@ -52,7 +52,7 @@ controls.askScroll = askScroll
 
 -- Whether the list's scroll to a section is called again on the frames
 -- after, until the section lies within the list (ui.lua scrollToCurrent,
--- BUG.md BHP-40: after a double click's new group one call moved the list
+-- BHP-40: after a double click's new group one call moved the list
 -- only as far as the section before it). Off: the one call of before, so
 -- the e2e can show the fault and what the calls again change.
 local SCROLL_RETRY = true
@@ -110,9 +110,9 @@ end
 
 -- A click on a stop (its mark's button). The stops tab: nothing (spec
 -- 11.13's B, back by 11.42: the stop info that took this click is taken
--- down, D-20261211-05); the click is still written in lastPick, the place the
--- user's own clicks are read from. Excluding and putting back stay the
--- menu's. The lines tab (spec 11.9, the user 2026-12-03): chooses the group
+-- down); the click is still written in lastPick, the place the
+-- player's own clicks are read from. Excluding and putting back stay the
+-- menu's. The lines tab (spec 11.9): chooses the group
 -- the stop is in as the current one, the plan unchanged and no Undo step; a
 -- stop of two groups (two game lines stop there) goes round them
 -- (plan.cycleGroup). Nothing for a stop in no group, the hub's, one not
@@ -172,10 +172,10 @@ end
 -- the map's mouse: a drag of the map, a click on a line (spec 11.9)
 ------------------------------------------------------------------------
 
--- The button that drags the map: "right", as base's own map (the user,
--- 2026-12-03: the base map pans with the right button). The e2e's panbutton
+-- The button that drags the map: "right", as base's own map (the base
+-- map pans with the right button). The e2e's panbutton
 -- puts it back to "left" in a game without a new build, should the right
--- button's moves not reach the map (TF3 notes has no record of them [推測]);
+-- button's moves not reach the map (no record of them [推測]);
 -- for every planner of this Lua state, in no save, "right" when the UI loads
 -- again. With "left" a press and release without a move is still a click.
 controls.BUTTONS = { left = 0, right = 2 }
@@ -431,7 +431,7 @@ end
 
 -- The right button on a stop. On the lines tab, not on an excluded stop
 -- or one not placed yet (as a click there does nothing), except an
--- excluded terminal: it may still be made the hub (the user, 2026-11-30).
+-- excluded terminal: it may still be made the hub.
 function controls.openMenu(m, id)
 	local s = planMod.stop(m.state, id)
 	if not s then return false end
@@ -451,11 +451,11 @@ function controls.closeMenu(m)
 end
 
 -- The mouse on or off a waypoint row of a group's stop list (spec 3.6,
--- 11.30, bhp's 補った点 6): its mark on the map lit (m.wpHover = { group,
+-- 11.30): its mark on the map lit (m.wpHover = { group,
 -- wp, token }: model.waypointMarks' hot), the stop's range, the ground
 -- circle and the map left as they are (m.hover is not touched). Only the
 -- current group's marks are drawn (model.waypointMarkGroups), so a row of
--- another group's list lights nothing (bhp's choice). token: the row's
+-- another group's list lights nothing. token: the row's
 -- part (ui.lua BhpWpRow): an old part's Exited after its new part's
 -- Entered leaves it lit, as the stop rows' (controls.rowHover).
 -- Returns whether what the map draws changed.
@@ -477,14 +477,14 @@ function controls.wpRowHover(m, gid, wk, on, token)
 	return true
 end
 
--- The right button on a waypoint's mark on the lines tab's map (the user,
--- 2026-12-09: the waypoints shown and removed; agreed to bhp's marks on
--- the map): its menu by the mark (m.wpMenu = { group, wp, line,
+-- The right button on a waypoint's mark on the lines tab's map (the
+-- waypoints are shown and removed there, as marks on the map): its menu
+-- by the mark (m.wpMenu = { group, wp, line,
 -- visit, q }), sel the mark (model.waypointMarks' entry, or { line, visit,
 -- q, wp }): that waypoint, not the first of its key (an out-and-back's way
 -- back has the same key, spec 11.48). Only on a mark drawn now whose menu
--- has an entry besides closing it (a live one, any group's: spec 11.48,
--- D-20261213-08). Returns whether the menu opened.
+-- has an entry besides closing it (a live one, any group's: spec 11.48).
+-- Returns whether the menu opened.
 function controls.openWpMenu(m, gid, sel)
 	local items = controls.wpMenuItems(m, gid, sel)
 	if #items < 2 then return false end
@@ -498,8 +498,7 @@ end
 -- waypoint off the game's line at once, model.dropWaypoint with buildMod
 -- and refresh, spec 11.48) on a live mark (on the game's line now, no
 -- planned one) of a group the map marks (model.waypointMarkGroups), any
--- route (the user, 2026-12-13, D-20261213-08 = A, in place of 11.36's
--- question 1); "close".
+-- route (in place of 11.36's question 1); "close".
 function controls.wpMenuItems(m, gid, sel, buildMod, refresh)
 	if gid == nil and m.wpMenu then gid, sel = m.wpMenu.group, m.wpMenu end
 	local g = gid ~= nil and planMod.group(m.state, gid) or nil
@@ -564,14 +563,14 @@ function controls.menuItems(m, stopId)
 	-- first: putting a stop into the current group is this entry's now,
 	-- not a click's (spec 11.9). Shown unless the stop is in the current
 	-- group alone (plan.canJoin); a stop of other groups too leaves them
-	-- ("入れる" moves it, the user's agreement of 2026-12-03). "Work on its
+	-- ("入れる" moves it). "Work on its
 	-- group" is gone: a click on the stop does that
 	if planMod.canJoin(m.state, s.id) then
 		item("join", T("BHP_MENU_JOIN", { group = planMod.group(m.state, m.state.current).name }),
 			function() model.join(m, s.id) end)
 	end
 	-- excluding is the stops tab's (it is for the coverage plan); here the
-	-- stop only leaves the current group (the user 2026-12-08, spec 3.3).
+	-- stop only leaves the current group (spec 3.3).
 	-- Shown only for a stop of the current group (plan.canLeave)
 	if planMod.canLeave(m.state, s.id) then
 		item("leave", T("BHP_MENU_LEAVE"), function() model.leave(m, s.id) end)
@@ -608,7 +607,7 @@ function controls.pickHub(m, candId)
 end
 
 -- Whether a hub candidate can be chosen as the hub: not a train station
--- (the user, 2026-11-30: shown on the map, not a hub to choose; the hub
+-- (shown on the map, not a hub to choose; the hub
 -- list leaves them out too).
 function controls.hubChoosable(c)
 	return type(c) == "table" and c.kind ~= "rail"
@@ -642,8 +641,8 @@ function controls.setRanges(m, on)
 	return true
 end
 
--- The placement options can be chosen again with lines in the game too
--- (D-20261129-25): the stops of the game stay, the new ones join no group.
+-- The placement options can be chosen again with lines in the game too:
+-- the stops of the game stay, the new ones join no group.
 function controls.canChooseOption(m)
 	return not model.isBusy(m)
 end
@@ -822,7 +821,7 @@ end
 -- Opening a group's stop list also asks the list to scroll to its section
 -- once it is drawn (askScroll, as the e2e's scrollto): with the large font
 -- and the rows above it the list opened below the visible part, not one
--- row seen (E-20261208-bhp-ui4 S11). Scrolling to it does not depend on
+-- row seen (an e2e, S11). Scrolling to it does not depend on
 -- the font or the number of rows, which an estimate of the room would.
 -- Closing asks nothing.
 function controls.toggleStops(m, gid)
@@ -867,7 +866,7 @@ controls.DND_RES_BORROWED = "::/gui/menu/dnd_mod_order.res"
 
 -- What the drags did while the window is open (the e2e's state.dnd, read
 -- only, also in the player's own game: a drag cannot be sent by a tool,
--- so the user's own drags tell where it stopped, D-20261130-15). Kept on
+-- so the player's own drags tell where it stopped). Kept on
 -- the window's model, not in the plan: not saved, not in the Undo history.
 -- grabs: rows taken; drops: drops that moved a stop; refused: grabs and
 -- drops the planner said no to; held: the live redraws held back while a
@@ -1040,7 +1039,7 @@ end
 -- What the rows' mouse did while the window is open (the e2e's
 -- state.rowHover, read only, also in the player's own game: a redraw makes
 -- the rows again, and whether that sends them Entered again and again is
--- read here, D-20261130-15). enter, leave: the mouse's Entered and Exited
+-- read here). enter, leave: the mouse's Entered and Exited
 -- (and the e2e's rowhover); held: those while a stop row was dragged;
 -- last: the last row entered { group, stop }. On the window's model: not
 -- saved, not in the Undo history.
@@ -1235,12 +1234,12 @@ function controls.rowHoverRead(m)
 end
 
 ------------------------------------------------------------------------
--- the mouse over a group's 両回りループ (spec 11.28, the user 2026-12-09)
+-- the mouse over a group's 両回りループ (spec 11.28)
 ------------------------------------------------------------------------
 
 -- The count of the button's hover while the window is open (the e2e's
--- state.onewayHover, read only, also in the player's own game,
--- D-20261130-15): whether a redraw sends the button its hover again and
+-- state.onewayHover, read only, also in the player's own game): whether
+-- a redraw sends the button its hover again and
 -- again is read here. On the window's model: not saved, not in the Undo
 -- history.
 local function kindHoverOf(m)
@@ -1358,8 +1357,8 @@ function controls.openLineManager(fireEvent, m, gid, k)
 	return true
 end
 
--- A stop row's terminal button (spec 3.6, 11.47 stage 2; the plan
--- bhp_terminal_button_plan_20261213 §4): the row's stop on group gid's
+-- A stop row's terminal button (spec 3.6, 11.47 stage 2): the row's stop
+-- on group gid's
 -- game line now (terminal.row; stop: a stop id or "hub"). One stop there:
 -- base's Select Terminals for it at x, y (the button's bottom left, shares
 -- of the screen). Two or more (a loop both ways, an out-and-back's way
@@ -1420,14 +1419,14 @@ function controls.terminalPress(m, gid, stop, visit, x, y)
 end
 
 -- A vehicle row's name (spec 2026-12-12): the vehicle's own
--- window, as base opens an entity's (selectEntity, TF3 notes/gui: stack
+-- window, as base opens an entity's (selectEntity: stack
 -- true keeps the other windows, the planner among them). fireEvent:
 -- react.fireEvent. Kept for the e2e (m.lastVehWindow: entity, ok, why,
 -- seq, fireType); a failure is a warn (read.log: the trace, the save
 -- data's errors, the log). Returns whether it was sent.
 --
 -- fireEvent is only refused when nil, not when it is no Lua function
--- (BUG.md BHP-89: in build 40460 a type check for "function" refused
+-- (BHP-89: in build 40460 a type check for "function" refused
 -- react.fireEvent, which is api.gui.react.fireEvent, a value bound by the
 -- game: it may be callable without being one). The call itself, in a
 -- pcall, says whether it can be called; fireType keeps the value's type
@@ -1447,7 +1446,7 @@ function controls.openVehicleWindow(fireEvent, m, entity)
 	end
 	m.lastVehWindow = { entity = entity, ok = ok == true, why = why, seq = seq, fireType = fireType }
 	if not ok then
-		-- the logging policy's warn (D-20261209-14) through read.log: in the
+		-- the logging policy's warn through read.log: in the
 		-- trace, in the save data's errors (diag) and one log line; the
 		-- same failure on the same vehicle again only counts in the trace
 		pcall(read.log, "ui.vehwindow:" .. tostring(entity) .. ":" .. fireType .. ":" .. tostring(why),
@@ -1548,11 +1547,11 @@ function controls.setCalib(on)
 end
 
 ------------------------------------------------------------------------
--- the side column's height (the e2e's layout, BUG.md BHP-34)
+-- the side column's height (the e2e's layout, BHP-34)
 ------------------------------------------------------------------------
 
 -- side "cap" (the play's: the side is the left column's height and the
--- group list scrolls in it, BUG.md BHP-35), "grow" (BHP-34's 9369598: no
+-- group list scrolls in it, BHP-35), "grow" (BHP-34's 9369598: no
 -- height, the side stretches, and grows with the cards) or "fixed"
 -- (heights in UI px: max for the side and the tabs, scroll for the group
 -- list; nil takes section.fixedHeights' guess). The others are tried in a
@@ -1692,7 +1691,7 @@ local function packed(...)
 	return { n = select("#", ...), ... }
 end
 -- t[i] .. t[j]: not table.unpack, which ignores i and j in the game's GUI
--- Lua (BUG.md IWB-1)
+-- Lua (IWB-1)
 local function unpacked(t, i, j)
 	if i > j then return end
 	return t[i], unpacked(t, i + 1, j)

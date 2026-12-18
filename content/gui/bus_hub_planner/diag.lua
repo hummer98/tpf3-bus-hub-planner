@@ -1,6 +1,6 @@
 -- Bus Hub Planner: what the e2e reads when the UI reloads before any log
 -- line comes out (BHP-1), and the failures of the player's own game (the
--- logging policy, D-20261209-14: a failure is kept in the save data, as a
+-- logging policy: a failure is kept in the save data, as a
 -- failed recipe takes the Lua state and its record with it). Two lists,
 -- kept in this Lua state and written to the GUI save data (DIAG_KEY) from
 -- the main thread:
@@ -17,7 +17,7 @@
 -- that its MAX_LOGS holds past a UI reload too (a reload starts a new Lua
 -- state, and the count kept in guard.lua alone went back to 0).
 --
--- When it is written (the user's choice A, 2026-12-09: on a failure and at
+-- When it is written (on a failure and at
 -- the end of a build only, the newest 50): with no remote probe (the player's
 -- game) only when a new failure came (the next poll of the bridge, a
 -- quarter second) and at the end of a build (flush("build")); never for a
@@ -25,12 +25,12 @@
 -- the remote probe as before (the marks, the repeats every REPEAT_GAP).
 --
 -- Why not print alone: a failed react step reloads the UI, and no [BHP]
--- line reached stdout.txt in two e2e runs (BUG.md BHP-1); whether print
+-- line reached stdout.txt in two e2e runs (BHP-1); whether print
 -- from the react state reaches the log at all is not known.
 --
 -- Pure Lua; no game calls here. mark() and error() may run in a recipe
--- body (a worker thread, where api.gui crashes the game: remote probe
--- KNOWN_BEHAVIOR.md), so they only touch the lists and os.time. flush()
+-- body (a worker thread, where api.gui crashes the game), so they only
+-- touch the lists and os.time. flush()
 -- calls env.setData and runs only on the main thread (the bridge's poll, a
 -- join, ui.open). What a failed step recorded in a body is lost when the
 -- step takes the Lua state with it; the marks written before (ui.open)
@@ -39,7 +39,7 @@ local diag = {}
 
 diag.KEY = "hummer_bus_hub_planner.e2e.diag"
 diag.VERSION = 1
-diag.ERRORS_KEPT = 50       -- failures (errors and warns), the user's 50
+diag.ERRORS_KEPT = 50       -- failures (errors and warns), the newest 50
 diag.MARKS_KEPT = 40
 diag.BOOTS_KEPT = 5
 diag.TEXT_MAX = 300          -- characters of an error's first line or a mark's detail

@@ -31,7 +31,7 @@ local function build()
 				-- the planner's text buttons' classes (ui.lua partsButton): base's
 				-- card button with secondary's border, so it reads as pressable
 				-- on the card's ground; "bhp-button" had no style and drew no
-				-- border (guideline §15.2)
+				-- border (a pressable thing has a border)
 				builtin.Button{
 					meta = { class = "bhp-ew, secondary" },
 					content = builtin.TextView{ meta = { class = "font-scale-body" }, text = T("BHP_OPEN") },

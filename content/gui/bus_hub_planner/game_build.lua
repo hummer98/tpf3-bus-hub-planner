@@ -27,7 +27,7 @@ local lanesMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/lanes.lua
 local build = {}
 
 -- A failure on the way of a build that it goes on from as before (the
--- logging policy, D-20261209-14: warn): one entry in the record and in
+-- logging policy: warn): one entry in the record and in
 -- diag (the save data), one log line a key. key: the place; what: what it
 -- was doing; data: the ids it was about; got: what came back (the error).
 local function failed(key, what, data, got)
@@ -515,8 +515,7 @@ end
 -- none, or nil when the game has no LaneConnection type to make one with.
 -- withRoad comes from the way (track.tramJoins): true where one lane
 -- carries no road vehicle, as the game's own join to tram_new has it (with
--- withRoad false the game made no edge through the node,
--- E-20261209-bhp-tp5).
+-- withRoad false the game made no edge through the node, in an e2e).
 local function tramOnly(j)
 	local ok, c = pcall(function() return api.type.LaneConnection.new() end)
 	if not ok or not c then return nil end
@@ -688,7 +687,7 @@ end
 build._answerOf = answerOf
 
 -- What a street laid again became (replaceSegment gives the new piece a
--- new edge id between the same two nodes, TF3 notes/construction; the
+-- new edge id between the same two nodes; the
 -- laytrack of the e2e, build.layTrackOn, finds it the same way): the
 -- edge between n0 and n1 now, and where it was read. The answer's own
 -- entities first (the callback's third value; base's callback form is
@@ -1234,7 +1233,7 @@ end
 -- loads, the waiting times, the stop config and the waypoints after it, as
 -- the line manager left them. A field that cannot be read keeps BHP's
 -- value. The waypoints are copied one by one into a list (the form the
--- e2e wrote back, E-20261208-bhp-rotate (b)) with their tags, which stay
+-- e2e wrote back) with their tags, which stay
 -- one per line as the old line had them.
 -- Whether the player removed this one waypoint on the map (drop: makeLine's
 -- opts.drop, plan.waypointKey's keys; group: the station group of the
@@ -1281,7 +1280,7 @@ end
 
 -- The lanes of a street's transport network as oneway.oppositeLane takes
 -- them: { {index (0-based), from, to (conns[1], conns[2] node entities: a
--- lane runs conns[1] -> conns[2], TF3ナレッジ routing.md), modes, offset
+-- lane runs conns[1] -> conns[2]), modes, offset
 -- (geometry.params.offset)} }; {} when the street has none to read.
 function build.streetLanes(entity)
 	local out = {}
@@ -1319,11 +1318,11 @@ local function wantModes(kind, M)
 	return { M.BUS }
 end
 
--- A waypoint moved to the lane of its street the other way (spec 11.28,
--- D-20261208-10: the waypoint goes to the opposite lane), its tag kept
+-- A waypoint moved to the lane of its street the other way (spec 11.28:
+-- the waypoint goes to the opposite lane), its tag kept
 -- (unique on the line as it was). nil when it stays as it is: no lane the
--- other way (a one-way street: kept on its lane, bhp's choice after the user
--- asked why it would have to be removed), a waypoint with no edgePos, or one
+-- other way (a one-way street: kept on its lane rather than removed), a
+-- waypoint with no edgePos, or one
 -- not read. lanesOf: entity -> lanes, kept for one line.
 local function flipWaypoint(w, want, lanesOf)
 	local ok, nw = pcall(function()
@@ -1357,8 +1356,8 @@ local function plainWaypoint(w)
 end
 build._plainWaypoint = plainWaypoint
 
--- The waypoints each stop of a BHP group's line gets (spec 4.5 1・4, 11.36,
--- D-20261208-08 追記 3 の (1)): wp = { mode = "replace", legs = { [i] = {
+-- The waypoints each stop of a BHP group's line gets (spec 4.5 1・4,
+-- 11.36): wp = { mode = "replace", legs = { [i] = {
 -- waypoints = { {entity, lane, param} } } } } (leg i runs from stop i to
 -- the next: its waypoints go after stop i, engine.d.tl Line.Stop) or {
 -- mode = "clear" } (none on any stop: a bus group back to Vanilla from
@@ -1387,7 +1386,7 @@ local function bhpPlaced(wp, n)
 end
 
 -- A new waypoint of the game on a street edge's lane (tag -1: the game
--- gives each of the line's a tag of its own, E-20261208-route-hub 3).
+-- gives each of the line's a tag of its own).
 local function newWaypoint(p)
 	local x = api.type.Waypoint.new()
 	local e = api.type.EdgePos.new()
@@ -1398,9 +1397,9 @@ local function newWaypoint(p)
 	return x
 end
 
--- The platform of a BHP group's hub stop (spec 4.5 5, 5.7 4, 11.36,
--- D-20261208-08 追記 4: "BHP が選ぶ", the exception of 追記 7 for this stop
--- only): h = model.buildWaypoints' hub ({ node: the vehicle node's key of
+-- The platform of a BHP group's hub stop (spec 4.5 5, 5.7 4, 11.36: BHP
+-- picks it, for this stop only): h = model.buildWaypoints' hub ({ node:
+-- the vehicle node's key of
 -- the platform picked, same: the keys of the platforms of the same way,
 -- nil when not told; how }). The station group's stations and terminals
 -- are read and the one whose vehicleNodeId is h.node is the stop's
@@ -1458,8 +1457,8 @@ function build.hubPlatform(group, h, kind, M)
 end
 
 -- The platform of a stop of a BHP group that is not its paired hub (spec
--- 4.5 5b, 11.37, D-20261210-07: BHP sets the platform, 追記 1: at a bus
--- terminal that is not the hub too, with no other platform): p =
+-- 4.5 5b, 11.37: BHP sets the platform, also at a bus terminal that is
+-- not the hub, with no other platform): p =
 -- model.stopPlatforms' entry ({ node: the vehicle node's key where its BHP
 -- way arrives, alts: "station" or "none" }). The platform is found by its
 -- node among the group's stations' terminals (as build.hubPlatform). Its
@@ -1510,10 +1509,10 @@ end
 -- old: the line's LINE component when an existing line is rewritten (nil
 -- for a new line). A stop that stays on the line (build.matchStops) keeps
 -- what the player set on it: how it loads, the waiting times and the stop
--- config (BHP-58, D-20261208-06 追記 5); only the new stops get BHP's
+-- config (BHP-58); only the new stops get BHP's
 -- values. Its platform is the game's answer and BHP's alternatives, as a
--- new stop's (the user, 2026-12-09: a reorder should make the route anew; bhp's
--- plan 1: the game always picks the platform, as a kept platform of a stop
+-- new stop's (a reorder should make the route anew; the game always picks
+-- the platform, as a kept platform of a stop
 -- now come to from another stop made the vehicles go round the block to reach
 -- it); the old platform only where the game gives no answer for the stop (not
 -- 0 / 0).
@@ -1524,8 +1523,8 @@ end
 -- of its street the other way, to the new stop whose leg is that leg
 -- turned. A new stop's own kept waypoints come first, then the moved ones.
 -- mirror: for the second line of a loop both ways made new, the first
--- line's LINE component: its waypoints go to the second line so
--- (D-20261208-10, bhp's choice); nothing else of it is copied.
+-- line's LINE component: its waypoints go to the second line so;
+-- nothing else of it is copied.
 -- opts: { keepPlatforms (turning a line round, spec 11.26 11b: the same
 -- ring started elsewhere, so every stop keeps its platform and its
 -- alternatives as they were; build.rotateLine, build.editLine), drop
@@ -2026,7 +2025,7 @@ build.DEPOT_SEARCH = {
 
 -- The depot to buy a vehicle of the kind ("bus" or "tram"; nil = bus) for
 -- the line from, or nil when no depot of that kind reaches the line. A
--- depot is never built (the user's decision D for trams).
+-- depot is never built (for trams too).
 function build.depotFor(line, x, y, kind)
 	local search = build.DEPOT_SEARCH[kind or "bus"] or build.DEPOT_SEARCH.bus
 	local ok, depot = pcall(function()
@@ -2059,7 +2058,7 @@ build.BUY_WHAT = {
 -- Tells the vehicles that could not be bought, sent to their lines or
 -- replaced (fails: { {step, line, kind, consist, depot, vehicle, got} }):
 -- one warn for each step, with how many and the first one's values (the
--- logging policy, D-20261209-14: no line a vehicle; a build that buys ten
+-- logging policy: no line a vehicle; a build that buys ten
 -- trams the game all refuses says it once, with 10). The other lines of
 -- the same step are in lines.
 function build.reportBuyFailures(fails)
@@ -2313,7 +2312,7 @@ end
 -- The stops tab's button: places every stop of the plan not in the game
 -- yet (not excluded; also those of no group), one at a time, then the
 -- hub's stop (hubStep), and nothing else: no line is made or changed, no vehicle
--- bought (D-20261129-25: placing stops and editing lines are apart). A stop
+-- bought (placing stops and editing lines are apart). A stop
 -- the game refuses ends the run there; the ones placed before it stay placed.
 --   ctx = { state, hubPos (model.hub's form), progress = fn(key, values), save = fn() }
 -- done(result) with result = { placed (the stops placed now, the hub's
@@ -2500,13 +2499,13 @@ function build.run(ctx, done)
 	steps[#steps + 1] = hubStep(ctx, state, hub)
 
 	-- 1b. the hub's tram track: a bus station without tram track gets it
-	-- (Electric from 1910, else Yes: the user's decisions of 2026-11-28 and
-	-- 2026-11-29), before any stop is placed and before its streets are
+	-- (Electric from 1910, else Yes), before any stop is placed and before
+	-- its streets are
 	-- read for the track (rebuilding it gives it new ones). When it cannot
 	-- (no proposal, the game refuses), the tram groups get no stop, track,
 	-- line or tram, as at a hub known to refuse them (hubRefused): a line
-	-- whose trams cannot stop at its first stop is no use (e2e
-	-- E-20261128-03). Only for a tram group this build makes or rewrites: a
+	-- whose trams cannot stop at its first stop is no use (an e2e). Only
+	-- for a tram group this build makes or rewrites: a
 	-- build of bus groups alone does not rebuild the hub
 	local tramTodo = false
 	for _, g in ipairs(todo) do
@@ -2565,7 +2564,7 @@ function build.run(ctx, done)
 		end
 	end
 
-	-- 3. the tram groups' track (the user's decisions B, C, F): after the
+	-- 3. the tram groups' track: after the
 	-- stops, which lay their streets again, and before the lines, so the
 	-- lines find their way on it. A street that fails does not stop the
 	-- build: it is reported, and the lines are made all the same.
@@ -2820,7 +2819,7 @@ function build.run(ctx, done)
 			end
 			-- a tram group's lines as the game has them now, set against their
 			-- plan, and written once more where a leg is off it (spec 4.5 9b,
-			-- 11.44, D-20261212-22 の 2: once; what is off after it is only
+			-- 11.44: once; what is off after it is only
 			-- noted). Before the vehicles: a new line has none to disturb.
 			-- Whatever fails here, the line is there as first made and the
 			-- build goes on
@@ -2904,8 +2903,8 @@ function build.run(ctx, done)
 			-- each line, a group with lines only on a line it gets now). None
 			-- chosen (the kind's list is empty): the lines are made, nothing
 			-- is bought. A vehicle that cannot be bought (no depot of its kind,
-			-- no money) is counted and the build goes on (the user's decision
-			-- D: no depot is built)
+			-- no money) is counted and the build goes on (no depot is
+			-- built)
 			local kind = planMod.mode(g)
 			local row = ctx.consistFor and ctx.consistFor(kind) or nil
 			for k = 1, #orders do
@@ -2988,8 +2987,8 @@ function build.run(ctx, done)
 							for _, l in ipairs(legs or {}) do
 								parts[#parts + 1] = tostring(l.from) .. " -> " .. tostring(l.to)
 							end
-							-- the values in the save data's detail too (the e2e
-							-- E-20261210-bhp-log1 found it empty): each leg with no
+							-- the values in the save data's detail too (an e2e
+							-- found it empty): each leg with no
 							-- way "from>to:why:source" (source: how the build
 							-- planned that leg, ctx.plannedLegs, the record's
 							-- build.legs; "?" when no planned leg has those
@@ -3059,6 +3058,9 @@ function build.run(ctx, done)
 				-- when the planner is opened again (before its signature)
 				planMod.takeLineOrder(g, orders[1])
 				g.built = planMod.signature(state, g)
+				-- its lines run this kind now: it no longer follows its stops
+				-- (spec 11.64 3 (b), as plan.markBuilt)
+				g.kindAuto = nil
 				-- made by its route now: not changed by it any more (spec 4.4)
 				planMod.markRouteBuilt(g)
 				-- the lines it has now and their route, for the save (spec 4.3)
@@ -3077,12 +3079,12 @@ function build.run(ctx, done)
 end
 
 -- Turns a line of the game round so that it starts at the station group
--- first (spec 11.26 11b, D-20261208-06 追記 3: the window turns a loop
+-- first (spec 11.26 11b: the window turns a loop
 -- through the hub to start there when it opens, and writes it back to the
 -- game at once). The stops are the line's own as the game has them now,
 -- made again by build.makeLine with the old LINE component, so every stop
--- keeps the player's settings and its waypoints go round with it (BHP-58,
--- E-20261208-bhp-rotate (b)), and its platform too (keepPlatforms: the
+-- keeps the player's settings and its waypoints go round with it
+-- (BHP-58), and its platform too (keepPlatforms: the
 -- same ring, so the platform the line used still faces its way; a turn is
 -- no reorder, 2026-12-09). done(ok, why): why "unread" (the line's
 -- stops not read), route.turnedTo's, "error" (the line could not be
@@ -3125,13 +3127,13 @@ function build.rotateLine(line, first, kind, done)
 end
 
 -- Writes a line of the game back with one thing changed (spec 3.3, 3.6,
--- 11.48, D-20261213-08: the stop list's waypoint row's × and the map
+-- 11.48: the stop list's waypoint row's × and the map
 -- mark's "この通過点を削除" take the waypoint off the game's line at once;
 -- the same form as build.rotateLine): the line's own stops as the game has
 -- them now, in the same order, made again by build.makeLine with the old
 -- LINE component and keepPlatforms, so every stop keeps the player's
--- settings, platform, alternatives and waypoints (tags too: none twice,
--- routing.md 114), then makeLineUpdateCmd. edit: { dropWaypoint = { stop
+-- settings, platform, alternatives and waypoints (tags too: none
+-- twice), then makeLineUpdateCmd. edit: { dropWaypoint = { stop
 -- (j, 1-based, of the line as read now), q (its place among that stop's
 -- waypoints), key (plan.waypointKey) } }: that one waypoint of that one
 -- stop is left out; at q only when its key there is key, else the first
@@ -3221,8 +3223,8 @@ end
 -- priority, BHP-101), not with base's line manager's own way, which
 -- differs between the builds (40444 Line.new and autoAssignTerminals,
 -- 40460 createLineComponentFromReactLine [ソース]). Measured on 40460: only
--- that stop's station, terminal or alternatives changed [計測
--- E-20261213-bhp-termspike T4]. stopIndex: 0-based, the stop only (no
+-- that stop's station, terminal or alternatives changed [計測, T4].
+-- stopIndex: 0-based, the stop only (no
 -- waypoints); change: { station, terminal } (0-based, as the game's), {
 -- alternatives = { {station, terminal} } } (the whole list), or { altAdd
 -- = {station, terminal} } / { altRemove = ... } (one, on the old LINE's

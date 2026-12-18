@@ -10,7 +10,7 @@
 -- turned clockwise (seen from above: with traffic on the right, the turns
 -- round a block are right turns), or, a round nearly on one line, from the
 -- stop nearer the hub (route.orient). With up to route.ALL_MAX stops every
--- order is counted (BUG.md BHP-112); with more, the stops by their angle
+-- order is counted (BHP-112); with more, the stops by their angle
 -- around the hub, shortened by 2-opt on the distance function. A loop both
 -- ways ("loop") also runs the same stops in reverse, so a stop is never
 -- more than half a loop from the hub; a loop one way ("loop1") runs the
@@ -19,11 +19,11 @@ local route = {}
 
 route.DETOUR = 1.3        -- roads are this much longer than the straight line
 -- Up to this many stops a loop's order is chosen by counting every order
--- (BUG.md BHP-112: three stops skipped the 2-opt and ran in the angle's
+-- (BHP-112: three stops skipped the 2-opt and ran in the angle's
 -- order, a round 2.6 times the shortest). 7 stops are 5040 orders, half of
 -- them the other way round, each a sum of 8 numbers from a table worked
 -- out once (56 calls of the distance). In the game's Lua (5.2, no jit)
--- that took 26 to 54 ms (E-20261216-bhp-order) until BHP-113 weighed each
+-- that took 26 to 54 ms until BHP-113 weighed each
 -- order on plain numbers: 1.6 ms under luajit -joff (10 to 11 ms before),
 -- about 5 ms in the game by the same ratio [推測]. 8 would be 40320
 -- orders, eight times that, for a group the 2-opt rarely gets wrong.
@@ -33,7 +33,7 @@ route.ALL_MAX = 7
 -- The costs are estimates (road metres, BHP's seconds, the straight line
 -- times DETOUR for a pair with no way), so a smaller difference says
 -- nothing; stops nearly on one line from the hub give two rounds that
--- differ by 0.02 m (Whittlesey group 4, BUG.md BHP-112), and without the
+-- differ by 0.02 m (Whittlesey group 4, BHP-112), and without the
 -- margin that decided which ran. A wider one would let a round that is
 -- really longer win, against BHP_TIP_REORDER_LOOP ("1 周の道のりが短く
 -- なるように").
@@ -41,7 +41,7 @@ route.TIE = 1e-3
 route.TOP = 5             -- the candidates the order's record keeps
 -- A round is nearly on one line when its area is under this part of its
 -- length squared (route.flatness). Then it runs from the stop nearer the
--- hub, not clockwise (BUG.md BHP-112; the user's choice A, 2026-12-16: only
+-- hub, not clockwise (BHP-112: only
 -- when the stops are nearly on one line does the round start at the stop
 -- nearer the hub; any other shape runs clockwise as before): with no area to
 -- go round, clockwise is a sign the stops' last metres set, and it sent
@@ -57,7 +57,7 @@ route.FLAT = 0.01
 -- this part short of the other's straight line from the hub. Else it
 -- stays clockwise (the inspection of 48ad37b): a thin long round, out
 -- along one street and back along the next, has both ends by the hub, and
--- with ends 0.1 % apart it ran anticlockwise; the user's A is "from the
+-- with ends 0.1 % apart it ran anticlockwise; the rule is "from the
 -- stop nearer the hub", which such a round does not have. 20 %: a stop
 -- of such a round is moved some tens of metres when it is placed again,
 -- 10 to 30 % of an end 100 to 300 m from the hub, so ends within 20 %
@@ -206,11 +206,11 @@ end
 -- line, is counted both ways). The best is the cheapest round; rounds as
 -- cheap (route.TIE) go to the one that, run from its nearer end, takes the
 -- stops nearer the hub (by dist from the hub) first: the first stop, then
--- the second, and so on [the user, 2026-12-16: the stop nearer the hub
--- first]. Stops on one line from the hub give two rounds as long: out to
+-- the second, and so on (the stop nearer the hub
+-- first). Stops on one line from the hub give two rounds as long: out to
 -- the far end stopping at each and straight back, or out to the far end
 -- and stopping on the way back; the first is the one a player reads as
--- "outwards" (BUG.md BHP-112). Each way of a round is weighed, not the way
+-- "outwards" (BHP-112). Each way of a round is weighed, not the way
 -- it runs (route.orient sets that after: clockwise, or from the nearer stop
 -- when nearly on one line), so the way does not undo the choice. Then the
 -- way it runs, the nearer first (one with no area only has both). When that ties too, the order found
@@ -263,7 +263,7 @@ local function allOrders(hub, list, dist)
 		if r ~= 0 then return r < 0 end
 		return cmp(seqOf(a.p), seqOf(b.p)) < 0
 	end
-	-- BHP-113 (the e2e E-20261216-bhp-order: 7 stops took 26 to 54 ms in
+	-- BHP-113 (an e2e: 7 stops took 26 to 54 ms in
 	-- the game's Lua): each order is weighed on plain numbers here, with
 	-- no table made for it, and only the rounds that can still be the
 	-- record's are kept. The numbers are the same sums in the same order
@@ -522,8 +522,8 @@ function route.loop(hub, stops, dist)
 	return (route.loopEval(hub, stops, dist))
 end
 
--- Where stop s goes into a line's order that keeps its own (BUG.md BHP-115;
--- the user, 2026-12-16: choice 1, to put it where the round grows least, the
+-- Where stop s goes into a line's order that keeps its own (BHP-115:
+-- put it where the round grows least, the
 -- order kept): the place that adds least to the round of line 1 (a
 -- loop, back to its start) or to the way out (an out-and-back, which may
 -- get a new end). order: the line's stops without s and the hub; dist: as
@@ -677,8 +677,8 @@ function route.orders(kind, hub, stops, dist)
 end
 
 -- The stops of one line, hub first, as the game's line lists them.
--- noHub: a group that does not stop at the hub (the user's list of
--- 2026-11-30, 8): the line starts at the first stop of order, a loop goes
+-- noHub: a group that does not stop at the hub: the line starts at the
+-- first stop of order, a loop goes
 -- from the last back to the first, an out-and-back turns at the first and
 -- the last (A, B, C, B); the hub is not in it.
 function route.lineStops(kind, hub, order, noHub)
@@ -728,12 +728,12 @@ function route.roundLength(kind, hub, order, legLength, noHub)
 end
 
 -- A loop's stops turned round so that first comes first (spec 11.26 11b:
--- the hub at the head of a loop's list; the user: a loop's order may be
+-- the hub at the head of a loop's list; a loop's order may be
 -- turned): the same stops in the same order, another first. list: station
 -- groups (or stops), compared with ==. nil and why: "empty" (none), "nofirst"
 -- (first is not in it), "twice" (one is in it twice: which visit is the head
--- would be a guess, and the e2e of the turn did not cover it,
--- E-20261208-bhp-rotate). The second value: whether it changed (false when
+-- would be a guess, and the e2e of the turn did not cover it). The
+-- second value: whether it changed (false when
 -- first is first already).
 function route.turnedTo(list, first)
 	if type(list) ~= "table" or #list == 0 then return nil, "empty" end

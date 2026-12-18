@@ -1,8 +1,8 @@
 -- Bus Hub Planner: one-way streets and lines that run the other way round
--- (spec 11.28, D-20261208-10). Pure Lua: the model and game_build call it
+-- (spec 11.28). Pure Lua: the model and game_build call it
 -- with what they read from the game.
 --
--- The user (2026-12-08): on a loop run the other way round a waypoint can go
+-- On a loop run the other way round a waypoint can go
 -- on the opposite lane, but a group with a one-way street should not offer
 -- the loop both ways: its button disabled with the reason in the tooltip,
 -- best with the one-way streets lit on the map. So a group whose first line
@@ -119,7 +119,7 @@ function oneway.matchStops(og, n, ng)
 end
 
 -- What a rewrite to the new order ng does with the waypoints after each
--- old stop (the user, 2026-12-09: a reorder should make the route anew, only
+-- old stop (a reorder should make the route anew, only
 -- the waypoints of a stop whose next stop changed go): { [old index j] =
 -- "keep" | "move" | "drop" | "removed" }.
 -- keep: the stop stays and the stop after it too (the same leg), so its
@@ -219,7 +219,7 @@ end
 -- Whether a stop matched to old stop j (game_build.matchStops) is passed
 -- the other way now: the old leg out of it or the one into it is turned
 -- (turned: oneway.turnedLegs). Such a stop takes the game's platform, not
--- the old one (a bus station's platforms run one way: E-20261208-route-hub).
+-- the old one (a bus station's platforms run one way).
 function oneway.turnedStop(turned, j, n)
 	if type(turned) ~= "table" or type(j) ~= "number" or type(n) ~= "number" or n < 2 then return false end
 	return turned[j] ~= nil or turned[(j - 2) % n + 1] ~= nil
@@ -270,7 +270,7 @@ end
 
 -- A list of waypoints the other way round: the last first, each through
 -- flip (its lane the other way, nil: kept as it is, a one-way street's,
--- bhp's choice). nil and junk entries are left out.
+-- rather than removed). nil and junk entries are left out.
 function oneway.reverseWaypoints(wps, flip)
 	local out = {}
 	local items = list(wps)

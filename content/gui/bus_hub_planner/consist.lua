@@ -1,16 +1,16 @@
--- Bus Hub Planner: the consists the planner buys (spec 3.5 6, 3.7, 11.11;
--- D-20261202-12). Pure Lua: the game is read in game_read
+-- Bus Hub Planner: the consists the planner buys (spec 3.5 6, 3.7,
+-- 11.11). Pure Lua: the game is read in game_read
 -- (read.consistVehicles, read.modelInfo) and bought in game_build; what is
 -- worked out between them is here, so the unit tests cover it.
 --
--- The user, 2026-12-02: the lists are the passenger consists running now,
+-- The lists are the passenger consists running now,
 -- buses and trams apart, and what is bought is the one chosen. A consist is
 -- the models of one vehicle in order (car 1 first); the vehicles on the
 -- player's lines that have the same models in the same order are one row of
 -- the list. What the planner buys is the row chosen in the lines tab's foot.
 -- It picks a model of the year by itself only while no consist of the kind
--- runs in the game: the quietest on sale, as the list's one row (spec 11.59,
--- D-20261217-02).
+-- runs in the game: the quietest on sale, as the list's one row (spec
+-- 11.59).
 --
 -- A vehicle as game_read hands it (plain data):
 --   { entity, line, kind = "bus" | "tram" | "other", models = { model ids },
@@ -70,8 +70,8 @@ function consist.passenger(models, info)
 end
 
 -- false when a model of the consist cannot run on a street's tram lane
--- (a monorail mod: read.tramModels' onRoad false; D-20261203-02, the
--- user: no monorail is bought); unknown counts as on the road, as the tram
+-- (a monorail mod: read.tramModels' onRoad false: no monorail is
+-- bought); unknown counts as on the road, as the tram
 -- list had it before.
 function consist.onRoad(models, info)
 	for _, id in ipairs(type(models) == "table" and models or {}) do
@@ -112,8 +112,8 @@ function consist.price(models, info)
 	return sum
 end
 
--- The row's text (spec 3.5 6, the user 2026-12-03: the multiplier with its
--- unit): the models' names joined by " + ", a run of one model
+-- The row's text (spec 3.5 6: the multiplier with its unit): the
+-- models' names joined by " + ", a run of one model
 -- as "{name} ×{n} 両" (BHP_CONSIST_RUN), then the seats
 -- (BHP_CONSIST: "{names}（{cap}人）"). A model without a name shows its id.
 -- T: the strings (model.T).
@@ -272,7 +272,7 @@ end
 
 -- What a list has chosen (spec 3.5 6 "開いたときの選択"): the choice kept
 -- (prev = { key, why, group }) while its consist is still in the list;
--- else, the groups in their order (the user: the lower number first), the
+-- else, the groups in their order (the lower number first), the
 -- first one with a vehicle of the list on its lines: its newest such
 -- vehicle's consist (why "group", group = its id); else the newest of the
 -- whole game (the list's first, why "game"); an empty list chooses none (why
@@ -383,8 +383,8 @@ end
 -- 11.11): plan, the planned number (- +), on every line of a group that
 -- had no line in the game (oldLines 0); none on the lines it had; on a line
 -- the build adds (an out-and-back or a loop one way turned both ways) as
--- many as run on its first line (first: that number before the build; the
--- user, 2026-12-03: the same number after a change of kind).
+-- many as run on its first line (first: that number before the build:
+-- the same number after a change of kind).
 function consist.buyCount(plan, oldLines, k, first)
 	oldLines = type(oldLines) == "number" and oldLines or 0
 	if oldLines <= 0 then return math.max(type(plan) == "number" and plan or 0, 0) end

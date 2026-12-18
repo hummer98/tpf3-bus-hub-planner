@@ -5,8 +5,8 @@
 -- answer, so the unit tests cover them without the game.
 --
 -- Why a hand-over at all: the probe runs a mod's commands in the GUI script's
--- Lua state, and react recipes cannot load there (the probe's REFERENCE.md,
--- "Vehicles": react.RegisterRecipe fails in that state); the window, its
+-- Lua state, and react recipes cannot load there
+-- (react.RegisterRecipe fails in that state); the window, its
 -- model and the Undo history live only in the react state. The two states
 -- share the game's GUI save data, which the probe's own speed control uses
 -- the same way (one key written by each side).
@@ -31,7 +31,7 @@ proto.ACTIVE = 600           -- seconds (os.time) after the newest request durin
 -- the window state for state and linestops when the window is not writing
 -- it): the probe's side leaves one ask (ASK_KEY), and the window's side
 -- answers it once in DUMP_KEY, also when no test runs, so they work in the
--- user's own game without a changing command first (D-20261130-15).
+-- player's own game without a changing command first.
 -- Neither key is a request: an ask does not make the window write for
 -- ACTIVE seconds, and the heartbeat never carries the dump. The probe's
 -- side marks its ask done once read; after DUMP_KEEP seconds the window
@@ -159,7 +159,7 @@ KINDS.kind = enum({ "p2p", "loop1", "loop" })
 KINDS.mode = enum({ "bus", "tram" })
 KINDS.segname = enum({ "mode", "kind" })
 -- the lines tab's Buttons the e2e presses through the click's function
--- (buttonpress, BUG.md BHP-88)
+-- (buttonpress, BHP-88)
 KINDS.pressbutton = enum({ "add", "replace", "build" })
 -- a group's route (spec 3.9, 11.36, weights.lua): Vanilla or BHP, and a
 -- weight's level 0..3 (無視・弱・中・強)
@@ -180,7 +180,7 @@ end
 -- the right side's tabs (model.TABS)
 KINDS.tab = enum({ "stops", "lines" })
 -- what the open command draws (a development switch to find which part of
--- the window makes the UI reload, BUG.md BHP-1): the window with one text;
+-- the window makes the UI reload, BHP-1): the window with one text;
 -- the group list only; the map's parts without lines or markers; the map
 -- with the lines; the map with the markers; everything (as the button)
 proto.PARTS = { "window", "list", "map-empty", "map", "markers", "all" }
@@ -217,7 +217,7 @@ function KINDS.occstops(v)
 	if not whole(v) or v < 2 or v > 60 then return nil, "a whole number from 2 to 60" end
 	return v
 end
--- the side column's layout (BUG.md BHP-34, BHP-35; the same list as
+-- the side column's layout (BHP-34, BHP-35; the same list as
 -- section.LAYOUT_SIDES, a test holds them together) and its heights in UI
 -- px (0: back to the guess); a window is a few hundred high
 KINDS.layoutside = enum({ "cap", "grow", "fixed" })
@@ -296,27 +296,27 @@ proto.COMMANDS = {
 	panbutton = { tag = "changes", args = { button = { kind = "button", required = true } },
 		description = "the mouse button that drags the map: right (the default, as base's map) or left (a fallback should the right button's moves not reach the map; a left press released in place is still a line click). In no save. Answers changed and panButton" },
 	scrollto = { tag = "changes", planner = true, args = {},
-		description = "the group list's scroll to the current group's section, as after a click on the map (the same call on the map's next frame; no plan change). Read what it did with layoutrect's card.tried (BUG.md BHP-40). Answers group and n (the ask's number)" },
+		description = "the group list's scroll to the current group's section, as after a click on the map (the same call on the map's next frame; no plan change). Read what it did with layoutrect's card.tried (BHP-40). Answers group and n (the ask's number)" },
 	platformchoice = { tag = "changes", args = { choice = { kind = "platformchoice", required = true } },
 		description = "spec 5.8, 11.49 (e2e only, test maps): how every line's platforms are picked, round (the whole round's least, the default) or greedy (leg by leg, as before 11.49). Every planner of this Lua state, in no save: round again when the UI is read again. The open planner's ways are asked again. Answers changed and platformChoice" },
 	swatchchooser = { tag = "changes", args = { chooser = { kind = "onoff", required = true } },
 		description = "on (the default): each group's swatch is base's colour chooser; off: the plain square of before (the palette's nearest), to tell a fault of the chooser from one of the rest. Every planner of this Lua state, in no save; on again when the UI is read again. Answers changed and chooser" },
 	scrollretry = { tag = "changes", args = { retry = { kind = "onoff", required = true } },
-		description = "on (the default): the list's scroll to a section the map made current is called again on the next frames until the section lies within the list (3 calls at most); off: one call, as before BUG.md BHP-40's fix. In no save. Answers changed and scrollRetry" },
+		description = "on (the default): the list's scroll to a section the map made current is called again on the next frames until the section lies within the list (3 calls at most); off: one call, as before BHP-40's fix. In no save. Answers changed and scrollRetry" },
 	hub = { tag = "changes", planner = true,
 		args = { candidate = { kind = "entity" }, index = { kind = "positive" } }, oneOf = { "candidate", "index" },
 		description = "pick the hub: candidate = a station group's square on the map, index = the lines tab's hub list's entry (1 = first)" },
 	segpress = { tag = "changes", planner = true,
 		args = { group = { kind = "group", required = true }, segment = { kind = "segname", required = true },
 			index = { kind = "positive", required = true } },
-		description = "a press of button index (1 = left) of a group's first-row segment (mode, kind) through the click's own function as last drawn (BUG.md BHP-61: a grey button keeps its tooltip and does nothing). Answers pressed, blocked (that button grey), changed (the plan's mode or kind), value and selected (the button shown after)" },
+		description = "a press of button index (1 = left) of a group's first-row segment (mode, kind) through the click's own function as last drawn (BHP-61: a grey button keeps its tooltip and does nothing). Answers pressed, blocked (that button grey), changed (the plan's mode or kind), value and selected (the button shown after)" },
 	buttonpress = { tag = "changes", planner = true,
 		args = { button = { kind = "pressbutton", required = true }, group = { kind = "group" }, lane = { kind = "lane" } },
-		description = "a press of a lines tab's button through the click's own function as last drawn (BUG.md BHP-88): add (a line row's 1 編成増やす), replace (its 入れ替え: opens the dialog as the click does) or build (Build lines); group (add, replace) and lane cw / ccw for a loop both ways. A grey one (state.refusedButtons: the reason in its tooltip) does nothing; a pressable one does what the click does (buys, builds). Answers pressed, refused, changed, busy and key" },
+		description = "a press of a lines tab's button through the click's own function as last drawn (BHP-88): add (a line row's 1 編成増やす), replace (its 入れ替え: opens the dialog as the click does) or build (Build lines); group (add, replace) and lane cw / ccw for a loop both ways. A grey one (state.refusedButtons: the reason in its tooltip) does nothing; a pressable one does what the click does (buys, builds). Answers pressed, refused, changed, busy and key" },
 	vehwindow = { tag = "changes", planner = true, args = { vehicle = { kind = "entity", required = true } },
 		description = "a press of a vehicle row's name in an open vehicle list (2026-12-12) through the click's own function as last drawn: the vehicle's window opens (selectEntity with stack true: the planner stays). The plan does not change. Answers pressed, sent (the event went out), why, fireType (the type of the fireEvent it was given) and pressSeq (state.lastVehWindow's seq)" },
 	dialogclose = { tag = "changes", args = {},
-		description = "closes the planner's failure dialog (D-20261208-06 10: a press that failed or did only part), as its Close button: the e2e cannot click it. Answers changed (false when none was open). state.dialog.open says whether one is up" },
+		description = "closes the planner's failure dialog (a press that failed or did only part), as its Close button: the e2e cannot click it. Answers changed (false when none was open). state.dialog.open says whether one is up" },
 	tab = { tag = "changes", planner = true, args = { tab = { kind = "tab", required = true } },
 		description = "a click on a tab of the right side: stops (the placement options, the excluded stops, Place stops) or lines (the hub, the groups, Build lines); the map's clicks and menu follow the tab" },
 	ranges = { tag = "changes", planner = true, args = { show = { kind = "onoff" } },
@@ -638,8 +638,7 @@ function proto.answer(rep)
 	-- docs/e2e.md asks for never reached the probe)
 	if rep.op == "hub" then out.rail = rep.rail == true or nil end
 	-- resize's: the follow state after it (resize.read; it was dropped
-	-- here, so the answer docs/e2e.md asks for never reached the probe,
-	-- E-20261205-bhp-ceb9)
+	-- here, so the answer docs/e2e.md asks for never reached the probe)
 	if rep.op == "resize" then out.resize = rep.resize end
 	-- the terminal button's (spec 11.47 stage 2): why nothing opened or
 	-- changed, the menu, the stop opened, the row's stops, the change sent
@@ -700,9 +699,9 @@ function proto.answer(rep)
 	if rep.op == "kindhover" then out.onewayHover = rep.onewayHover end
 	if rep.op == "numberbadge" then out.image = rep.image end
 	-- segpress's: whether the handler was there, the button grey, the
-	-- plan's value and the button shown after it (BUG.md BHP-61)
+	-- plan's value and the button shown after it (BHP-61)
 	-- buttonpress's: the button grey, whether anything changed, busy after
-	-- it (BUG.md BHP-88)
+	-- it (BHP-88)
 	-- vehwindow's: whether selectEntity went out, its error, the press's seq
 	if rep.op == "vehwindow" then out.pressed, out.sent, out.why, out.fireType, out.pressSeq = rep.pressed == true, rep.sent == true, rep.why, rep.fireType, rep.pressSeq end
 	if rep.op == "buttonpress" then
@@ -811,8 +810,8 @@ function proto.state(input)
 			layers = mp.layers }
 	end
 	if ui then out.showRanges = ui.showRanges == true end
-	-- the stops tab's excluded list's rows as last drawn (aom-ui's answer
-	-- to 3bf3ac5 (c): no "...", the tag under the name when the whole name
+	-- the stops tab's excluded list's rows as last drawn (the look review
+	-- of 3bf3ac5 (c): no "...", the tag under the name when the whole name
 	-- does not fit beside it): [{ stop, room, width, beside, lines,
 	-- tagBelow, fontPx, text }]; window only, after that tab drew one
 	if ui and type(ui.excludedRows) == "table" then out.excludedRows = array(ui.excludedRows) end
@@ -820,7 +819,7 @@ function proto.state(input)
 	-- ui.lua topBar, bottomBar, written by e2e_bridge as bars): top {
 	-- ranges (the stops tab only), zoom }, legend (its keys in order), undo
 	-- and redo { enabled, tooltip, icon }. Window only, after the first draw
-	-- (BUG.md BHP-57: the bridge wrote it, the answer left it out)
+	-- (BHP-57: the bridge wrote it, the answer left it out)
 	if ui and type(ui.bars) == "table" then
 		local b = ui.bars
 		local function button(x)
@@ -832,7 +831,7 @@ function proto.state(input)
 			top = top and { ranges = top.ranges, zoom = array(type(top.zoom) == "table" and top.zoom or {}) } or nil,
 			legend = array(type(b.legend) == "table" and b.legend or {}),
 			undo = button(b.undo), redo = button(b.redo),
-			-- the legend's lines (aom-ui's answer, spec 3.3 and 11.28 14
+			-- the legend's lines (spec 3.3 and 11.28 14
 			-- (c): 2 when its entries did not fit beside Undo / Redo), the
 			-- keys on the second line in order (empty on one line), its
 			-- width on one line and the first line's room (UI px), and how
@@ -846,7 +845,7 @@ function proto.state(input)
 		}
 		-- what a swatch has on it, by the entry's key: { icon (the path),
 		-- class }; the excluded stop's × is base's window close icon
-		-- (aom-ui's review of E-20261208-bhp-ui2)
+		-- (the look review)
 		if type(b.legendMarks) == "table" then
 			local marks = {}
 			for k, x in pairs(b.legendMarks) do
@@ -947,7 +946,7 @@ function proto.state(input)
 	-- of them reached; people of the homes; window only). by: how the
 	-- people were counted, "residents" or "capacity" (spec 11.19,
 	-- model.coverage); it was dropped here, so the answer docs/e2e.md asks
-	-- for never reached the probe (BHP-49, E-20261206-bhp-a6cb). Capacity
+	-- for never reached the probe (BHP-49). Capacity
 	-- when the window left it out, as the window counts then.
 	if ui and type(ui.coverage) == "table" then
 		local c = ui.coverage
@@ -1001,8 +1000,8 @@ function proto.state(input)
 			lines = si and array(type(si.lines) == "table" and si.lines or {}) or nil,
 			cargo = si and si.cargo == true or nil,
 			cargoOut = s.cargoOut == true or nil, kept = s.kept == true or nil,
-			-- a terminal among the stops (the user's list of 2026-11-30, A),
-			-- a stop excluded but in a game line's group (10); window only
+			-- a terminal among the stops,
+			-- a stop excluded but in a game line's group; window only
 			terminal = s.terminal == true or nil, lineIn = s.lineIn == true or nil,
 			-- where its mark and ground circle are drawn (spec 11.5,
 			-- coverage.at), and the circles its range is counted through
@@ -1025,6 +1024,7 @@ function proto.state(input)
 	local expectWaypoints = ui and type(ui.expectWaypoints) == "table" and ui.expectWaypoints or {}
 	local blockedButtons = ui and type(ui.blockedButtons) == "table" and ui.blockedButtons or nil
 	local oneWays = ui and type(ui.oneWays) == "table" and ui.oneWays or nil
+	local kindAutos = ui and type(ui.kindAutos) == "table" and ui.kindAutos or {}
 	-- true / false with the window's read, nil without it
 	local function blockedOf(list, gid)
 		if not list then return nil end
@@ -1086,6 +1086,9 @@ function proto.state(input)
 		end
 		groups[#groups + 1] = {
 			id = g.id, name = g.name, kind = g.kind, color = g.color, status = plan.status(p, g),
+			-- its kind follows its stops (spec 11.64: the first group of a
+			-- town with no lines, till the player chooses or builds); nil none
+			kindAuto = kindAutos[tostring(g.id)] == true or nil,
 			buildable = plan.buildable(p, g), stops = array(idsOf(plan.groupStops(p, g.id))),
 			route = type(route) == "table" and array(route) or nil, veh = g.veh, lines = array(gl),
 			mode = plan.mode(g),
@@ -1122,7 +1125,7 @@ function proto.state(input)
 			oneWay = oneWays and array(type(oneWays[tostring(g.id)]) == "table" and oneWays[tostring(g.id)] or {}) or nil,
 			kindBlocked = blockedOf(oneWays, g.id),
 			-- the first row's buttons drawn grey with their reason as the
-			-- tooltip (BUG.md BHP-61: enabled, class disabled, a press does
+			-- tooltip (BHP-61: enabled, class disabled, a press does
 			-- nothing): { { segment (mode, kind), value, tooltip, class } };
 			-- window only, as last drawn
 			blockedButtons = blockedButtons and array(type(blockedButtons[tostring(g.id)]) == "table"
@@ -1169,7 +1172,7 @@ function proto.state(input)
 			-- the order row's words (spec 3.6): "game", "hand" or "auto"
 			orderKind = plan.orderKind(p, g),
 			-- whether a stop that comes in is put where it adds least, not at
-			-- the end (BUG.md BHP-115): also for "hand" made by no drag
+			-- the end (BHP-115): also for "hand" made by no drag
 			inserts = plan.inserts(p, g),
 			-- read from the game at open (2026-11-30): what the game had
 			-- (origin: its lines, kind, mode, vehicles, order, colour) and
@@ -1241,12 +1244,12 @@ function proto.state(input)
 			-- lines, tagsBelow, tagLines, fontPx }: the name's room and
 			-- lines, whether its tags went under it), tag ({ text, noValue }:
 			-- the tags drawn, noValue when they begin with the grey dash of
-			-- waiting people not read, D-20261208-06 10 item 7)}]; window
+			-- waiting people not read)}]; window
 			-- only, while the list is open
 			rows = ui and openStops[g.id] and type(ui.listRows) == "table"
 				and type(ui.listRows[tostring(g.id)]) == "table" and array(ui.listRows[tostring(g.id)]) or nil,
 			-- the open's turn of its loop to start at the hub (spec 11.26
-			-- 11b, D-20261208-06 追記 3): { state ("done", "pending",
+			-- 11b): { state ("done", "pending",
 			-- "refused", "skipped"), why, lines = [{ line, k, state, why,
 			-- from (the station group it started at), to (the hub's) }] };
 			-- nil when its lines started at the hub; window only
@@ -1407,7 +1410,7 @@ function proto.state(input)
 	out.undoLabel, out.redoLabel = ui and ui.undoLabel or nil, ui and ui.redoLabel or nil
 	out.message = ui and ui.message or nil
 	-- the last sentence's kind (edit, progress, done, fail, partial), the
-	-- failure's dialog and the main buttons as drawn (D-20261208-06 10)
+	-- failure's dialog and the main buttons as drawn
 	out.messageKind = ui and ui.messageKind or nil
 	if ui and type(ui.dialog) == "table" then
 		local d = ui.dialog
@@ -1422,7 +1425,7 @@ function proto.state(input)
 		for k, b in pairs(ui.buttons) do
 			-- tooltip: the build's loops short of stops (spec 11.38); the
 			-- game shows none while the button cannot be pressed, unless
-			-- refused (drawn grey but enabled, BUG.md BHP-88)
+			-- refused (drawn grey but enabled, BHP-88)
 			out.buttons[k] = { label = b.label, enabled = b.enabled ~= false, progress = b.progress == true or nil,
 				tooltip = type(b.tooltip) == "string" and b.tooltip or nil, refused = b.refused == true or nil }
 		end
@@ -1449,7 +1452,7 @@ function proto.state(input)
 		out.lastVehWindow = { entity = w.entity, ok = w.ok == true, why = w.why, seq = w.seq, fireType = w.fireType }
 	end
 	-- the lines tab's Buttons drawn grey with their reason as the tooltip
-	-- (ui.lua partsButton, BUG.md BHP-88): { key, tooltip, class }
+	-- (ui.lua partsButton, BHP-88): { key, tooltip, class }
 	if ui and type(ui.refusedButtons) == "table" then
 		local list = {}
 		for _, b in ipairs(ui.refusedButtons) do
@@ -1514,7 +1517,7 @@ function proto.state(input)
 	-- the last locate button's press (spec 11.29 3, model.locate): stop,
 	-- at, camera { sent, read, kept { before, after }, error }; window only
 	if ui and type(ui.locate) == "table" then out.locate = ui.locate end
-	-- the mouse over a group's 両回りループ (spec 11.28, the user 2026-12-09,
+	-- the mouse over a group's 両回りループ (spec 11.28,
 	-- controls.kindHoverRead): group, shown, streets, enter, leave; window
 	-- only, not saved
 	if ui and type(ui.onewayHover) == "table" then out.onewayHover = ui.onewayHover end
@@ -1523,8 +1526,8 @@ function proto.state(input)
 	if ui and type(ui.menu) == "table" then
 		out.menu = { stop = ui.menu.stop, items = array(ui.menu.items or {}) }
 	end
-	-- the waypoint marks the lines tab's map drew last (the user
-	-- 2026-12-09, model.waypointMarks; window only): { group, stop (the
+	-- the waypoint marks the lines tab's map drew last
+	-- (model.waypointMarks; window only): { group, stop (the
 	-- list's row it is under or follows), index (wpdeleteone's and
 	-- wprowhover's, as its list row's), wp, line, visit, q, n (the number
 	-- drawn in it, spec 11.30: its list row's, the list open or not), x, y, gone,

@@ -7,7 +7,7 @@
 local root = (arg and arg[0] or "tests/run.lua"):match("^(.*)/tests/[^/]*$") or "."
 
 -- The game's GUI Lua ("Lua 5.2") has a table.unpack that ignores i and j
--- and gives the whole table, and no global unpack (BUG.md IWB-1, measured
+-- and gives the whole table, and no global unpack (IWB-1, measured
 -- 2026-12-08). run.lua runs everything a second time with
 -- BHP_GAME_UNPACK=1, which puts that unpack here, so the content cannot
 -- lean on the range; the tests' own unpack is the real one.
@@ -773,8 +773,9 @@ local function sample()
 	-- the town's stop in no group, as one placed by hand since (the tests
 	-- below are about a stop of no group)
 	plan.stop(s, "g900").group = nil
-	-- a loop both ways: the tests below are about its two lines too
-	s.groups[1].kind = "loop"
+	-- a loop both ways: the tests below are about its two lines too; the
+	-- player's kind (spec 11.64: no longer following its stops)
+	s.groups[1].kind, s.groups[1].kindAuto = "loop", nil
 	return s
 end
 
@@ -786,6 +787,70 @@ test("plan: a fresh plan of a town without lines has one group with every stop, 
 	eq(ids(plan.groupStops(s, 0)), "n1,n2,g900")
 	eq(plan.stop(s, "g900").phys, true)
 	eq(plan.stop(s, "n1").phys, false)
+end)
+
+-- spec 11.64: the first group of a town with no lines is out-and-back while
+-- its stops are too few for a loop (one besides the hub; two for a group
+-- that does not stop at the hub), else a loop one way (spec 11.61)
+test("spec 11.64: a town's first group starts out-and-back when its stops are too few for a loop, a loop one way when they are enough", function()
+	local hub = { kind = "cand", id = 55 }
+	local function stops(n)
+		local out = {}
+		for i = 1, n do out[i] = { x = 100 * i, y = 0, name = "S" .. i } end
+		return out
+	end
+	for _, mode in ipairs({ "bus", "tram" }) do
+		-- plan.fresh: with the hub 0, 1, 2 stops
+		for n, kind in pairs({ [0] = "loop1", [1] = "p2p", [2] = "loop1", [3] = "loop1" }) do
+			local s = plan.fresh(7, 2, stops(n), {}, hub, false, mode)
+			local g = s.groups[1]
+			eq(g.kind, kind, mode .. ", fresh, " .. n .. " stops")
+			eq(g.kindAuto, true, mode .. ", fresh, " .. n .. " stops: the mark")
+			eq(plan.mode(g) == "tram", mode == "tram")
+			if n > 0 then truthy(plan.buildable(s, g), mode .. ", " .. n .. " stops: buildable") end
+		end
+		-- a group that does not stop at the hub: 0, 1 a loop one way (and
+		-- the build's "停留所があと n つ要ります"), 2 out-and-back, 3 a loop
+		for n, kind in pairs({ [0] = "loop1", [1] = "loop1", [2] = "p2p", [3] = "loop1" }) do
+			local s = plan.fresh(7, 2, stops(n), {}, hub, false, mode)
+			local g = s.groups[1]
+			g.noHub = true
+			plan.tidyOrders(s)
+			eq(g.kind, kind, mode .. ", without the hub, " .. n .. " stops")
+			if n == 1 then
+				local short = plan.shortLoops(s)
+				eq(#short, 1, mode .. ": the loop short of stops named")
+				eq(short[1].need, 2)
+			end
+			if n == 2 then truthy(plan.buildable(s, g), mode .. ", without the hub, 2 stops: buildable") end
+		end
+		-- the #1 plan.pruneEmpty makes: marked only when the window says the
+		-- town has no lines (state.firstAuto), as plan.fresh by hasLines
+		local s = plan.fresh(7, 2, stops(1), {}, hub, false, mode)
+		s.groups = {}
+		s.firstAuto = true
+		plan.pruneEmpty(s, mode)
+		local g = s.groups[1]
+		eq(g.kindAuto, true, mode .. ": pruneEmpty's #1 marked")
+		eq(g.kind, "loop1", mode .. ": pruneEmpty's #1 with no stop")
+		plan.stop(s, "n1").group = g.id
+		plan.tidyOrders(s)
+		eq(g.kind, "p2p", mode .. ": pruneEmpty's #1 with one stop")
+		s.groups, s.firstAuto = {}, nil
+		plan.pruneEmpty(s, mode)
+		eq(s.groups[1].kindAuto, nil, mode .. ": pruneEmpty's #1 not told the town has no lines")
+		plan.stop(s, "n1").group = s.groups[1].id
+		plan.tidyOrders(s)
+		eq(s.groups[1].kind, "loop1", mode .. ": unmarked, kept")
+		-- a town with lines: no mark, a loop one way as before
+		local withLines = plan.fresh(7, 2, stops(1), {}, hub, true, mode)
+		eq(withLines.groups[1].kindAuto, nil)
+		eq(withLines.groups[1].kind, "loop1")
+	end
+	-- nil and junk
+	eq(#plan.autoKind(nil), 0)
+	eq(#plan.autoKind({}), 0)
+	eq(#plan.autoKind({ groups = { "x" }, stops = {} }), 0)
 end)
 
 test("plan: join puts a stop into the current group, also an existing one", function()
@@ -971,6 +1036,8 @@ end)
 
 test("plan: a loop with one stop is not built, an out-and-back is", function()
 	local s = plan.fresh(1, 1, { { x = 0, y = 0 } }, {}, nil)
+	-- (one stop: the first group starts out-and-back, spec 11.64)
+	plan.setKind(s, 0, "loop1")
 	eq(plan.buildable(s, s.groups[1]), false)
 	plan.setKind(s, 0, "p2p")
 	eq(plan.buildable(s, s.groups[1]), true)
@@ -992,7 +1059,7 @@ test("plan: changing the option replaces the new stops, keeps a station hub", fu
 	plan.setHub(s, { kind = "stop", id = "n1" })
 	plan.changeOption(s, 1, { { x = 2, y = 2 } }, {})
 	eq(s.hub, nil)
-	-- lines in the game do not stop a change of option (D-20261129-25):
+	-- lines in the game do not stop a change of option:
 	-- the stops in the game stay, the new ones join no group
 	s.groups[1].built = "loop:"
 	truthy(plan.changeOption(s, 2, { { x = 3, y = 3 } }, {}))
@@ -1275,7 +1342,7 @@ test("codec: the excluded places survive the save and are avoided after loading"
 	eq(plan.stop(back, "g900").group, plan.stop(s, "g900").group, "the window's form keeps them")
 end)
 
-test("wpdelete now: codec: no wpDrop is written; an old save's wpDrop is read and dropped (spec 11.48, D-20261213-08)", function()
+test("wpdelete now: codec: no wpDrop is written; an old save's wpDrop is read and dropped (spec 11.48)", function()
 	local s = optionSample()
 	local g = s.groups[1]
 	truthy(g, "a group in the sample")
@@ -1409,7 +1476,7 @@ test("route: no stops, nil stops, nil hub give no lines", function()
 	eq(route.length("loop", hub, {}), 0)
 end)
 
--- BUG.md BHP-112: a loop's order by counting every order (3 to
+-- BHP-112: a loop's order by counting every order (3 to
 -- route.ALL_MAX stops), the record of how it was chosen
 do
 	local function euclidD(a, b) return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) end
@@ -1474,7 +1541,7 @@ do
 		end
 		return route.clockwise(h, list)
 	end
-	-- Whittlesey group 4 (the user's game, 2026-12-16: town Whittlesey, a
+	-- Whittlesey group 4 (a played game: town Whittlesey, a
 	-- tram loop one way, read with paths): the hub (the station's place)
 	-- and stops n12, n5, n6, nearly on one line out from the hub
 	local wHub = { x = -728.4, y = 5068.4 }
@@ -1496,7 +1563,7 @@ do
 		end
 	end
 	local function middle(order) return order[2].id end
-	-- the way a loop's order runs (BUG.md BHP-112, the user's choice A): nearly
+	-- the way a loop's order runs (BHP-112): nearly
 	-- on one line from the stop nearer the hub, else clockwise
 	-- (and only when one end, the first or the last stop, is clearly
 	-- nearer the hub: route.NEAR_GAP)
@@ -1524,7 +1591,7 @@ do
 		-- n6, n5, n12 and n6, n12, n5 are 0.02 m apart: as long (route.TIE);
 		-- run from its nearer end the first takes n5 (nearer the hub)
 		-- before n12. Nearly on one line (flatness 0.003): from the stop
-		-- nearer the hub, n6 (the user's choice A: ハブ → 6 → 5 → 12 → ハブ), not
+		-- nearer the hub, n6 (hub → 6 → 5 → 12 → hub), not
 		-- clockwise (that started at n12)
 		eq(ids(o[1]), "n6,n5,n12")
 		truthy(route.flatness(wHub, o[1]) < route.FLAT, "nearly on one line")
@@ -1571,7 +1638,7 @@ do
 		eq(ids(route.orders("loop1", wHub, { s[2], s[3], s[1] })[1]), "n6,n5,n12")
 	end)
 
-	-- BUG.md BHP-115 (the user, 2026-12-16: a new stop on a line was put where
+	-- BHP-115 (a new stop on a line was put where
 	-- it made a long detour): a stop joined to a line that keeps its order
 	local function byIds(list)
 		local of, out = {}, {}
@@ -1756,7 +1823,7 @@ do
 		eq(#o, 1); eq(ev, nil)
 	end)
 
-	test("BHP-112 the user's A: a round round the hub runs clockwise as before; nearly on one line from the nearer stop, either side of route.FLAT", function()
+	test("BHP-112: a round round the hub runs clockwise as before; nearly on one line from the nearer stop, either side of route.FLAT", function()
 		local h = { x = 0, y = 0 }
 		-- round the hub: clockwise, the far stop may come first
 		local sq = { { id = "n", x = 0, y = 100 }, { id = "e", x = 100, y = 0 },
@@ -1802,7 +1869,7 @@ do
 		eq(dir, "cw")
 	end)
 
-	test("BHP-112 the user's A, the inspection of 48ad37b: a thin long round with both ends about as near the hub stays clockwise, either side of route.NEAR_GAP; Whittlesey group 4 still from n6", function()
+	test("BHP-112, the inspection of 48ad37b: a thin long round with both ends about as near the hub stays clockwise, either side of route.NEAR_GAP; Whittlesey group 4 still from n6", function()
 		-- out along y = 0 and back along y = 43 (1 km x 43 m), the hub by
 		-- the start: the ends (a1, b1) both by the hub
 		local h = { x = 0, y = 20 }
@@ -1859,7 +1926,7 @@ do
 		eq(r.groups[1].lines[1], cwLine, "the clockwise line")
 	end)
 
-	test("BHP-112 the user's A: a cost that differs by the way: a round nearly on one line is weighed the way it runs (the review of 1fe2bdf)", function()
+	test("BHP-112: a cost that differs by the way: a round nearly on one line is weighed the way it runs (the review of 1fe2bdf)", function()
 		local h = { x = 0, y = 0 }
 		local stops = { { id = "a", x = 300, y = 0 }, { id = "b", x = 600, y = -20 }, { id = "c", x = 900, y = 0 } }
 		-- a -> b dear one way only
@@ -1903,7 +1970,7 @@ do
 		near(ev9.cost, round(h, o9[1], euclidD), 1e-9)
 	end)
 
-	test("BHP-112 the user's A: linegroups reads a built loop both ways nearly on one line with the line run from the nearer stop as line 1", function()
+	test("BHP-112: linegroups reads a built loop both ways nearly on one line with the line run from the nearer stop as line 1", function()
 		local pos = { [1] = { x = 0, y = 0 }, [61] = { x = 300, y = 0 }, [62] = { x = 600, y = 10 }, [63] = { x = 900, y = 30 } }
 		local function input(lines)
 			return { lines = lines, town = { [1] = true, [61] = true, [62] = true, [63] = true }, hub = 1,
@@ -1955,7 +2022,7 @@ do
 	end)
 
 	-- BHP-113: 7 stops took 26 to 54 ms in the game's Lua 5.2 (no jit,
-	-- E-20261216-bhp-order), 10 to 11 ms here under luajit -joff; now 1.6 ms
+	-- measured in the game), 10 to 11 ms here under luajit -joff; now 1.6 ms
 	-- under -joff. The bound leaves room for a slow machine, not for the
 	-- old way of counting (5 to 6 ms here with the jit)
 	test("BHP-113: 7 stops (5040 orders) take under 3 ms (the best of 5 runs)", function()
@@ -2114,7 +2181,7 @@ do
 end
 
 ------------------------------------------------------------------------
--- the first groups (D-20261129-25/26: no draft; the first group of a town
+-- the first groups (no draft; the first group of a town
 -- without lines takes every stop, later stops join no group)
 ------------------------------------------------------------------------
 
@@ -2327,7 +2394,7 @@ test("codec: very deep text is refused, not a stack overflow", function()
 	eq(codec.decode(string.rep("[", 100) .. string.rep("]", 100)), nil)
 end)
 
-test("codec: a plan survives the savegame form; the groups only the window's form (the user, 2026-11-30)", function()
+test("codec: a plan survives the savegame form; the groups only the window's form", function()
 	local s = sample()
 	plan.newGroupFrom(s, "n2")
 	plan.setHub(s, { kind = "stop", id = "n1" })
@@ -2539,7 +2606,7 @@ test("geometry: labelBox centres the label, keeps it inside the map, needs its s
 end)
 
 
--- the review of E-20261208-bhp-ui1: the hovered stop's label right over
+-- from a look review: the hovered stop's label right over
 -- its mark, not over its range disc's top edge (about 95 px off)
 test("geometry: labelAbove puts the label's bottom LABEL_LIFT over the mark's top, centred, kept inside", function()
 	local v = geometry.fit({ { x = 0, y = 0 }, { x = 1000, y = 1000 } })
@@ -2569,7 +2636,7 @@ test("geometry: labelAbove puts the label's bottom LABEL_LIFT over the mark's to
 	eq(geometry.labelBox(v, x, y, 100, 28, nil, nil, 0 / 0), nil)
 	-- labelBox without dy: as before
 	near(assert(geometry.labelBox(v, x, y, 100, 28)).ly, H / 2, 1e-6)
-	-- D-20261208-06 10 item 5: given the mark's half height down, a label
+	-- given the mark's half height down, a label
 	-- that does not fit over the mark goes under it: its top LABEL_LIFT
 	-- under the mark's bottom
 	b = assert(geometry.labelAbove(v, tx, ty, 100, 28, 8, 8))
@@ -3399,7 +3466,7 @@ test("regression BHP-2: occupancy and average take tables, NaN and inf without a
 	eq(present.num(nil), nil)
 end)
 
--- spec 11.26 item 12 (D-20261208-06 12): v2.html's 12 colours
+-- spec 11.26 item 12: v2.html's 12 colours
 test("present: building colours are the dark-ground table, four levels per use", function()
 	local want = {
 		R = { "#C3F8C5", "#8CE393", "#4DCC5E", "#14B03A" },
@@ -3817,7 +3884,7 @@ test("proto: state survives a plan with a cycle and stray userdata", function()
 end)
 
 ------------------------------------------------------------------------
--- open's parts and the errors command (BUG.md BHP-1)
+-- open's parts and the errors command (BHP-1)
 ------------------------------------------------------------------------
 test("proto: open takes parts, one of the listed values; omitted is fine", function()
 	for _, v in ipairs({ "window", "list", "map-empty", "map", "markers", "all" }) do
@@ -3880,7 +3947,7 @@ test("diag: nothing is written with nothing new; a failure with the remote probe
 	eq(r.errors[1].key, nil, "the inner key was written")
 end)
 
--- the logging policy (D-20261209-14) and the user's choice A (2026-12-09): on a
+-- the logging policy: on a
 -- failure and at the end of a build only, the newest 50, in the player's game
 -- (no remote probe) too
 test("regression: with no remote probe a failure is written (only a new one; the rest at the build's end), the newest 50", function()
@@ -4646,8 +4713,8 @@ end)
 ------------------------------------------------------------------------
 -- spec 11.13 (7 D): a stop excluded and put back comes back at its place
 -- in the group's hand order or the order read from the game, so a group
--- left as it was is as it was (the user 2026-12-04: a stop excluded by
--- mistake came back last and the group read "changed", D-20261204-09)
+-- left as it was is as it was (a stop excluded by
+-- mistake came back last and the group read "changed")
 ------------------------------------------------------------------------
 
 -- a group read from the game (readGroup) with what model.readGroups keeps
@@ -5028,7 +5095,7 @@ test("regression BHP-68: a tram way gets withRoad true where one lane carries no
 	eq(#joins, 2)
 	for _, j in ipairs(joins) do eq(j.withRoad, false, "car lanes both sides") end
 	-- tram_new (TRAM and ELECTRIC_TRAM only): withRoad true both ways, as the
-	-- game's own join (node 12446, E-20261209-bhp-tp5)
+	-- game's own join (node 12446)
 	local tramNew = { L(false, { 5, 6 }), L(true, { 5, 6 }) }
 	joins = track.tramJoins({ entity = -1, lanes = lanes, atNode0 = false },
 		{ { entity = 8, lanes = tramNew, atNode0 = true } })
@@ -5088,7 +5155,7 @@ test("track: the trams bought follow the year: horse cars before 1910, the elect
 end)
 
 test("regression: a tram that runs on its own track only (onRoad false) is no tram choice", function()
-	-- the user's 1954 game: a suspended monorail mod, carrier TRAM and
+	-- a 1954 game: a suspended monorail mod, carrier TRAM and
 	-- ELECTRIC_TRAM_TRACK only, 41 seats, came first over the base trams
 	local function V(id, o)
 		local v = { id = id, name = "t" .. id, capacity = 25, from = 1900, to = 0, tram = true, engines = 1, horse = false,
@@ -5575,7 +5642,7 @@ test("present: stopTip lists the lines under the name and the reach, none for no
 	eq(present.stopTip("Old stop", "40 people", nil), "Old stop\n40 people")
 	-- junk in the list is left out
 	eq(present.stopTip("A", "r", { "L", 5, "", userdata() }), "A\nr\nL")
-	-- no reach text: no line of it (the stops tab, D-20261208-06 10 item 8)
+	-- no reach text: no line of it (the stops tab)
 	eq(present.stopTip(nil, nil, nil), "")
 	eq(present.stopTip("A", nil, { "Bus 1" }, nil, "click"), "A\nBus 1\nclick")
 end)
@@ -5987,14 +6054,14 @@ local function shapeOf(seq)
 end
 
 test("linegroups: out-and-back (goes out and comes back) or a loop one way by the line's stops; others none", function()
-	eq(shapeOf({ "A", "B", "C", "B" }), "p2p:B,C", "the user's A→B→C→B")
+	eq(shapeOf({ "A", "B", "C", "B" }), "p2p:B,C", "A→B→C→B")
 	eq(shapeOf({ "H", "A", "B", "C", "B", "A" }), "p2p:A,B,C", "as the planner writes one")
 	eq(shapeOf({ "H", "A" }), "p2p:A", "two stops: out and back")
 	eq(shapeOf({ "H" }), "p2p:", "one stop")
 	eq(shapeOf({ "H", "A", "B", "C" }), "loop:A,B,C")
 	eq(shapeOf({ "H", "A", "B" }), "loop:A,B")
-	-- turned round: an out-and-back the game's list starts midway (the
-	-- user's list of 2026-11-30, 11), from the end met first
+	-- turned round: an out-and-back the game's list starts midway, from
+	-- the end met first
 	eq(shapeOf({ "H", "A", "H", "B" }), "p2p:H,B", "A → H → B → H: out and back, turning at A and B")
 	eq(shapeOf({ "A", "B", "A", "C" }), "p2p:A,C", "B → A → C → A")
 	eq(shapeOf({ "B", "C", "B", "A" }), "p2p:B,A", "out and back started midway: turns at C and A")
@@ -6010,7 +6077,7 @@ test("linegroups: out-and-back (goes out and comes back) or a loop one way by th
 end)
 
 test("linegroups: the other way round is any turn of the reversed stops (A→B→C and B→A→C)", function()
-	truthy(linegroups.reverseOf({ "A", "B", "C" }, { "B", "A", "C" }), "the user's example")
+	truthy(linegroups.reverseOf({ "A", "B", "C" }, { "B", "A", "C" }), "the example")
 	truthy(linegroups.reverseOf({ "A", "B", "C" }, { "C", "B", "A" }))
 	truthy(linegroups.reverseOf({ "A", "B", "C" }, { "A", "C", "B" }))
 	truthy(not linegroups.reverseOf({ "A", "B", "C" }, { "B", "C", "A" }), "the same way round")
@@ -6128,7 +6195,7 @@ test("linegroups: bus or tram by the vehicles, by the stops without; one stop's 
 		[733] = { groups = { 14 }, veh = BUS },
 	}))
 	eq(r.groups[1].mode, "tram", "more trams than buses")
-	-- no vehicles: a bus (the user's list of 2026-11-30, 12), the tram only
+	-- no vehicles: a bus, the tram only
 	-- by emptyMode (a depot that reaches the stops), below
 	eq(r.groups[2].mode, "bus", "no vehicles: every stop takes trams, one no buses: still a bus")
 	eq(r.groups[2].pick.mode, "bus", "no emptyMode: the bus, said")
@@ -6145,7 +6212,7 @@ test("linegroups: bus or tram by the vehicles, by the stops without; one stop's 
 	eq(#linegroups.read(lgInput({ [1] = "junk", x = {} })).groups, 0)
 end)
 
--- the list the user agreed to on 2026-11-30 (A-D): terminals as stops,
+-- the list of 2026-11-30 (A-D): terminals as stops,
 -- the "does not stop at the hub" toggle, the remaining lines as groups,
 -- bus or tram for a line with no vehicles
 test("list 2026-11-30 B/C: a line without the hub does not stop at the hub; its order every stop, from its first", function()
@@ -6376,7 +6443,7 @@ end)
 
 test("spec 11.18 present (BHP-74: nearestColor counts the neutral 0): a line in 0's own grey is 0, a near one too; the others as before", function()
 	eq(present.nearestColor(present.PALETTE[0]), 0)
-	eq(present.nearestColor({ 0.81, 0.84, 0.89 }), 0, "the e2e's line grey (E-20261210-bhp-rw1a), 9 before")
+	eq(present.nearestColor({ 0.81, 0.84, 0.89 }), 0, "the e2e's line grey, 9 before")
 	eq(present.nearestColor({ 0.80, 0.83, 0.90 }), 0, "near 0")
 	eq(present.nearestColor(present.PALETTE[9]), 9)
 	for i = 1, #present.PALETTE do eq(present.nearestColor(present.PALETTE[i]), i) end
@@ -6650,8 +6717,7 @@ test("roads.turnKnown: only two ways that carry their nodes can tell a U-turn", 
 end)
 
 ------------------------------------------------------------------------
--- the routes beside the street's middle, on their lanes' side (the user,
--- 2026-11-30)
+-- the routes beside the street's middle, on their lanes' side
 ------------------------------------------------------------------------
 -- a step on street id with its lane as read.findPath reads it: off metres
 -- to the left of the lane's own direction ax, ay (the game's street lanes
@@ -6775,7 +6841,7 @@ local function sinBetween(q1, q2, a, b)
 end
 
 test("geometry.sideOffset (2026-12-12): at a 90 degree bend both moved pieces run parallel to their street at d, on either side", function()
-	-- the user: left of its way a line bulged a little at a corner, right of it
+	-- before: left of its way a line bulged a little at a corner, right of it
 	-- the corner cut in
 	local line = { { x = 0, y = 0 }, { x = 100, y = 0 }, { x = 100, y = 100 } }
 	for _, s in ipairs({ 1, -1 }) do
@@ -7148,12 +7214,12 @@ test("flow: one class per period, alphas, set count and set; the layers of the s
 	eq(tails, 576)
 	local L = present.flowLayers(present.FLOW_DEFAULT)
 	eq(present.FLOW_DEFAULT.mode, "flow")
-	-- the defaults (the user, 2026-12-12, on tail in 4 sets at 1.5 s: chosen): 4
+	-- the defaults (on tail in 4 sets at 1.5 s: chosen): 4
 	-- layers of tail
 	eq(present.FLOW_DEFAULT.period, 1.5)
 	eq(present.FLOW_DEFAULT.groups, 4)
 	eq(L.n, 4)
-	-- low 0 (the user, 2026-11-30: 0.4 was hard to see, 0 somewhat better)
+	-- low 0 (0.4 was hard to see, 0 somewhat better)
 	eq(present.FLOW_DEFAULT.low, 0)
 	eq(table.concat(L.classes, ","), "bhp-flow-p15-l0-h100-n4-i1-tail,bhp-flow-p15-l0-h100-n4-i2-tail,"
 		.. "bhp-flow-p15-l0-h100-n4-i3-tail,bhp-flow-p15-l0-h100-n4-i4-tail")
@@ -7199,7 +7265,7 @@ test("flow: one class per period, alphas, set count and set; the layers of the s
 	eq(present.flowLayers({ mode = "flow", period = 1.5, low = 0, high = 1, groups = 3, shape = "saw" }), nil)
 end)
 
--- the user, 2026-12-12: a moving 1, 0.5, 0; then on the first tail (up at
+-- 2026-12-12: a moving 1, 0.5, 0; then on the first tail (up at
 -- once): an odd, sudden move, so others were made to compare in the game and
 -- that one dropped
 test("flow tail: fades in over 1/max(n, 3) of the period to its peak at (i - 1) / n, down over twice that; n = 3 and 4 read 0, 0.5, 1, 0 along the way; the keyframes are that line", function()
@@ -7362,7 +7428,7 @@ test("proto: flow takes only the listed values and a length in its range; flowst
 	eq(proto.answer({ seq = 3, op = "flow", changed = true, flow = { mode = "off" } }).flow.mode, "off")
 end)
 
--- the user, 2026-11-30: a thicker line
+-- a thicker line
 test("proto and present: flow's width takes 2 to 10 map px; the thin legs half of it; 6 by default", function()
 	local F = present.FLOW
 	eq(F.MIN_WIDTH, 2)
@@ -7500,13 +7566,13 @@ end)
 ------------------------------------------------------------------------
 
 test("geometry.chartInsets: the engine's formula, halves cut to whole pixels, the bottom never below 0", function()
-	-- fontSize 1 at UI scale 2: H 4 (BUG.md BHP-31, E-20261130-10)
+	-- fontSize 1 at UI scale 2: H 4 (BHP-31)
 	local r = assert(geometry.chartInsets(4, 0, 0))
 	eq(r.left, 8)
 	eq(r.right, 2)
 	eq(r.top, 4)
 	eq(r.bottom, 0)
-	-- the inherited font 14 (E-20261130-08: top 38, bottom 53 measured)
+	-- the inherited font 14 (top 38, bottom 53 measured)
 	r = assert(geometry.chartInsets(39, 0, 0))
 	eq(r.top, 39)
 	eq(r.bottom, 53)
@@ -7666,7 +7732,7 @@ test("zoom: stops where the range discs reach the measured size (BHP-33): + and 
 	-- wider than a street stop's; its frame decides for every disc
 	eq(F.RADIUS, 175)
 	truthy(F.RADIUS > coverage.RADIUS)
-	-- the widest frame measured to draw right (E-20261130-14, -15)
+	-- the widest frame measured to draw right (-15)
 	eq(F.MAX_SIZE, 268)
 	local function frameAt(v, r)
 		return present.fillFrame(2 * (r or F.RADIUS) / geometry.scale(v))
@@ -7762,7 +7828,7 @@ test("fill: the frame is the circle's width x 256 / 250 (the picture's disc), it
 	eq(present.FILL.DISC_D, 250)
 	near(present.fillFrame(250), 256)
 	near(present.fillFrame(125), 128)
-	-- the circle measured in the player's game (BUG.md BHP-31: about 137 px
+	-- the circle measured in the player's game (BHP-31: about 137 px
 	-- at the map's scale, drawn 136 by the 8 px classes)
 	local f = present.fillFrame(137)
 	near(f, 137 * 256 / 250)
@@ -8395,7 +8461,7 @@ test("spec 4.5 11.11 consist.buyCount: a new group the plan on each line; old li
 end)
 
 ------------------------------------------------------------------------
--- trace.lua: the record of actions and builds (BUG.md BHP-67)
+-- trace.lua: the record of actions and builds (BHP-67)
 ------------------------------------------------------------------------
 local traceMod = require(P .. "trace.lua")
 
@@ -8547,7 +8613,7 @@ test("trace: the setting off writes no line; on writes each entry once as [BHP] 
 	end)
 end)
 
--- the logging policy (D-20261209-14): each entry has a level; a failure
+-- the logging policy: each entry has a level; a failure
 -- (error, warn) reaches the log whatever the setting, info and debug only
 -- with it on
 test("regression: trace's levels: warn and error written with the setting off, once; info and debug only with it on", function()
@@ -8666,7 +8732,7 @@ test("present.problemLegs: each leg with a problem from which stop to which, way
 end)
 
 ------------------------------------------------------------------------
--- mousetrace.lua: the group list's mouse events (BUG.md BHP-44)
+-- mousetrace.lua: the group list's mouse events (BHP-44)
 ------------------------------------------------------------------------
 local mousetrace = require(P .. "mousetrace.lua")
 
@@ -8804,7 +8870,7 @@ test("mousetrace: takes nil, junk and an event whose fields raise; a type not in
 end)
 
 ------------------------------------------------------------------------
--- the window's size: the content follows it (the user, 2026-12-05: the map
+-- the window's size: the content follows it (the map
 -- grows, the tabs keep their width, the list takes the height, the header
 -- and the foot keep theirs, no smaller than now)
 ------------------------------------------------------------------------
@@ -9006,7 +9072,7 @@ do
 		m = measuredModel(1, 2, 1280, 992, 24)
 		eq(resize.noteScale(m), 2)
 		-- a Chart stretched at the base classes (the testplay's 2532 x 882,
-		-- BUG.md BHP-48): the two ways disagree, no scale, counted once a draw
+		-- BHP-48): the two ways disagree, no scale, counted once a draw
 		m = measuredModel(3, 2, 2532, 882)
 		eq(resize.noteScale(m), nil)
 		eq(resize.noteScale(m), nil)
@@ -9051,7 +9117,7 @@ do
 		w, h = resize.mapSize(m, 640, 520)
 		eq(w, 782)
 		eq(h, 521)
-		-- E-20261205-bhp-ceb9: 940 x 720 asked, the Chart 1560 x 1040: drawn 780 x 520
+		-- measured: 940 x 720 asked, the Chart 1560 x 1040: drawn 780 x 520
 		m.mapRects.px.chart = { w = 1560, h = 1040 }
 		w, h, from = resize.mapSize(m, 940, 720)
 		eq(w, 780)
@@ -9351,7 +9417,7 @@ do
 		wm.reset()
 	end)
 
-	-- BUG.md BHP-99: build 40444's WindowParam has no resizable and no
+	-- BHP-99: build 40444's WindowParam has no resizable and no
 	-- onMovedChange; assigning one fails the whole window (react.lua's
 	-- makeUserdata). The planner asks base's own param class once a Lua
 	-- state whether it takes each field.
@@ -9466,10 +9532,10 @@ test("coverage.reachedEach: per stop the buildings reachedBy gives, on one grid;
 end)
 
 ------------------------------------------------------------------------
--- the people are those living in the homes (spec 11.19, D-20261205-20)
+-- the people are those living in the homes (spec 11.19)
 ------------------------------------------------------------------------
 
-test("D-20261205-20 coverage.applyResidents: the people of a stop, the summary and the town's total count residents, not capacity", function()
+test("coverage.applyResidents: the people of a stop, the summary and the town's total count residents, not capacity", function()
 	-- homes 100 (cap 10, 3 living), 101 (cap 10, none in the map: 0), a
 	-- shop 102 (cap 50), a home far off 109 (cap 10, 7 living)
 	local b = siTown(10)
@@ -9502,7 +9568,7 @@ test("D-20261205-20 coverage.applyResidents: the people of a stop, the summary a
 	near(withRes[1].share, withCap[1].share)
 end)
 
-test("D-20261205-20 coverage.applyResidents: not read (nil, a string, userdata) puts every home back to its capacity", function()
+test("coverage.applyResidents: not read (nil, a string, userdata) puts every home back to its capacity", function()
 	local b = siTown(3)
 	eq(coverage.applyResidents(b, { [100] = 1, [101] = 2, [102] = 3 }), "residents")
 	eq(coverage.totalPeople(b), 6)
@@ -9516,7 +9582,7 @@ test("D-20261205-20 coverage.applyResidents: not read (nil, a string, userdata) 
 	eq(coverage.summary(b, { siStop("a", 0) }).total, 30)
 end)
 
-test("D-20261205-20 coverage.applyResidents edge cases: empty map, nil and userdata buildings, odd counts, a home with no entity", function()
+test("coverage.applyResidents edge cases: empty map, nil and userdata buildings, odd counts, a home with no entity", function()
 	-- an empty map (or one of none of the town's homes): its keys are not
 	-- the buildings, so the capacity, not every home at 0
 	local b = siTown(2)
@@ -9634,7 +9700,7 @@ test("spec 11.41 coverage.visitorsOfStop: not read, an empty map, no entity, odd
 	eq(p0, 0); eq(v0, nil)
 end)
 
-test("D-20261205-20 coverstat: byUse counts the people as the window does; peopleIn residents, cap kept", function()
+test("coverstat: byUse counts the people as the window does; peopleIn residents, cap kept", function()
 	local b = siTown(4)
 	coverage.applyResidents(b, { [100] = 6, [101] = 1 })
 	local m = coverstat.measure(b, { plan = { siStop("a", 0) }, now = {} }, {}, nil, {})
@@ -10033,7 +10099,7 @@ do
 
 	test("terminal: stopNumber, stopIndex and stopCount count the waypoints as base's line manager does", function()
 		-- A (2 waypoints), B, C (1), A: numbers 1, 4, 5, 7 of 7 (base's 3D
-		-- view and its popover's title: E-20261213-bhp-termspike T2, 停留所5
+		-- view and its popover's title, measured: 停留所5
 		-- after a stop with one waypoint)
 		local stops = { { group = 1, waypoints = 2 }, { group = 2, waypoints = 0 }, { group = 3, waypoints = 1 },
 			{ group = 1, waypoints = 0 } }
@@ -10214,7 +10280,7 @@ do
 		local reads, num, now = 0, { 3, 6, 6468 }, 10
 		withEnv({ reactLine = function() reads = reads + 1 return { path = {}, n = reads } end,
 			-- the game's Revision: a new table each read, num as measured on
-			-- 40460 (E-20261213-bhp-termspike T5)
+			-- 40460 (measured)
 			revision = function() return num and { num = { num[1], num[2], num[3] } } or nil end,
 			now = function() return now end }, function()
 			local ls = terminal.lineState(29454)
@@ -10410,7 +10476,7 @@ do
 end
 
 ------------------------------------------------------------------------
--- spec 11.28 (D-20261208-10): one-way streets, lines turned round
+-- spec 11.28: one-way streets, lines turned round
 ------------------------------------------------------------------------
 do
 	local oneway = require(P .. "oneway.lua")
@@ -10473,7 +10539,7 @@ do
 
 	test("spec 11.28 oneway.oppositeLane: the same street's lane back, by its ends, modes and offset", function()
 		local BUS, TRAM, ET = 3, 5, 6
-		-- as measured (TF3ナレッジ routing.md): 0, 3 walkways, 1 node 2 -> 1,
+		-- as measured: 0, 3 walkways, 1 node 2 -> 1,
 		-- 2 node 1 -> 2
 		local two = {
 			{ index = 0, from = 1, to = 2, modes = {}, offset = -6.65 },
@@ -10535,8 +10601,7 @@ do
 		eq(#oneway.reverseWaypoints(userdata(), nil), 0)
 	end)
 
-	-- 2026-12-09 (the user: a reorder should make the route anew, bhp's
-	-- plan 1, only the waypoints of a stop whose next stop changed go): what a
+	-- 2026-12-09 (a reorder makes the route anew, only the waypoints of a stop whose next stop changed go): what a
 	-- rewrite does with each old stop's waypoints
 	local function fateOf(og, ng, drop)
 		local f = oneway.waypointFate(og, #og, ng, drop)
@@ -10593,8 +10658,7 @@ end
 
 ------------------------------------------------------------------------
 -- 2026-12-09: the waypoints as marks on the lines tab's map, removed one
--- by one (the user: the waypoints in the stop list, to be deleted there, and
--- yes to bhp's marks on the map)
+-- by one (the waypoints are also in the stop list, to be deleted there)
 ------------------------------------------------------------------------
 test("2026-12-09 geometry.waypointAt: param 0, 0.5, 1 along the lane's own way; a lane node1 -> node0 counts from node1; junk", function()
 	-- a street from (0, 0) (node 1) to (100, 50) (node 2)
@@ -10663,7 +10727,7 @@ test("2026-12-09 plan.waypointKey: one waypoint's key; wpdelete now: no plan.dro
 end)
 
 ------------------------------------------------------------------------
--- spec 11.36 (D-20261208-08): a group's route value (weights.lua) and
+-- spec 11.36: a group's route value (weights.lua) and
 -- what it does to the plan's status
 ------------------------------------------------------------------------
 
@@ -11044,7 +11108,7 @@ do
 		eq(table.concat(got, ","), "0,1,1.5,2,3,4,5")
 	end)
 
-	-- E-20261208-route-speed's pair 2: a slow street of 600 m at 8.33 m/s
+	-- the speed e2e's pair 2: a slow street of 600 m at 8.33 m/s
 	-- (entity 1) and a fast way of 1140 m at 22.22 m/s (2, 3) from A to B
 	local A, B, C = 1000, 1001, 1002
 	local speedG = lanes.build({ entities = {
@@ -11346,7 +11410,7 @@ end
 
 -- spec 11.36 stage 5 (spec 5.7 4): the hub (lanes.hub, lanes.hubCosts,
 -- lanes.hubLegs) and the walk from one place to many (lanes.searchAll).
--- Pure: nothing calls them yet (stage 6). The hub is E-20261208-route-hub's
+-- Pure: nothing calls them yet (stage 6). The hub is an e2e's
 -- modular_terminal as measured (data/i1-stationtn.json, i1-conn.json,
 -- i1-hub.json): station 6022 (4 rows one way, platforms 0..3 at 6022:3,
 -- :10, :72, :77), the part 31567 (the mouths to the rows and the loop round
@@ -11567,7 +11631,7 @@ do
 		local W, E = { inn = K(31580, 2), out = K(31580, 3) }, { inn = K(31339, 2), out = K(31339, 3) }
 		local ways = assert(lanes.hubWays(g, info))
 		truthy(lanes.hubWays(g, info) == ways, "worked out once an info")
-		-- rows one way [計測 E-20261208-route-hub]: 0 and 1 in from +x, out to
+		-- rows one way [計測]: 0 and 1 in from +x, out to
 		-- -x; 2 and 3 in from -x, out to +x; the other mouth of each side
 		-- drives the loop once
 		local function straight(set)
@@ -12401,7 +12465,7 @@ test("spec 11.40 occlog: sameSig and adopt: the same, turned (kept, the same ave
 	eq(occlog.waitAvg(r2, 3), 7, "stop 1")
 	eq(occlog.lineAvg(r2), occlog.lineAvg(rec))
 	eq(rec.sig, "1;2;3", "the old record is not changed")
-	-- the same: the same record; changed: a new empty one (D-20261211-05 追記 5)
+	-- the same: the same record; changed: a new empty one
 	local r3, w3 = occlog.adopt(rec, { 1, 2, 3 })
 	eq(w3, "same"); eq(r3, rec)
 	local r4, w4 = occlog.adopt(rec, { 1, 2, 4 })

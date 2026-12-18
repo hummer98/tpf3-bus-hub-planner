@@ -10,7 +10,7 @@
 -- ELECTRIC_TRAM). The track wanted follows the year: no catenary before
 -- 1910 (the base game's tram track tool offers it from then on,
 -- tram_track_tool.res.lua, param_util.tramCatenaryYearFrom), catenary from
--- then on (the user's decision C).
+-- then on.
 local track = {}
 
 track.ELECTRIC_FROM = 1910
@@ -155,8 +155,8 @@ local function copy(set)
 	return c
 end
 
--- The lanes' modes once each side has the track wanted (the user's
--- decision F, both sides). A side that has it is left alone; a side with
+-- The lanes' modes once each side has the track wanted (both sides). A
+-- side that has it is left alone; a side with
 -- plain track where electric is wanted gets the catenary on that lane;
 -- any other side gets TRAM (and ELECTRIC_TRAM when wanted) on its kerb
 -- lane, so no side ends up with two tram lanes. The lanes read are not
@@ -217,7 +217,7 @@ end
 -- gets (game_build's tramOnly). The game makes no transport-network edge
 -- inside the node for a connection with withRoad false: a tram-only
 -- connection laid that way stayed without edges and the tram line had no
--- way (E-20261209-bhp-tp5, node 12452), while the game's own join of a
+-- way (node 12452), while the game's own join of a
 -- street to tram_new (node 12446) is withRoad true and withTram true and
 -- gets edges for TRAM and ELECTRIC_TRAM only. So withRoad is true where
 -- one of the two lanes carries no road vehicle (BUS, CAR, TRUCK, the
@@ -275,8 +275,8 @@ end
 -- A model is taken when it is a tram with seats and an engine, runs on the
 -- street (onRoad not false: the planner lays tram lanes on streets), on sale
 -- that year (from <= year < to; 0 = no limit), and fits the track the
--- planner lays then: before 1910 (no catenary, the user's decision C) only
--- a horse tram (the user's decision E: in the 1900s one horse car), from
+-- planner lays then: before 1910 (no catenary) only
+-- a horse tram (in the 1900s one horse car), from
 -- 1910 any, the electric ones too.
 function track.tramChoices(models, year)
 	year = type(year) == "number" and year or 0

@@ -15,7 +15,7 @@ local diag = require "hummer_bus_hub_planner::/gui/bus_hub_planner/diag.lua"
 local read = {}
 
 -- Every call goes to the record (trace.lua: kind "log"; a repeat counted
--- on its entry). level (the logging policy, D-20261209-14): "error"
+-- on its entry). level (the logging policy): "error"
 -- (failed, could not go on), "warn" (failed, went on another way; the
 -- default), "info" (a main step done, with its counts), "debug" (the
 -- rest). An error or a warn is a failure: one log line per key and Lua
@@ -105,7 +105,7 @@ end
 -- z: a street's position0 is a Vec3f, a lane's geometry.params.pos a Vec2f,
 -- and asking a Vec2f for z is an exception of the engine, which pcall takes
 -- but which writes a minidump each time: a town's lanes read in a command's
--- answer held the game for minutes (BUG.md BHP-94).
+-- answer held the game for minutes (BHP-94).
 local function xy(v)
 	if v == nil then return nil end
 	local ok, x, y = pcall(function() return v.x, v.y end)
@@ -146,7 +146,7 @@ function read.player()
 end
 
 -- The player's money (the ACCOUNT component's balance; a read-only eval
--- returned it, KB tools.md [計測 mod-keeper 2026-12-08]); nil when it
+-- returned it [計測 2026-12-08]); nil when it
 -- cannot be read. Main thread.
 function read.balance()
 	local ok, v = pcall(function()
@@ -167,7 +167,7 @@ end
 -- the main thread only (the window's open, model.refreshLive), never in a
 -- recipe body. Build 40444 has no such call: its setting is read from
 -- api.util.getAppConfig().fontScaleClass, the same number, so the rows are
--- not measured at "small" under larger text (BUG.md BHP-121). Neither
+-- not measured at "small" under larger text (BHP-121). Neither
 -- there, or failing, is "small".
 function read.fontScale()
 	local section = require "hummer_bus_hub_planner::/gui/bus_hub_planner/section.lua"
@@ -180,7 +180,7 @@ end
 
 local function landUse(t)
 	-- PersonCapacity.type is a LandUseType: RESIDENTIAL 0, COMMERCIAL 1,
-	-- INDUSTRIAL 2 (read in the game, E-20261211-bhp-occfin raw/G22_enum.json;
+	-- INDUSTRIAL 2 (read in the game;
 	-- the 1-3 once noted here were wrong); compared with the enum first.
 	-- The fallback below, for a game with no enum only, reads the same 0-2.
 	local ok, E = pcall(function() return api.type.enum.LandUseType end)
@@ -606,7 +606,7 @@ read.DEPOT_EXTRA = 300
 -- A depot takes trams when its transportModes holds TRAM or ELECTRIC_TRAM
 -- (keyed by the enum's values, as remote_probe's depotModes reads them), or
 -- when its carrier is TRAM. The game's VEHICLE_DEPOT has no carrier field
--- [計測: e2e E-20261127-13, tram_depot.con's depot read carrier nil, and
+-- [計測: an e2e, tram_depot.con's depot read carrier nil, and
 -- remote_probe told it by its transportModes], so the modes come first;
 -- carrier stays for a depot that has one.
 local function isTramDepot(d, carrier, modes)
@@ -770,8 +770,8 @@ end
 -- the game's GUI Lua, api.engine.util.pathfinding.findPathNodeToNode is a
 -- table that can be called (type "table", eval calls it and gets a path)
 -- [計測: 2026-11-30, St Mary Cray], and getmetatable gives false for the
--- engine's functions, their metatable protected (remote_probe's
--- KNOWN_BEHAVIOR, measured by aom-probe 2026-11-26). So a protected
+-- engine's functions, their metatable protected (measured
+-- 2026-11-26). So a protected
 -- metatable (anything but a table or nil) counts as callable: a wrong
 -- yes only makes the call fail inside read.findPath's pcall, and the leg
 -- falls back to the own search. No metatable (a plain table): not.
@@ -795,7 +795,7 @@ function read.canFindPath()
 	return ok and read.callable(fn) and enum("TransportMode.BUS") ~= nil
 end
 
--- The last read.findPath call that asked the engine (D-20261130-15, the
+-- The last read.findPath call that asked the engine (the
 -- e2e state's pathProbe.lastCall): { ok = its pcall went through, error =
 -- the error's first 200 characters when not, mode }; nil before the first.
 read.lastFindPath = nil
@@ -1090,8 +1090,8 @@ end
 
 -- The lanes of one TRANSPORT_NETWORK component that take buses (its
 -- edges whose transportModes has BUS: the userdata is keyed by the enum's
--- value itself, from 0 [計測: TF3 notes/construction, E-20261209-bhp-tp6
--- J09]), as plain numbers: { index (0-based, EdgeId's), fromE, fromI, toE,
+-- value itself, from 0 [計測]), as plain numbers:
+-- { index (0-based, EdgeId's), fromE, fromI, toE,
 -- toI (conns[1], conns[2]), length (geometry.length), speed (speedLimit),
 -- curve (curveSpeedLimit), offset (geometry.params.offset), forward
 -- (forwardOnly) }. A lane whose conns do not read comes with no ends
@@ -1184,7 +1184,7 @@ end
 -- A station group's stations with a bus lane come with the parts that tie
 -- their platforms to their mouths: entities with neither BASE_NODE nor
 -- BASE_EDGE whose lanes run between the station's nodes
--- (E-20261208-route-hub's 31567, which getConstructionEntityForNode gives
+-- (an e2e's 31567, which getConstructionEntityForNode gives
 -- -1 and no component lists [計測]). They are found as the base game's
 -- way from each mouth (a frozen street of the station's construction with
 -- a bus lane) to a platform of the station (a terminal's vehicleNodeId on
@@ -1367,8 +1367,8 @@ end
 -- points (geometry.centroid). stationPosition takes the first point only,
 -- which sat at one end of a long train station (St Mary Cray 84227, three
 -- points along it) and drew it on the terminal next to it. The hubs' and
--- the train stations' marks use this; the ways keep stationPosition (the
--- user, 2026-11-30: the shown place only). A street stop has one point, so
+-- the train stations' marks use this; the ways keep stationPosition
+-- (the shown place only). A street stop has one point, so
 -- both are the same there. nil when no point is read.
 function read.stationCentre(station)
 	if not read.comp(station, "STATION") then return nil end
@@ -1482,9 +1482,9 @@ function read.tramsWired(group)
 end
 
 -- Whether the planner may rebuild a hub's station (its CONSTRUCTION) to
--- give it tram track (read.tramTrackConstruction). On: the user wants the
--- bus station that is the hub given tram track with catenary when there
--- are tram lines (2026-11-29); the stop of 2026-11-28 (BHP-14, 案 A) did the
+-- give it tram track (read.tramTrackConstruction). On: the bus station
+-- that is the hub is given tram track with catenary when there are tram
+-- lines; the stop of 2026-11-28 (BHP-14) did the
 -- opposite and was taken back. A bus station with one platform can still jam
 -- a tram and the buses (BHP-14, not solved). false stops the rebuild again:
 -- such a hub then takes no trams and the player is told to make a street stop
@@ -1664,8 +1664,8 @@ end
 --           own   = { [station group] = true } of the stations the game
 --                      lists as the town's (stationSystem.getStations):
 --                      a line of the game is read as a group only when all
---                      its stops are the town's (model.readGroups; the
---                      user, 2026-11-30: the town only)
+--                      its stops are the town's (model.readGroups: the
+--                      town only)
 function read.stations(town, shape)
 	local list, own = {}, {}
 	local ok, st = pcall(api.engine.system.stationSystem.getStations, town)
@@ -1729,12 +1729,12 @@ function read.stations(town, shape)
 					cargo = present.cargoOnly(info) or nil }
 			elseif not isStreet and (rail and carriers[rail] or buses) then
 				local isRail = rail and carriers[rail] and true or false
-				-- a freight station is no hub for buses (the user: St Mary
+				-- a freight station is no hub for buses (St Mary
 				-- Cray's grain station, 3.4 km off the town's stops, was
 				-- chosen over its passenger station); it stays in the list,
 				-- so the player may still pick it on the lines tab
 				-- a bus station that takes no passengers (a truck terminal)
-				-- is no first hub either (the user, 2026-11-30: the
+				-- is no first hub either (the
 				-- terminals and stations a hub is chosen from are the
 				-- passenger ones)
 				local cargoOnly = read.passengerStation(group, loads) == false or nil
@@ -1742,7 +1742,7 @@ function read.stations(town, shape)
 				-- x, y stay what the window works with
 				local mx, my = read.stationCentre(s)
 				-- a terminal buses stop at is a stop like the street stops
-				-- too (the user's list of 2026-11-30, A: all alike but the hub): in the
+				-- too (all alike but the hub): in the
 				-- stops, drawn at its middle (mx, my) and worked with from x, y, only
 				-- cargo's by the same test as a street stop (present.cargoOnly). It
 				-- stays a hub candidate: the toolbar's list and the first hub choose
@@ -2164,7 +2164,7 @@ end
 -- model while the game runs (a model's metadata does not change). The
 -- price is metadata.cost.price, as the vehicle store shows a part's
 -- (vehicle_store_window.tl 3786-3796) [ソース]; whether it is the price
--- with the difficulty applied (postRun scales it, economy.md) [推測].
+-- with the difficulty applied (postRun scales it) [推測].
 -- A model that cannot be read gives {} (consist.label shows its id).
 local infoCache = {}
 function read.modelInfo(id)
@@ -2305,7 +2305,7 @@ end
 
 -- The vehicles of a line with their passengers and seats, and each one's
 -- age (read.vehicleAge: age, the text, and oldest, its oldest part's
--- purchaseTime; the vehicle list's rows, the user 2026-12-12). Not
+-- purchaseTime; the vehicle list's rows). Not
 -- "purchase": read.consistVehicles' purchase is the newest part's, which
 -- consist.lua orders by.
 function read.lineVehicles(line)
@@ -2471,7 +2471,7 @@ function read.lineName(line)
 end
 
 -- A line's frequency in seconds, the value base's line window shows (spec
--- 11.39; the user, 2026-12-11): line_util.calculateFrequencySeconds
+-- 11.39): line_util.calculateFrequencySeconds
 -- (line_util.tl 1608-1611, build 40459), math.floor(1 / getMaxFrequency), 0
 -- below 0.0001 (the window's "--"). The row writes the number itself ("{n}
 -- 秒", 11.39 6: the seconds alone are narrower), so no format call. nil when
@@ -2565,7 +2565,7 @@ end
 -- name, waypoints = how many waypoints follow the stop (nil when not
 -- read), wps = each of them where it is (waypointPlace; a waypoint with
 -- no edgePos is left out; nil when none were read), for the marks on the
--- map (the user, 2026-12-09)} }, or nil when the entity is no line (the
+-- map} }, or nil when the entity is no line (the
 -- e2e's linestops command; BHP-58: a rewrite keeps the line manager's
 -- waypoints).
 -- ends: the streets read already (entity -> waypointPlace's), shared by
@@ -2735,8 +2735,8 @@ local function occCarrier(tv)
 	return "other"
 end
 
--- TRANSPORT_VEHICLE.state as a number: 1 moving, 2 at a stop [計測
--- E-20261211-bhp-wait1; the spike's gui.lua stateNumber]
+-- TRANSPORT_VEHICLE.state as a number: 1 moving, 2 at a stop [計測; the
+-- spike's gui.lua stateNumber]
 local function stateNumber(s)
 	if type(s) == "number" then return s end
 	local ok, n = pcall(function()
@@ -2755,8 +2755,8 @@ end
 -- heads for the next stop; at 0 it came from the last stop, the list's
 -- last). Not lastLineStopDeparture: that one stayed 0 after departures on
 -- 6 of 9 vehicles until their list was full, and was older than the
--- newest departure after (BHP-84) [計測 E-20261211-bhp-occ3s0 A19, A21,
--- A24; TF3 notes/routing 189]. nil when not read.
+-- newest departure after (BHP-84) [計測]. nil
+-- when not read.
 local function lastDeparture(tv, stopIndex)
 	local ok, d = pcall(function()
 		local deps = tv.lineStopDepartures
@@ -2820,8 +2820,8 @@ end
 -- clocks, the camera, the residents
 ------------------------------------------------------------------------
 
--- A stopwatch in ms of real time: api.type.Clock counts µs [計測
--- E-20261205-bhp-pax f]; os.clock is the process's CPU time on Linux.
+-- A stopwatch in ms of real time: api.type.Clock counts µs [計測];
+-- os.clock is the process's CPU time on Linux.
 -- Returns a function giving the ms since, or nil when no Clock is made.
 function read.stopwatch()
 	local ok, c = pcall(function() return api.type.Clock.new() end)
@@ -2835,7 +2835,7 @@ function read.stopwatch()
 end
 
 -- The game's 3D camera over x, y (spec 11.29 3: the locate buttons; the
--- user: the 3D map's camera should go there too, its height and angle kept):
+-- 3D map's camera goes there too, its height and angle kept):
 -- the camera's data as it is, x and y replaced, the distance (z), the angle
 -- (w) and the pitch (q) kept, sent with setCameraData (as IWB's dialog.lua
 -- view.show). Main thread (a button's press). Returns { sent = { x, y }, read
@@ -2860,8 +2860,8 @@ end
 -- Seconds of real time on one api.type.Clock (only differences mean
 -- anything), nil when no Clock is made. Used rather than
 -- api.util.getApplicationTime: that one is the main thread's only and
--- crashed the game called on react's worker threads [ソース＋計測,
--- TF3 notes/gui], and whether a mouse handler runs on the main thread is
+-- crashed the game called on react's worker threads [ソース＋計測],
+-- and whether a mouse handler runs on the main thread is
 -- not on record [推測]; a Clock is a value type the recipes make too.
 local clock = nil
 function read.clockNow()
@@ -2875,16 +2875,16 @@ function read.clockNow()
 	return nil
 end
 
--- The people living in each home, read in one call (spec 11.19,
--- D-20261205-20): simPersonSystem.getDestination2SpMap(), typed { [entity]
+-- The people living in each home, read in one call (spec 11.19):
+-- simPersonSystem.getDestination2SpMap(), typed { [entity]
 -- = { person, ... } }, "the list of people for every destination"
 -- [ソース: api/tealdef/api/engine/system.d.tl 136-138, build 40456]; 790
--- keys in 3 ms on a town of 2246 people [計測 E-20261205-bhp-pax f]. A key
+-- keys in 3 ms on a town of 2246 people [計測]. A key
 -- is a destination: a home, a shop or a work (destinations[1..3]); the
 -- base game's window takes getSimPersonsForDestination(home) as the home's
 -- inhabitants [ソース: entity_window_util.tl 1517], so a home's list is the
--- people whose destinations[1] it is, as long as no one shops or works at a home [推測; 計測 E-20261205-
--- bhp-pax a: destinations[2], [3] were shops and works, 5248 of 5288].
+-- people whose destinations[1] it is, as long as no one shops or works at a home [推測; 計測:
+-- destinations[2], [3] were shops and works, 5248 of 5288].
 -- Returns { [destination] = how many }, or nil and why (the caller keeps
 -- the homes' capacity then).
 function read.residents()

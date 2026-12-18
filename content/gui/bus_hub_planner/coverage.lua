@@ -1,14 +1,14 @@
 -- Bus Hub Planner: how much of a town bus stops reach, and the three
 -- placement options (pure Lua, no game API).
 --
--- What is counted (spec 11.16, the user's choice A 2026-12-05): the share
+-- What is counted (spec 11.16): the share
 -- (the percent beside the tabs, the options' targets and their percent) is
 -- the town's buildings reached by count, homes, shops and works each 1
 -- whatever their size; the people beside it are the homes' only, reached
--- over all. Since D-20261205-20 (spec 11.19) a home's people are those
+-- over all. Since spec 11.19 a home's people are those
 -- living in it (coverage.applyResidents), its capacity only when they
 -- were not read; before, its capacity, which was the town window's
--- population [計測 2026-12-05, E-20261205-bhp-d607]. Counted by capacity over all uses before, the big
+-- population [計測 2026-12-05]. Counted by capacity over all uses before, the big
 -- works and shops near the middle made the share high while the outskirts'
 -- houses were left out [計測, same e2e: 93 % by capacity, 88 % by count].
 --
@@ -116,7 +116,7 @@ function coverage.isVisited(b)
 	return type(b) == "table" and (b.use == "C" or b.use == "I")
 end
 
--- The people of one building (spec 11.19, D-20261205-20): a home's
+-- The people of one building (spec 11.19): a home's
 -- residents (b.people, coverage.applyResidents) when they were read, else
 -- its capacity; 0 for a building that is not a home (spec 11.16: the
 -- people count homes only).
@@ -129,7 +129,7 @@ end
 -- Puts the people living in each home on the buildings (b.people), so
 -- every count of people (a stop's tooltip and "範囲 {n} 人", the people
 -- beside the tabs and the town's total) is of residents, not of what the
--- homes hold (spec 11.19, D-20261205-20). counts: { [building entity] =
+-- homes hold (spec 11.19). counts: { [building entity] =
 -- residents } (read.residents); a home missing from it has no one living
 -- there (0); a home with no entity keeps its capacity. counts not a table (not read): every home back to its
 -- capacity (b.people taken off). A map that has none of the town's homes
@@ -161,8 +161,8 @@ function coverage.applyResidents(buildings, counts)
 			else
 				b.people = nil
 			end
-			-- the people whose destination a shop or a work is (spec 11.41,
-			-- D-20261211-06: the stops tab's "demand" beside the residents),
+			-- the people whose destination a shop or a work is (spec 11.41:
+			-- the stops tab's "demand" beside the residents),
 			-- from the same map: a key per destination, so one person with
 			-- a shop and a work both reached counts twice. Missing from the
 			-- map: no one goes there (0); not read, or no entity: nil (the

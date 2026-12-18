@@ -258,7 +258,7 @@ end
 -- stray userdata or function in the live state never reaches the save.
 -- The savegame keeps, per town, the hub, the stops taken out by hand and
 -- the coverage plan (the option and its stops to add); not the groups
--- (the user, 2026-11-30: a plan may be lost with the window; the window reads
+-- (a plan may be lost with the window; the window reads
 -- them from the game's lines at open). opts.window:
 -- the window's own form for the e2e (e2e_bridge.snapshot), with the groups,
 -- each stop's groups and the current group, marked window = true;
@@ -459,7 +459,7 @@ function codec.fromSaved(t)
 				tramMode = (g.tramMode == "vanilla" or g.tramMode == "bhp") and g.tramMode or nil,
 				-- (wpDrop: the waypoints a version before spec 11.48 kept to
 				-- take off at the next build; read and left out: a waypoint is
-				-- taken off the game's line at once now, D-20261213-08)
+				-- taken off the game's line at once now)
 			}
 		end
 	end

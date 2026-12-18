@@ -1,6 +1,6 @@
 -- Bus Hub Planner: the game bar's button (bhp_gamebar.res.lua). A bus icon
--- in a button with no border, as the bar's other buttons (the user,
--- 2026-12-12), drawn checked while the planner is shown (gamebar.sync,
+-- in a button with no border, as the bar's other buttons, drawn checked
+-- while the planner is shown (gamebar.sync,
 -- bhp.css.lua); a press is gamebar.press, the e2e's gamebar command's too.
 -- Not in the map editor (nil, as base's earnings plugin: no player, no lines
 -- there). A failure leaves the bar as it was and logs one line.

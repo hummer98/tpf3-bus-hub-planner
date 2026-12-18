@@ -27,7 +27,7 @@ def by_stop(res, key):
 
 
 class Rw1bTest(unittest.TestCase):
-    """rw1b's own values (E-20261210-bhp-rw1b, BUG.md BHP-75・76)."""
+    """rw1b's own values (an e2e's reads, BHP-75・76)."""
 
     def setUp(self):
         self.data = fixture()
@@ -118,7 +118,7 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(turnback.check(data)["turnbackN"], 0)
 
     def test_offsets_tell_no_direction(self):
-        # an offset's sign is no direction (routing.md:36: every right-hand
+        # an offset's sign is no direction (measured: every right-hand
         # lane -2): offsets alone leave the lanes unknown, never (ii)
         data = scene(["800:0", "400:2", "500:4"], ["500:2", "450:1", "600:0"])
         data["laneOffsets"] = {"500": {"4": 2.0, "2": -2.0}}

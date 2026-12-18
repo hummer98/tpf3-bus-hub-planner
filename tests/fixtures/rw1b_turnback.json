@@ -1,5 +1,5 @@
 {
- "source": "E-20261210-bhp-rw1b (probe-scene-bhp-years-1, group 1, BHP 3:3:3, BHP 2be743d): lines from raw_b/C03_paths.json (each line's stop ids, kind, a stop's street = the last edge of its leg in), reads from raw_b/H_veh_05, 08, 09, 17, 36, 00, 01.json (value.veh[]: line, vehicle, stopIndex, path), copied as they are",
+ "source": "measured in a generated town (group 1, BHP 3:3:3, BHP 2be743d): the lines as read (each line's stop ids, kind, a stop's street = the last edge of its leg in), and seven reads of the vehicles (value.veh[]: line, vehicle, stopIndex, path), copied as they are",
  "laneDirsNote": "28112's lanes 4 and 2: not read in rw1b (no TRANSPORT_NETWORK offsets). Told by the paths: lane 4 is entered from 26838 (k1 and k2 legs into n3), lane 2 leads back to 26838 (k2 leg out of n3, H_veh_01 29421) [推測 from MOVE_PATH, not measured]",
  "lines": [
   {

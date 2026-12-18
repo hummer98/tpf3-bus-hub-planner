@@ -3,7 +3,7 @@
 -- margins and paddings { top, right, bottom, left }. A builtin.Component is
 -- R::Component here, as in base (layer_terrain.tl's water-legend and
 -- layers.css.lua): "Component!x" matched nothing, so none of these styles
--- reached the window (BUG.md BHP-3, BHP-4).
+-- reached the window (BHP-3, BHP-4).
 local ssu = require "::/gui/main/stylesheetutil.lua"
 
 function data()
@@ -18,7 +18,7 @@ function data()
 	if okG then W, H = geometry.BASE_WIDTH, geometry.BASE_HEIGHT end
 	local SIDE = okS and section.SIDE or 480
 	-- base's colours by name (default_colors.gres, as base's stylesheets
-	-- read them); the values of the vanilla UI kit's tokens.css when the
+	-- read them); base's values as measured when the
 	-- file cannot be read (the unit tests)
 	local C = { BaseDark = { 0.114, 0.129, 0.149, 1 }, BaseMedium = { 0.157, 0.184, 0.212, 1 },
 		BaseVeryLight = { 0.263, 0.306, 0.349, 1 }, AccentDark = { 0.204, 0.325, 0.451, 1 },
@@ -94,7 +94,7 @@ function data()
 	end
 	-- the legend (spec 11.26 5a): a swatch and a short word each, the
 	-- swatches in the map's own colours (present.LEGEND): the buildings'
-	-- level 3 (spec 3.8, bhp's choice), the stops' rectangles (neutral, the
+	-- level 3 (spec 3.8), the stops' rectangles (neutral, the
 	-- orange of a stop to add), the × of an excluded stop, the groups' lines
 	-- in white (their colours differ by group; the mock's), built 4 px and
 	-- not built 2 px wide, the other lines' grey and the failed track's red
@@ -129,8 +129,8 @@ function data()
 	end
 	-- the × on the excluded swatch: base's window close icon (section.ICON.x,
 	-- the kit's symbol_close_18) LEGEND_X_SHARE of the swatch's size, in
-	-- its middle by an even margin, in NeutralVeryLight (aom-ui's review of
-	-- E-20261208-bhp-ui2: the text × of before sat about 4.5 screen px low
+	-- its middle by an even margin, in NeutralVeryLight (the look review:
+	-- the text × of before sat about 4.5 screen px low
 	-- in the square, S09; a picture has no font's line to sit on)
 	local XS = { 14, 14 }
 	if okP and present.LEGEND then
@@ -148,17 +148,16 @@ function data()
 	add("TextView!bhp-card-text", { textAutoWrap = true, maxSize = { 360, -1 } })
 	-- a vehicle row's bar (ui.lua vehicleList): its ground BaseVeryLight
 	-- and its fill the occupancy record's bands, as the record's bars below
-	-- (the user, 2026-12-12). A class of its own: bhp-bar is the map bars'
+	--. A class of its own: bhp-bar is the map bars'
 	-- Component class too
 	local VBM = okS and section.BAR_MARGIN or 2
 	add("ProgressBar!bhp-vehbar", { minSize = { 70, 10 }, maxSize = { 70, 10 }, margin = { 4, VBM, 4, VBM },
 		backgroundColor1 = C.BaseVeryLight })
 	-- a vehicle row's name: as wide as the list's room (section.
 	-- vehNameRoom, one of the even widths VEH_NAME_MIN..VEH_NAME), so the
-	-- bars of a list line up and the age fits at the right end (the user,
-	-- 2026-12-12)
+	-- bars of a list line up and the age fits at the right end
 	local VNAME = okS and section.VEH_NAME or 130
-	local VNAME_MIN = okS and section.VEH_NAME_MIN or 40
+	local VNAME_MIN = okS and section.VEH_NAME_MIN or 28
 	add("TextView!bhp-vname", { textAutoWrap = false })
 	-- a vehicle row's occupancy icon (section.VEH_OCC_ICON), centred on
 	-- the row's line
@@ -174,7 +173,7 @@ function data()
 	-- is larger: no size of its own past the base, ui.lua gives the map's
 	-- FloatingLayout and Charts their size in a StyleSheet each
 	-- (section.resizeLayout). The Chart may come out at another size (it
-	-- stretches with its parent, BUG.md BHP-48): the map is drawn at the
+	-- stretches with its parent, BHP-48): the map is drawn at the
 	-- size measured (resize.mapSize). The
 	-- recipe's own node holds what its layout takes, up to the largest
 	add("FloatingLayout!bhp-map", { padding = { 0, 0, 0, 0 }, backgroundColor = { 0.18, 0.29, 0.17, 1 } })
@@ -203,7 +202,7 @@ function data()
 	-- (screen px, H about 1.39 x fontSize x UI scale). With the inherited 14
 	-- the lines were 0.91 as high as the box, off the stops (FloatingLayout
 	-- children on the whole box) away from the middle and the range circle an
-	-- ellipse (BUG.md BHP-31, E-20261130-08). At 1 the room is about 3 screen
+	-- ellipse (BHP-31). At 1 the room is about 3 screen
 	-- px at the top and none at the bottom. Left 8 and right 2 screen px stay
 	-- (the labels are ""): ui.lua narrows the axis range inside 0..1 by them and the top
 	-- (geometry.chartAxes). The blink layers carry this class too (ui.lua).
@@ -213,7 +212,7 @@ function data()
 	add("Chart!bhp-map-base2", { size = { W, H2 }, minSize = { W, H2 }, maxSize = { W, H2 } })
 	add("Chart!bhp-map-free2", { minSize = { W, H2 } })
 	-- the axes and their labels are hidden by their colour; a size on them is
-	-- not read (E-20261130-08: lifting it changed nothing)
+	-- not read (an e2e: lifting it changed nothing)
 	add("Chart!bhp-map-chart > Axis", { color = { 0, 0, 0, 0 } })
 	add("Chart!bhp-map-chart > AxisLabel", { color = { 0, 0, 0, 0 }, padding = { 0, 0, 0, 0 }, margin = { 0, 0, 0, 0 } })
 	add("Chart!bhp-map-chart > Grid", { color = { 0, 0, 0, 0 } })
@@ -222,7 +221,7 @@ function data()
 	-- discs (the light blue of before went with the blue discs, 11.26 1)
 	add("TextView!bhp-map-label", { fontSize = 12, fontWeight = "Bold", color = C.NeutralLightest, textAutoWrap = false })
 	local LGAP = okS and section.LABEL_GAP or 6
-	-- its ground: the legend mock's .tip (bhp_legend_mock_20261208),
+	-- its ground: the legend mock's .tip,
 	-- BaseDarkMedium, an edge of 1 in NeutralMedium, padding 4 x 6 (the
 	-- mock's 6 x 9 screen px); as the right-click menu's Component draws
 	-- its ground and edge
@@ -259,7 +258,7 @@ function data()
 		backgroundColor1 = { 0.11, 0.16, 0.27, 1 }, borderWidth = { 2, 2, 2, 2 }, borderColor = { 0.54, 0.59, 0.69, 1 } })
 	-- the tag and the stop as the hub: the text fills the box and is centred
 	-- in it (textAlignment, as base's line_react_util.css.lua), so it cannot
-	-- sit left and be hidden or cut (BUG.md BHP-5)
+	-- sit left and be hidden or cut (BHP-5)
 	local TAG = okG and geometry.HUB_TAG or { 36, 20 }
 	local FONT = okG and geometry.HUB_FONT or 11
 	local STOP = okG and geometry.HUB_STOP or 22
@@ -276,12 +275,12 @@ function data()
 		color = C.NeutralLightest, textAlignment = { 0.5, 0.5 } }))
 	add("TextView!bhp-hubstop-text", with(box({ STOP, STOP }), { fontSize = 10, fontWeight = "Bold", textAutoWrap = false,
 		color = { 0.1, 0.13, 0.19, 1 }, textAlignment = { 0.5, 0.5 } }))
-	-- the HUB button on a group's section (the user, 2026-11-30): the
+	-- the HUB button on a group's section: the
 	-- tag above, smaller (section.HUB_BUTTON), as a Button. Stopping at the
 	-- hub: the tag's Info ground and white text. Not stopping: base's
-	-- disabled primary button (default.css.lua:91-101, the guideline's
-	-- §4.3): NeutralDark ground, NeutralVeryDark text, though it can still
-	-- be pressed (grey is otherwise "cannot be pressed": bhp tells aom-ui)
+	-- disabled primary button (default.css.lua:91-101): NeutralDark
+	-- ground, NeutralVeryDark text, though it can still
+	-- be pressed (grey is otherwise "cannot be pressed")
 	local HB = okS and section.HUB_BUTTON or { 30, 18 }
 	local HB_FONT = okS and section.HUB_FONT or 10
 	add("Button!bhp-hubbtn", with(box(HB), { backgroundImage1 = { fileName = "::/gui/builtin/button/default_surface.tga",
@@ -298,7 +297,7 @@ function data()
 	-- 2026-12-12, the mock's C, model.LOOSE_RGB the rectangles'), dark with × =
 	-- excluded. The white is the kit's NeutralLightest (base's lightest
 	-- neutral): the dark ground of before, in the same colour as a filled
-	-- stop, was hard to tell from one (the user, 2026-11-30)
+	-- stop, was hard to tell from one
 	local function stopSize(sel, s)
 		add(sel, { size = { s, s }, minSize = { s, s }, maxSize = { s, s }, padding = { 0, 0, 0, 0 }, margin = { 0, 0, 0, 0 } })
 	end
@@ -314,7 +313,7 @@ function data()
 	-- the excluded stop's × on the map: the legend's (bhp-legend-x), base's
 	-- window close icon in the dark mark's middle at section.xMark of its 16
 	-- (12, margin 2), NeutralVeryLight; the text × of before differed from
-	-- the legend's (aom-ui's answer to 9f9967c, U7)
+	-- the legend's (the look review of 9f9967c, U7)
 	local MX, MXM = 12, 2
 	if okS then MX, MXM = section.xMark(16) end
 	add("ImageView!bhp-map-x", { size = { MX, MX }, minSize = { MX, MX }, maxSize = { MX, MX },
@@ -323,7 +322,7 @@ function data()
 	-- a stop still to place as a round mark (no street for its rectangles;
 	-- the rectangles are orange, spec 11.8) blinks: its ground goes slowly from the white
 	-- to its edge's colour and back, so it stands out from the stops in the
-	-- game (the user, 2026-11-30: the white ground alone was about as light
+	-- game (the white ground alone was about as light
 	-- as the filled grey-blue of the stops tab). base blinks a line's
 	-- problem the same way (line_vehicle_mgmt.css.lua: result.animations,
 	-- animationIterationCount -1), in 1 s; slower here, as it is not a
@@ -391,7 +390,7 @@ function data()
 	-- the grip left of a stop row (spec 3.6, 11.26 11a): base's regDragGrip
 	-- always shown (base shows it only under the mouse, dnd-grip-show
 	-- NeutralLight, line_vehicle_mgmt.css.lua 1684-1689 [ソース]): a darker
-	-- grey at rest, NeutralLight with the mouse on the row [仮→aom-ui 案];
+	-- grey at rest, NeutralLight with the mouse on the row [仮];
 	-- the rows that cannot be taken keep its column empty, one high so the
 	-- row's height stays the small buttons'
 	local GRIP = okS and section.GRIP or 20
@@ -425,7 +424,7 @@ function data()
 	for ink, col in pairs({ light = C.NeutralLightest, dark = { 0.1, 0.13, 0.19, 1 }, gone = C.NeutralLight }) do
 		add("Button!bhp-stop-target Button::Layout TextView!bhp-badge-ink-" .. ink, { color = col })
 	end
-	-- a waypoint's mark on the map (ui.lua, the user 2026-12-09): the
+	-- a waypoint's mark on the map (ui.lua): the
 	-- badge smaller (section.WP_MARK, a stop's round mark's 16, under the
 	-- number badge's 20), the parts of numberBadge with bhp-wpmark too
 	local WPM = okS and section.WP_MARK or 16
@@ -483,8 +482,8 @@ function data()
 	add("TextView!bhp-menu-title", { fontSize = 12, color = { 0.6, 0.65, 0.75, 1 }, margin = { 0, 0, 3, 0 } })
 	add("Button!bhp-menu-item", { backgroundColor1 = { 0, 0, 0, 0 }, borderWidth = { 0, 0, 0, 0 }, padding = { 2, 6, 2, 6 } })
 
-	-- the groups: one section per group, as the mock the user agreed to
-	-- (2026-11-29, section.lua): base's ContentCard, its heading the
+	-- the groups: one section per group, as the agreed mock
+	-- (section.lua): base's ContentCard, its heading the
 	-- group's name, the card's ground and border base's
 	-- (content_card.css.lua). The current group's card has its own
 	-- ground (below, bhp-card-current).
@@ -500,9 +499,8 @@ function data()
 	end
 	local SURFACE = nine("::/gui/entity_window/design/card_surface.tga", CARD_NINE)
 	local CONTOUR = nine("::/gui/entity_window/design/card_contour.tga", CARD_NINE)
-	-- a train station on the map: shown, no hub to choose (the user,
-	-- 2026-11-30). A display, so no border and no ground (the kit's
-	-- cannot.md "押せるもの", the guideline's §15.2 4: a border or a ground
+	-- a train station on the map: shown, no hub to choose. A display, so
+	-- no border and no ground (a border or a ground
 	-- makes it look like a button): base's station icon (building_stations,
 	-- the kit's) in NeutralLight #b3b3b3, smaller than a terminal's square
 	-- (18). The icon's own size is 24 and the kit has no smaller station
@@ -513,10 +511,10 @@ function data()
 	add("R::Component!bhp-hubcand-rail", box({ RAIL, RAIL }))
 	add("ImageView!bhp-hubcand-rail-icon", with(box({ RAIL, RAIL }), { color = C.NeutralLight }))
 	-- the right side: base's TabWidget as it comes (its tabs, the content's
-	-- ground, border and padding TAB_PAD: the guideline's §11.3), SIDE wide.
+	-- ground, border and padding TAB_PAD), SIDE wide.
 	-- In a tab the cards scroll, and the foot (the sentence of what was
 	-- done, the vehicles to buy, the main button) stays under them.
-	-- The side is as tall as the left column (section.LAYOUT_SIDES, BUG.md
+	-- The side is as tall as the left column (section.LAYOUT_SIDES,
 	-- BHP-34, BHP-35): "cap" (play's) gives the side and the tabs the left
 	-- column's height, min = max = section.sideHeight (the map and the
 	-- rows under it, section.UNDER_HEIGHT), so the cards do not push the
@@ -538,8 +536,8 @@ function data()
 	-- the side the left column, section.resizeLayout); the base's opens
 	-- (min = max, as before). A higher step caps the side at its height
 	-- (so the cards never push the window, BHP-35) and stretches it there
-	-- (gravity -1, as "grow" ended with the left column [計測
-	-- E-20261130-19]), its least the base's, so the side does not hold the
+	-- (gravity -1, as "grow" ended with the left column [計測]), its least
+	-- the base's, so the side does not hold the
 	-- window higher when the player makes it lower again [推測, as above]
 	local SIDE_H = okS and section.sideHeight(H) or (H + 109)
 	add("R::Component!bhp-side", { gravity = { 0, -1 } })
@@ -602,7 +600,7 @@ function data()
 	add("R::Component!bhp-tags-below > BoxLayout", { innerSpacing = { okS and section.GAP_TIGHT or 4, 0 } })
 	-- the lines tab's hub list fills its card (the mock's ComboBox)
 	add("ComboBox!bhp-hubsel", { minSize = { INNER, -1 }, maxSize = { INNER, -1 } })
-	-- the consists bought (spec 3.5 6, the mock bhp_vehicle_list_mock_20261202):
+	-- the consists bought (spec 3.5 6):
 	-- the kind's icon and the list filling the rest of the tab; 4 between
 	-- the two rows as between the foot's other rows, 8 over the first (the
 	-- mock's 12 screen px at 1.5: wider than the rows' gap)
@@ -615,6 +613,16 @@ function data()
 	-- a line row's direction's word ("右回り"), before its buttons
 	local LANE_W = okS and section.LANE_W or 46
 	add("TextView!bhp-lane", { minSize = { LANE_W, -1 }, margin = { 0, okS and section.LANE_MARGIN or 4, 0, 0 } })
+	-- the column as wide as the language's wider word (section.laneColumn):
+	-- the language is known only when the window draws, so a class per px.
+	-- With bhp-lane in the selector and after its rule, so it is the one
+	-- that sizes the word (which of a longer selector or a later rule wins
+	-- is not on record; this is both)
+	if okS then
+		for w = section.LANE_W, section.LANE_W_MAX do
+			add("TextView!bhp-lane!" .. section.laneClass(w), { minSize = { w, -1 } })
+		end
+	end
 	-- its icon since spec 11.39 (the word above where the icon cannot be
 	-- drawn): 24 wide, the same space after it, in the row's middle
 	add("R::Component!bhp-lane-icon", { margin = { 0, okS and section.LANE_MARGIN or 4, 0, 0 }, gravity = { 0, 0.5 } })
@@ -623,7 +631,7 @@ function data()
 	local LANE_ICON = okS and section.ICON.lane_cw[2] or 24
 	add("R::Component!bhp-lane-icon ImageView", with(box({ LANE_ICON, LANE_ICON }), { color = C.NeutralLightest }))
 	-- a section: the heading, then the card; 8 under the card to the next
-	-- heading (the guideline's §3.3)
+	-- heading
 	add("R::Component!bhp-section", { margin = { 0, 0, 8, 0 } })
 	-- a group's section has no heading (spec 11.15): 4 to the next, the
 	-- mock's 6 screen px (the kit's --space-plugin-gap, base's 4 between a
@@ -641,8 +649,8 @@ function data()
 	-- its room
 	add("R::Component!bhp-card", { padding = PAD, backgroundImage1 = SURFACE, backgroundColor1 = C.BaseMedium,
 		borderImage = CONTOUR, borderColor = C.BaseVeryLight, minSize = { INNER, -1 }, maxSize = { INNER, -1 } })
-	-- the current group: its whole card's ground (the user, 2026-11-30, over the
-	-- guideline's §15 that had only the toggle). The kit's AccentVeryDark
+	-- the current group: its whole card's ground (not only the
+	-- toggle). The kit's AccentVeryDark
 	-- #284159: base marks what is chosen with the Accent blues (a chosen
 	-- ToggleButton is AccentMedium), and the darkest of them keeps the
 	-- white text and icons as readable as on BaseMedium. AccentDark would
@@ -663,9 +671,9 @@ function data()
 	add("R::Component!bhp-card!bhp-frame-changed", { borderColor = FRAME_ORANGE })
 	-- a built group's card while it is the current one: base's frame
 	-- (BaseVeryLight #434e59) on the current ground (AccentVeryDark #284159)
-	-- is about as bright, so the frame vanished [計測: the user's frame,
-	-- 2026-12-05, frame ~#444C57 on ground ~#264058]; the user chose
-	-- AccentMedium #4b78a6 (the kit's, a chosen ToggleButton's ground).
+	-- is about as bright, so the frame vanished [計測: a frame, frame
+	-- ~#444C57 on ground ~#264058]; so AccentMedium #4b78a6 (the kit's, a
+	-- chosen ToggleButton's ground).
 	-- Only for built: new and changed keep their frames on the blue ground.
 	-- The selector names both classes, so it never competes with the
 	-- new/changed rules (one frame class per card, ui.lua groupCard)
@@ -689,20 +697,20 @@ function data()
 	add("R::Component!bhp-value > BoxLayout", { innerSpacing = { TIGHT, 0 } })
 	add("R::Component!bhp-spacer", { gravity = { -1, 0 } })
 	-- a row whose name runs to more lines (the lines tab's stop list): its parts at the row's top, by the name's first
-	-- line, not in its middle (aom-ui's review of E-20261208-bhp-ui4 S10,
-	-- S10b, S11b). As base's "Window!entity-window !card-center > *"
+	-- line, not in its middle (the look review, S10, S10b, S11b). As
+	-- base's "Window!entity-window !card-center > *"
 	-- (entity_window_util.css.lua 62) [ソース]: gravity's y 0 is the top
-	-- [ソース: TF3 notes clip_zoom_e2e g3_8]. The spacer keeps its stretch
+	-- [ソース]. The spacer keeps its stretch
 	-- across, named after so either way the game ranks rules keeps it
 	add("R::Component!bhp-srow-top > BoxLayout > *", { gravity = { 0, 0 } })
 	add("R::Component!bhp-srow-top > BoxLayout > R::Component!bhp-spacer", { gravity = { -1, 0 } })
 	add("TextView!bhp-num", { minSize = { okS and section.NUM or 20, -1 } })
-	-- a sentence in a card wraps inside it (BUG.md BHP-9): INNER less the
+	-- a sentence in a card wraps inside it (BHP-9): INNER less the
 	-- alert icon (18) and the gap before the text
 	add("TextView!bhp-wrap", { textAutoWrap = true, maxSize = { INNER - 18 - TIGHT, -1 } })
 	-- buttons beside values: base's EntityWindowContent Button (card
 	-- textures, padding {3,4,3,4}, entity_window.css.lua:74-86); with base's
-	-- class secondary the border is AccentDark (the guideline's §15.2)
+	-- class secondary the border is AccentDark
 	-- the padding of the buttons beside values, from section.BUTTON_PADDING
 	-- (a copy for each rule), which section's estimates count (BHP-46)
 	local function PAD4()
@@ -717,7 +725,7 @@ function data()
 		backgroundImage1 = nine("::/gui/entity_window/design/collapsible_button_surface.tga", SMALL_NINE),
 		borderImage = nine("::/gui/entity_window/design/collapsible_button_contour.tga", SMALL_NINE) })
 	-- at most 18 (the kit's s18): a 24 icon shrinks into the button, a
-	-- smaller one (up_thin, 12) keeps its own size (guideline §15)
+	-- smaller one (up_thin, 12) keeps its own size
 	add("Button!bhp-small ImageView", { maxSize = { SMALL_ICON, SMALL_ICON }, gravity = { 0.5, 0.5 } })
 	-- the game bar's button (bhp_gamebar.script.lua): in the bar's info row,
 	-- 28 high (game_bar.css.lua bottomBarHeight), so a 24 icon and 2 above
@@ -725,7 +733,7 @@ function data()
 	-- as base's earnings plugin is (game_bar_display_earnings.css.lua)
 	add("R::BhpGameBarButton", { gravity = { 0.5, 0.5 } })
 	-- no border in any state, as the bar's own buttons (game_bar.css.lua:
-	-- borderColor Invisible on its ToolButtons; the user, 2026-12-12); base's
+	-- borderColor Invisible on its ToolButtons); base's
 	-- Button:hover and :active would draw one (builtin.css.lua). Off: no ground,
 	-- the white icon on the bar; the mouse on it: a ground as Area Bulldozer's
 	-- bar button (BaseMedium's hover). Checked while the planner is shown
@@ -753,33 +761,33 @@ function data()
 		gravity = { 0.5, 0.5 }, color = C.NeutralLightest })
 	add(GBC .. " ImageView", { color = C.NeutralLightest })
 	-- one toggle on its own (the ranges): not in a ToggleButtonGroup,
-	-- whose one child would take both !first and !last (guideline §15). Its
+	-- whose one child would take both !first and !last. Its
 	-- ground stays base's ToggleButton (BaseMedium, AccentMedium when on);
 	-- off, the border is secondary's AccentDark, on, none
 	add("ToggleButton!bhp-solo", { padding = PAD4(), borderColor = C.AccentDark })
 	add("ToggleButton!bhp-solo!checked", { borderColor = C.Invisible })
-	-- the Segmented Controls (guideline §15.1): every button's border
+	-- the Segmented Controls: every button's border
 	-- AccentDark, the chosen one's too (base hides it, which cut the outer
 	-- line there), no space between the buttons, one width W per group:
 	-- its widest icon, or its longest English text when it has none
 	-- (section.segWidth); its height from its icon (section.segHeight: the
-	-- kinds' 24 icons make 32 x 30, aom-ui's). The game adds the padding
+	-- kinds' 24 icons make 32 x 30). The game adds the padding
 	-- outside minSize, so the first row's groups (mode, kind) take
 	-- section.segMinSize, the size less the padding: their buttons were
 	-- 8 wider each than section.row1Parts counts and the row ran past the
-	-- card in Japanese (BUG.md BHP-46). option (the stops tab) is
+	-- card in Japanese (BHP-46). option (the stops tab) is
 	-- left as it was, padding outside segWidth: their width is in no
 	-- reckoning a row is cut to, and changing them is not BHP-46's.
 	add("ToggleButtonGroup!bhp-seg > BoxLayout", { innerSpacing = { 0, 0 } })
 	add("ToggleButtonGroup!bhp-seg ToggleButton", { padding = PAD4(), borderColor = C.AccentDark })
 	add("ToggleButtonGroup!bhp-seg ToggleButton!checked", { borderColor = C.AccentDark })
 	-- on the current group's card, a button not chosen keeps the card's
-	-- ground, as it does on the other cards (guideline §15.1 4: "選んで
-	-- いないものは地を塗らない"). Base grounds it BaseMedium
+	-- ground, as it does on the other cards (what is not chosen gets no
+	-- ground). Base grounds it BaseMedium
 	-- (builtin.css.lua "ToggleButton!unchecked"), the other cards' own
 	-- ground, so it reads as none there; on the current card's
-	-- AccentVeryDark it was a dark block (the look review, E-20261205-bhp-5433
-	-- B_lines_built_crop.png). The rule names the card, so the other cards
+	-- AccentVeryDark it was a dark block (the look review). The rule names
+	-- the card, so the other cards
 	-- and the stops tab keep base's. Pressed and disabled are written again
 	-- after it as base has them (BaseDark, NeutralMedium), so the grey of a
 	-- button that cannot be pressed stays [推測: whether the game ranks a
@@ -796,12 +804,25 @@ function data()
 	-- the groups of words: the kit's tf3-segment room left and right of
 	-- the word (section.segWordStyle; the words touched the edges at the
 	-- medium and large fonts), as wide as before at the small font
+	-- A group whose W follows the language drawn (section.SEG_BY_LANG:
+	-- route) has its minSize in a class per W only (bhp-segw-<w>, from the
+	-- least W, en's and ja's, to SEG_W_MAX), which the window puts on the
+	-- group with the drawn language's W (section.segClass): the language is
+	-- known there, and one rule a button means no question of which wins.
 	for _, name in ipairs({ "option", "route" }) do
 		local st = okS and section.segWordStyle(name) or { padding = { 3, 8, 3, 8 }, minSize = { 60, SEG_H } }
-		add("ToggleButtonGroup!bhp-seg-" .. name .. " ToggleButton", { minSize = st.minSize, padding = st.padding })
+		local byLang = okS and section.SEG_BY_LANG[name]
+		add("ToggleButtonGroup!bhp-seg-" .. name .. " ToggleButton",
+			{ minSize = (not byLang) and st.minSize or nil, padding = st.padding })
+		if byLang then
+			for w = section.segWidth(name), section.SEG_W_MAX do
+				add("ToggleButtonGroup!bhp-seg-" .. name .. "!" .. section.segClass(w) .. " ToggleButton",
+					{ minSize = { w + section.BUTTON_PAD - 2 * section.SEG_PAD_X, st.minSize[2] } })
+			end
+		end
 	end
-	-- their word in the middle of its button, whatever its width (the user,
-	-- 2026-12-12: "BHP" sat left of the middle; measured on the
+	-- their word in the middle of its button, whatever its width ("BHP"
+	-- sat left of the middle; measured on the
 	-- frame of 5b158db: 14 screen px left of "BHP", 39 right, the button's
 	-- minSize wider than the word): the text centred in its view
 	-- (textAlignment, as the HUB tag's) for a view as wide as the button,
@@ -811,7 +832,7 @@ function data()
 	-- also hit the switch's words and put them at the left
 	add("TextView!bhp-seg-word", { textAlignment = { 0.5, 0.5 }, gravity = { 0.5, 0.5 } })
 	-- the kinds' icons: drawn 24 (their @2x size), white, and BaseVeryDark
-	-- on the chosen one's AccentMedium (aom-ui's, the kit's tf3-segment
+	-- on the chosen one's AccentMedium (the kit's tf3-segment
 	-- checked; base's ToggleButton!checked text, vehicle_store.css.lua's
 	-- ToggleButton!checked ImageView form)
 	local KIND_ICON = okS and section.ICON.kind_p2p[2] or 24
@@ -823,8 +844,8 @@ function data()
 	-- changed orange (bhp-seg-changed) work as before
 	local MODE_ICON = okS and section.ICON.mode_bus[2] or 24
 	add("ToggleButtonGroup!bhp-seg-mode ToggleButton ImageView", box({ MODE_ICON, MODE_ICON }))
-	-- what the build would change, in orange (spec 3.6, 11.8; the user,
-	-- 2026-12-02), the colour of the map's track still to lay
+	-- what the build would change, in orange (spec 3.6, 11.8), the colour
+	-- of the map's track still to lay
 	-- (present.PLAN_ORANGE): a value's text (bhp-changed), the chosen button of
 	-- a switched segment (its icon, or its text when the icon cannot be drawn:
 	-- bhp-seg-changed) and the HUB button's text (bhp-hubbtn-text-changed,
@@ -837,7 +858,7 @@ function data()
 	add("ToggleButtonGroup!bhp-seg-changed ToggleButton!checked ImageView", { color = ORANGE })
 	add("ToggleButtonGroup!bhp-seg-changed ToggleButton!checked TextView", { color = ORANGE })
 	add("TextView!bhp-hubbtn-text!bhp-hubbtn-text-changed", { color = ORANGE })
-	-- a segment's button that cannot be pressed now (ui.lua segment, BUG.md
+	-- a segment's button that cannot be pressed now (ui.lua segment,
 	-- BHP-61): enabled for its tooltip, with the class disabled, grey as
 	-- base greys a disabled one (builtin.css.lua 243-274: NeutralMedium
 	-- ground, NeutralLight when it is the chosen one, its icon or word
@@ -861,7 +882,7 @@ function data()
 	add("ToggleButtonGroup!bhp-seg ToggleButton!unchecked!disabled TextView", { color = C.NeutralDark })
 	add("ToggleButtonGroup!bhp-seg-kind ToggleButton!unchecked!disabled ImageView", { color = C.NeutralDark })
 	-- a Button that cannot be pressed now, with its reason in the tooltip
-	-- (ui.lua partsButton's why, BUG.md BHP-88): enabled for the tooltip,
+	-- (ui.lua partsButton's why, BHP-88): enabled for the tooltip,
 	-- with the class disabled, grey as base greys a disabled one. Primary
 	-- (路線を作る): NeutralDark ground, NeutralVeryDark icon and word
 	-- (default.css.lua 91-101); secondary (1 編成増やす, 入れ替え): the
@@ -882,9 +903,9 @@ function data()
 	add(PRIM .. " Button::Layout ImageView", { color = C.NeutralVeryDark })
 	add(SEC .. " Button::Layout TextView", { color = C.NeutralDark })
 	add(SEC .. " Button::Layout ImageView", { color = C.NeutralDark })
-	-- the lines tab's route bar and weight rows (spec 3.9, 11.36; the mock
-	-- bhp_routeweight_mock_20261208, its sizes at the kit's 1.5 screen px a
-	-- UI px). The bar: the group's colour square (the guideline's §15 14 x
+	-- the lines tab's route bar and weight rows (spec 3.9, 11.36; the mock's
+	-- sizes at the kit's 1.5 screen px a
+	-- UI px). The bar: the group's colour square (14 x
 	-- 14, a value: no border), its name, "経路" and the switch (a group of
 	-- words, as option above), centred on the bar's line,
 	-- GAP_TIGHT apart (the mock's 6), the name ROUTE_NAME_GAP more before
@@ -901,8 +922,8 @@ function data()
 	add("R::Component!bhp-route-name > BoxLayout", { innerSpacing = { 0, 0 } })
 	-- the weight rows over the map's top left: the ground of base's window
 	-- over the map (the kit's window-surface-onmap, measured on the screen
-	-- as base's window ground BaseDarkMedium at 0.9 over the map, tokens.css
-	-- --window-surface; guideline 1.4), padding the mock's 6 9 9 9, a row
+	-- as base's window ground BaseDarkMedium at 0.9 over the map),
+	-- padding the mock's 6 9 9 9, a row
 	-- 4 below the one before (its 6), the icon 8 left of its levels (its
 	-- 12). Each icon WEIGHT_ICON (the mock's s27, the kit's s18), white as
 	-- the text there; on the chosen level BaseVeryDark (the kit's
@@ -926,7 +947,7 @@ function data()
 	-- (greyed while a build runs, as the kinds: after their white)
 	add("ToggleButtonGroup!bhp-seg-level ToggleButton!unchecked!disabled ImageView", { color = C.NeutralDark })
 	add("R::Component!bhp-swatch", { size = { 14, 14 }, minSize = { 14, 14 }, maxSize = { 14, 14 }, margin = { 4, 6, 0, 0 } })
-	-- the swatch as base's colour chooser (ui.lua, the user's plan A): as
+	-- the swatch as base's colour chooser (ui.lua): as
 	-- big as the square, its parts filling it as base's line window's
 	-- colour bar has them (entity_window.css.lua "ColorChooserButton!color-bar
 	-- *": a thin contour round the colour, no margin), not its 8 px high
@@ -936,7 +957,7 @@ function data()
 	-- plain square is. The chooser itself has no margin and fills the box.
 	-- Alone in the row it was put at the row's top: its node 18 high (the
 	-- square and margin 4) at the top of the row's 30, the plain one's 6
-	-- lower (BUG.md BHP-47 [計測: layoutrect, cy 403.5 against 409.5]).
+	-- lower (BHP-47 [計測: layoutrect, cy 403.5 against 409.5]).
 	-- No stylesheet of base's or ours gave it a gravity [ソース: grep of
 	-- base's gui]; base gives Button and ToggleButton {0, 0.5}
 	-- (builtin.css.lua "Button, ToggleButton, ..."), and so does this rule,
@@ -974,7 +995,7 @@ function data()
 	-- no title bar: the menu has no title to give, and base's
 	-- PopoverWindow hands its Window the windowTitle as is
 	-- (popover_react_util.tl 35 [ソース 40444, 40460]). With none, "Name"
-	-- (名前) shows large over the lines (BUG.md BHP-102 [計測]); that it
+	-- (名前) shows large over the lines (BHP-102 [計測]); that it
 	-- is the preview of the Window's title edit field (Window::Title >
 	-- Preview) is a guess: the C++ side is not read [推測]. Base's own
 	-- popovers that show none hide the
@@ -999,15 +1020,15 @@ function data()
 	add("FloatingLayout!bhp-dnd-float", { padding = { 0, 0, 0, 0 } })
 	add("R::Component!bhp-dnd-grabbed", { backgroundColor = c4(C.AccentLight, 0.5) })
 	add("R::Component!bhp-dnd-guide-on", { size = { -1, 2 }, backgroundColor = c4(C.AccentVeryLight) })
-	-- the occupancy record's field (spec 11.40 5, ui.lua recordField; the
-	-- mock's 案 A, 3rd version): in the open list's ground (bhp-card-sub),
+	-- the occupancy record's field (spec 11.40 5, ui.lua recordField): in
+	-- the open list's ground (bhp-card-sub),
 	-- its head line, then per row of legs a row of shares over a row of
 	-- the stops' tags and the legs' cells in turn, the waiting people's row
 	-- under. "share" (model.recordBars): the row stretches (gravity -1);
 	-- the leg cells are one width, what the key and the tags leave a leg
 	-- (bhp-reclegw-<w>, section.recordLegWidth; before BHP-87 they
-	-- stretched, evenly while they held alike [計測 E-20261211-bhp-occ3s0:
-	-- 25.0-25.5 at 7 legs] but not a shorter row's); the bar
+	-- stretched, evenly while they held alike [計測: 25.0-25.5 at 7 legs]
+	-- but not a shorter row's); the bar
 	-- stretches across its cell. "fixed":
 	-- the cells and bars REC_BAR_FIXED_W_PROVISIONAL wide. The key, the
 	-- tags and their rooms are as wide as one of the bhp-recw-<w> classes
@@ -1028,7 +1049,10 @@ function data()
 	add("TextView!bhp-reckey-word", flat({ textAutoWrap = false, gravity = { 0, 0.5 } }))
 	add("R::Component!bhp-rectag", flat({ gravity = { 0, 0.5 } }))
 	add("R::Component!bhp-rectag-room", flat())
-	for w = okS and section.REC_W_MIN or 18, okS and section.REC_W_MAX or 48, okS and section.REC_W_STEP or 2 do
+	-- (up to the key's own cap, section.REC_KEY_W_MAX: the tags stop at
+	-- REC_W_MAX)
+	for w = okS and section.REC_W_MIN or 18, okS and math.max(section.REC_W_MAX, section.REC_KEY_W_MAX or 0) or 48,
+		okS and section.REC_W_STEP or 2 do
 		add("R::Component!bhp-recw-" .. w, { minSize = { w, 0 }, maxSize = { w, -1 } })
 	end
 	-- a shared leg cell's width: one of the bhp-reclegw-<w> classes, the
@@ -1049,8 +1073,8 @@ function data()
 	add("R::Component!bhp-recbarline", flat({ gravity = { -1, 0.5 } }))
 	add("R::Component!bhp-recbarline > BoxLayout", { innerSpacing = { TIGHT, 0 } })
 	-- the bar's ground: BaseVeryLight, the ground of base's vehicle
-	-- window's passengers bar (the guideline's 4.2 [計測 #424c58]; the
-	-- user, 2026-12-12, the mock bhp_recbar_bg_mock_20261212's C). base's
+	-- window's passengers bar ([計測 #424c58]; option
+	-- C of the bar ground mock). base's
 	-- ProgressBar's own BaseVeryDark (builtin.css.lua 1587-1595) was hardly told
 	-- from the field's BaseDark
 	add("ProgressBar!bhp-recbar", { minSize = { okS and section.REC_BAR_LEAST or 8, RH }, maxSize = { -1, RH },

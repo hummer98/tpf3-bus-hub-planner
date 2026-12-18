@@ -1,6 +1,6 @@
 -- Bus Hub Planner: the button in the game bar at the bottom of the screen
 -- (bhp_gamebar.script.lua), which opens the planner for the town nearest
--- the screen's centre. The user (2026-12-11): opening the planner took the
+-- the screen's centre. Why: opening the planner took the
 -- town's label, a click, and a scroll to the end of the town window; a button
 -- at the bottom of the main screen opens the planner of the town round the
 -- camera's middle. The town window's own open button stays.
@@ -19,7 +19,7 @@
 -- "gamebar.press"); a failure is a read.log line as well.
 --
 -- The plugin gets no gameCtx (GameBarInfoDisplayExtension is a
--- RegisterExtensionPoint0, TF3 notes/gui): ui.open is given a table with
+-- RegisterExtensionPoint0): ui.open is given a table with
 -- base's default window container (game_react_globals), the one ref the
 -- town window's gameCtx.windowContainer holds too [ソース: main/game.tl,
 -- game_react_globals.tl]. ui.lua reads nothing else of a gameCtx.
@@ -115,7 +115,7 @@ gamebar.last = nil
 local seq = 0
 
 ------------------------------------------------------------------------
--- The highlight (the user, 2026-12-12): the button is drawn checked while the
+-- The highlight: the button is drawn checked while the
 -- planner is shown.
 --
 -- Shown is what a press takes as open (shownOf below): ui's current, while

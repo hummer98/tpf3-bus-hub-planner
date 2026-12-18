@@ -97,8 +97,8 @@ function M.confirm()
 end
 
 ------------------------------------------------------------------------
--- The result of a press that failed or did only part of what was asked
--- (D-20261208-06 10, 追記 2 の 1 = A): the same base dialog under a key of
+-- The result of a press that failed or did only part of what was asked:
+-- the same base dialog under a key of
 -- its own (the replace confirmation can be up at the same time: it opens
 -- the replace, whose failure opens this), with the text and one
 -- "閉じる" (Enter, Esc and a click outside close it too). No other
@@ -136,7 +136,7 @@ function M.openNotice(windows, d)
 			windowTitle = d.title,
 			displayText = d.text,
 			-- 閉じる, Esc and a click outside: base calls onClose first
-			-- (dialog_react_util.tl 89-94, KB gui.md) and nothing else is done
+			-- (dialog_react_util.tl 89-94) and nothing else is done
 			onClose = function()
 				if notice == me then notice = nil end
 				pcall(windows.removeWindow, r, M.NOTICE_KEY)

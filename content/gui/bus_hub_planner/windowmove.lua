@@ -7,7 +7,7 @@
 -- (its place, its size, in which unit). Each call is kept here with the
 -- window's api.gui.byId.getSize of that moment, to be read with the e2e's
 -- state (windowMoved), also in the player's own game with no changing
--- command first (D-20261130-15). It changes nothing in the game or the
+-- command first. It changes nothing in the game or the
 -- window: the follow of the window's size (resize.lua) does not use it.
 --
 -- One record per Lua state (the react state's, where the window lives): it
@@ -27,8 +27,8 @@ end
 wm.reset()
 
 -- The fields the planner window passes that build 40444's WindowParam does
--- not have (BUG.md BHP-99): stable's 40444 refused resizable [計測
--- E-20261213-bhp-termspike: "Could not assign value to userdata
+-- not have (BHP-99): stable's 40444 refused resizable [計測:
+-- "Could not assign value to userdata
 -- 'resizable'"], both came in 40456 [ソース: scripts/builtin.d.tl of
 -- 40444 and 40456]. The value each is tried with.
 wm.CAPS = { resizable = true, onMovedChange = function() end }
@@ -102,7 +102,7 @@ end
 -- pos.x, pos.y, guarded: a userdata). Only the value: the window's size
 -- and the time are read later on the main thread (wm.fill), as the call's
 -- thread is not on record and a game call from a recipe's thread crashed
--- the game (TF3 notes/gui, getApplicationTime). Returns the entry kept.
+-- the game (getApplicationTime). Returns the entry kept.
 function wm.note(pos)
 	S.n = S.n + 1
 	local e = { n = S.n }

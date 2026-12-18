@@ -5,7 +5,7 @@
 -- base's earnings and transported displays are; a plugin, not a
 -- replacement, so the other mods' plugins there stay. order 25: after
 -- base's (priority -2, order 0) and the mods' seen at 10 to 19, before
--- those at 30 and 98 (TF3 notes/gui); no priority.
+-- those at 30 and 98; no priority.
 function data()
 	return {
 		type = "react-plugin ::GameBarInfoDisplayExtension",

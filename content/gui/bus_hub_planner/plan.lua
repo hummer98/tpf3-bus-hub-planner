@@ -21,8 +21,8 @@
 --     on the lines tab, unless the current group is one of alsoIn: then
 --     the current group's (model.stopGroup, spec 3.3 2026-12-12)
 --   groups = { {id, name, color, kind = "p2p" | "loop1" | "loop", mode, veh, built, lines, order,
---     start, origin, gameColor} }
---     The groups are not saved (the user, 2026-11-30: a plan may be lost with
+--     start, origin, gameColor, kindAuto} }
+--     The groups are not saved (a plan may be lost with
 --     the window): the window reads them from the game's
 --     lines at each open (model.readGroups), so a group shows the order,
 --     the vehicles and the first stop the game has
@@ -38,6 +38,10 @@
 --     kind: "p2p" out-and-back (one line), "loop1" a loop one way (one
 --     line, clockwise), "loop" a loop both ways (two lines); a save from
 --     before the one-way loop has "loop" for the loop both ways
+--     kindAuto: its kind follows its stops (plan.autoKind, spec 11.64):
+--     the first group of a town with no lines, till the player chooses a
+--     kind, builds it or moves a stop between groups by hand. Not saved
+--     (the groups are not)
 --     mode: "bus" (also nil, the default) or "tram" (its lines get track on
 --     the streets they run along, track.lua)
 --     built: the signature (kind, mode and stops) when its lines were made
@@ -114,7 +118,7 @@ end
 
 -- The stop of the plan that is the hub: the stop chosen as the hub, or
 -- the plan's stop at a station hub's station group (a terminal is a stop
--- of the plan since the user's list of 2026-11-30, A: all alike but the hub,
+-- of the plan since 2026-11-30: all alike but the hub,
 -- terminal or street stop) or at the street stop it got (busStop: one kept
 -- from an earlier hub there is a stop of the plan too). nil when none.
 function plan.hubStopId(state)
@@ -133,7 +137,7 @@ end
 
 -- Whether a stop counts in its groups: not excluded, or excluded but read
 -- into a group from a game line that stops there (lineIn, model.readGroups;
--- the user's list of 2026-11-30, 10: the stop joins the group's order, and
+-- the stop joins the group's order, and
 -- excluding counts for the coverage plan only). A stop excluded in the window
 -- drops out of its group's lines as before.
 function plan.counts(s)
@@ -249,7 +253,7 @@ end
 -- adds least (plan.tidyOrders), not to the end: a line's order the player
 -- has not moved. Not orderKind "game" alone: a stop of the line that left
 -- and was put in again elsewhere (g.put) makes that "hand", but by the
--- planner's place, and the next stop would go to the end (BUG.md BHP-115).
+-- planner's place, and the next stop would go to the end (BHP-115).
 function plan.inserts(state, g)
 	return type(g) == "table" and sameRun(state, g, g.put)
 end
@@ -259,9 +263,9 @@ end
 -- group or alsoIn) that the player excluded, or that is the hub now (its
 -- lines start there, plan.setHub). Put back, or the hub moved on, it
 -- comes in at that place again, so a change taken back leaves the order,
--- and the built group, as they were (the user 2026-12-04: a stop excluded
+-- and the built group, as they were (a stop excluded
 -- by mistake came back last and the group read "changed"; the hub tried on
--- a stop of the line and back, the same: BUG.md BHP-115).
+-- a stop of the line and back, the same: BHP-115).
 -- Not a stop the planner took out for its cargo (cargoOut): that one has
 -- no place and comes in as any stop without one (plan.tidyOrders).
 function plan.keepsPlace(state, g, s)
@@ -280,11 +284,13 @@ end
 -- (plan.inserts) it goes where state.placeOf(g, others, s) says among
 -- the group's placed stops others, in the line's order: 1 .. #others + 1,
 -- the place that adds least (model.act's, given for the one change as
--- firstMode). The line's own stops keep their order (BUG.md BHP-115: at the
+-- firstMode). The line's own stops keep their order (BHP-115: at the
 -- end, a stop by the line's middle was reached last and the line ran its
 -- length again). In an order the player set, or with no placeOf: the end. An automatic order (nil) is worked
 -- out whole.
 function plan.tidyOrders(state)
+	-- first: where a stop goes into a line depends on its kind
+	plan.autoKind(state)
 	local placeOf = type(state.placeOf) == "function" and state.placeOf or nil
 	for _, g in ipairs(state.groups) do
 		if g.order ~= nil then
@@ -501,7 +507,7 @@ function plan.buildable(state, g)
 	return n >= 1 + extra
 end
 
--- How many stops a loop of the group still needs (spec 11.38, BUG.md
+-- How many stops a loop of the group still needs (spec 11.38,
 -- BHP-81): plan.buildable's count for a loop (two besides the hub, three
 -- for a group that does not stop at the hub) less the group's stops; 0
 -- when it has enough, whatever its kind now. Nil, junk: 0.
@@ -511,11 +517,50 @@ function plan.loopNeed(state, g)
 	return need > 0 and need or 0
 end
 
+-- The kind of a group whose kind follows its stops (g.kindAuto, spec
+-- 11.64): out-and-back while its stops are enough for one but too few for
+-- a loop (plan.buildable's counts: one besides the hub, two for a group
+-- that does not stop at the hub), else a loop one way (spec 11.61). With
+-- too few for an out-and-back too it stays a loop, so the build still names
+-- the stops it lacks (spec 11.38 2). A town as small as that (a comment on
+-- mod.io: the guide's steps gave a town of two stops no line to build) gets
+-- its line, and one big enough its loop. Returns the kind, the stops and
+-- the stops a loop needs.
+function plan.autoKindOf(state, g)
+	local n = #plan.groupStops(state, g.id)
+	local extra = g.noHub and 1 or 0
+	if n >= 1 + extra and n < 2 + extra then return "p2p", n, 2 + extra end
+	return "loop1", n, 2 + extra
+end
+
+-- Sets the kind of each group marked kindAuto (plan.autoKindOf). Returns
+-- the changes, { {group, from, to, stops, need} }, appended to
+-- state.kindLog too when the window gives one for a change (model.act: its
+-- trace lines). Nil, junk: {}.
+function plan.autoKind(state)
+	local out = {}
+	if type(state) ~= "table" or type(state.groups) ~= "table" or type(state.stops) ~= "table" then return out end
+	for _, g in ipairs(state.groups) do
+		if type(g) == "table" and g.kindAuto then
+			local kind, n, need = plan.autoKindOf(state, g)
+			if g.kind ~= kind then
+				out[#out + 1] = { group = g.id, from = g.kind, to = kind, stops = n, need = need }
+				g.kind = kind
+			end
+		end
+	end
+	local log = state.kindLog
+	if type(log) == "table" then
+		for _, c in ipairs(out) do log[#log + 1] = c end
+	end
+	return out
+end
+
 -- The loops the build button leaves out for want of stops (spec 11.38 2):
 -- { {group = g, need = n} } in the plan's order. A group the build would
 -- not touch anyway (built as it is) is not named, nor one with no stop
--- left (a fresh #1, a group emptied: "変更はありません" as before; bhp's
--- choice). Nil, junk: {}.
+-- left (a fresh #1, a group emptied: "変更はありません" as before). Nil,
+-- junk: {}.
 function plan.shortLoops(state)
 	local out = {}
 	if type(state) ~= "table" or type(state.groups) ~= "table" or type(state.stops) ~= "table" then return out end
@@ -576,7 +621,9 @@ end
 -- (spec 11.22: the town has a tram depot, model.firstMode). mode: given,
 -- else state.firstMode, which the window sets for one change only
 -- (model.act: the many changes that end here need not pass it on), else
--- a bus group.
+-- a bus group. Its kind follows its stops (kindAuto, spec 11.64) when the
+-- window says the town has no lines (state.firstAuto, given as firstMode);
+-- not told, it has none (a loop one way stays one: what it was before).
 function plan.pruneEmpty(state, mode)
 	mode = mode or state.firstMode
 	local keep = {}
@@ -594,7 +641,7 @@ function plan.pruneEmpty(state, mode)
 	if #state.groups == 0 then
 		local g = { id = state.nextGroup, name = "#1", color = plan.NEUTRAL, kind = "loop1",
 			mode = mode == "tram" and "tram" or nil, veh = plan.DEFAULT_VEH, lines = {},
-			route = plan.newRoute(state) }
+			route = plan.newRoute(state), kindAuto = state.firstAuto == true or nil }
 		state.nextGroup = state.nextGroup + 1
 		state.groups[1] = g
 		state.current = g.id
@@ -666,7 +713,7 @@ end
 
 -- The group a stop that comes into the plan joins (a new stop of an
 -- option, a stop the town got since): the first group while the town has
--- no lines (D-20261129-26: at first every stop is in group 1, a loop, so the
+-- no lines (at first every stop is in group 1, a loop, so the
 -- first press makes the loop), none once it has some (the player puts it into
 -- a group on the map: the lines are theirs to arrange, no draft rearranges
 -- them). hasLines: the town has lines (model.hasLines); a plan with a built
@@ -690,12 +737,15 @@ end
 --     line
 --   firstMode: "tram" makes the first group a tram group (spec 11.22: the
 --     town has a tram depot, model.firstMode); else a bus group
+-- Without lines the first group's kind follows its stops (kindAuto,
+-- plan.autoKind, spec 11.64): out-and-back while they are too few for a
+-- loop.
 function plan.fresh(town, option, placed, existing, hub, hasLines, firstMode)
 	local state = { town = town, option = option or 2, hub = hub, stops = {}, groups = {},
 		current = 0, nextGroup = 1, nextStop = 1 }
 	state.groups[1] = { id = 0, name = "#1", color = plan.NEUTRAL, kind = "loop1",
 		mode = firstMode == "tram" and "tram" or nil, veh = plan.DEFAULT_VEH, lines = {},
-		route = plan.newRoute(state) }
+		route = plan.newRoute(state), kindAuto = (not hasLines) or nil }
 	local group = plan.newStopGroup(state, hasLines)
 	for _, p in ipairs(placed or {}) do
 		local id = "n" .. state.nextStop
@@ -708,6 +758,7 @@ function plan.fresh(town, option, placed, existing, hub, hasLines, firstMode)
 			group = group, excluded = false, phys = true, existing = true, entity = e.entity, cap = e.cap or 0, visit = e.visit,
 			terminal = e.terminal, mx = e.mx, my = e.my, cx = e.cx, cy = e.cy, areas = e.areas, boxes = e.boxes }
 	end
+	plan.autoKind(state)
 	return state
 end
 
@@ -717,8 +768,7 @@ end
 -- counted: the lines tab works with the placed stops only. served: {
 -- [station group] = true } of the stops a line of the player stops at (nil:
 -- none); such a stop is the player's own network, not a stop left over,
--- and yellow is only for what the player can act on (the master's
--- decision on the tabs' review).
+-- and yellow is only for what the player can act on.
 function plan.unsorted(state, served)
 	local out = {}
 	if type(state) ~= "table" then return out end
@@ -767,6 +817,19 @@ end
 -- out for its cargo: a stop excluded by hand that only trucks stop at by
 -- now has no cargoOut, and without kept the next open excluded it again
 -- (plan.excludeCargo), though the player had put it back.
+-- A stop the player moves between groups by hand (join, a new group,
+-- leave): the groups it is in and group to are the player's to arrange
+-- from now on, so their kinds no longer follow their stops (spec 11.64 3
+-- (c), as 11.38 2: a kind is not changed behind the player's back).
+local function handMoved(state, s, to)
+	for _, gid in ipairs(plan.groupsOf(state, s)) do
+		local g = plan.group(state, gid)
+		if g then g.kindAuto = nil end
+	end
+	local g = plan.group(state, to)
+	if g then g.kindAuto = nil end
+end
+
 local function backIn(s)
 	if s.excluded then s.kept = true end
 	s.cargoOut = nil
@@ -774,7 +837,7 @@ local function backIn(s)
 end
 
 -- The menu's "put into the current group" (spec 11.9: a click on the map
--- only chooses a group now, the user 2026-12-03: a click that moves a stop
+-- only chooses a group now: a click that moves a stop
 -- between groups is a surprise, so adding it to the group is the menu's): the
 -- stop joins the current group (also an excluded or an unsorted existing
 -- stop). It moves: it leaves the group it was in, and a stop of two game
@@ -784,6 +847,7 @@ end
 function plan.join(state, id)
 	if not plan.canJoin(state, id) then return false end
 	local s = plan.stop(state, id)
+	handMoved(state, s, state.current)
 	s.group = state.current
 	s.alsoIn = nil
 	backIn(s)
@@ -794,8 +858,8 @@ end
 -- A group whose lines the build just made or wrote again (list: its first
 -- line's stops in order) keeps that order as its own: what
 -- model.readGroups gives it when the planner is opened again, so an edit
--- after the build does the same in both (BUG.md BHP-115: the plan the
--- user agreed to, the order of the stops it had stays; left on the automatic
+-- after the build does the same in both (BHP-115: the plan as built, the
+-- order of the stops it had stays; left on the automatic
 -- order, the next edit worked the whole order out again). Automatic again
 -- only by the player's own press (plan.autoOrder), until the next build.
 -- An order set already stays as it is: the lines were made by it, and it
@@ -855,6 +919,7 @@ function plan.newGroupFrom(state, id, mode)
 	local s = plan.stop(state, id)
 	if not s or s.id == plan.hubStopId(state) then return false end
 	local g = plan.newGroupRecord(state, "p2p", nil, mode)
+	handMoved(state, s, g.id)
 	s.group = g.id
 	s.alsoIn = nil
 	backIn(s)
@@ -863,8 +928,8 @@ function plan.newGroupFrom(state, id, mode)
 	return true
 end
 
--- The lines tab's menu "take it out of this group" (spec 3.3, the user
--- 2026-12-08: excluding is for the coverage plan and the stops tab, and in
+-- The lines tab's menu "take it out of this group" (spec 3.3: excluding
+-- is for the coverage plan and the stops tab, and in
 -- this menu it was easily taken wrong): the stop leaves the
 -- current group only. A stop of other groups too (alsoIn) stays in them,
 -- the first of them in the list's order becoming its group; a stop of no
@@ -876,6 +941,7 @@ function plan.leave(state, id)
 	if not plan.canLeave(state, id) then return false end
 	local s = plan.stop(state, id)
 	local gid = state.current
+	handMoved(state, s, gid)
 	if type(s.alsoIn) == "table" then s.alsoIn[gid] = nil end
 	if s.group == gid then
 		s.group = nil
@@ -934,7 +1000,7 @@ end
 -- The stops only cargo stops at (cargo: { [station group] = true }, from
 -- game_read's cargo mark) are taken out of the plan when the plan is made
 -- and each time it is read again, so trucks' stops are not in the buses'
--- lines (the user, 2026-11-30: the stops of cargo's own lines start in the
+-- lines (the stops of cargo's own lines start in the
 -- excluded list). Not a stop the player put back (kept), nor the hub's. One
 -- the planner took out for its cargo comes back when cargo is no longer all
 -- that stops there (a bus line now stops there too), to the group it was
@@ -1044,6 +1110,8 @@ function plan.setKind(state, gid, kind)
 	local g = plan.group(state, gid)
 	if not g or not plan.KINDS[kind] or g.kind == kind then return false end
 	g.kind = kind
+	-- the player's kind from now on (spec 11.64 3 (a))
+	g.kindAuto = nil
 	return true
 end
 
@@ -1062,8 +1130,8 @@ function plan.setColor(state, gid, rgb, index, ingame)
 	return true
 end
 
--- The group's "does not stop at the hub" toggle (the user's list of
--- 2026-11-30, 6 and 8: a toggle on the group's card). On: the lines start at
+-- The group's "does not stop at the hub" toggle (a toggle on the group's
+-- card). On: the lines start at
 -- the group's first stop and leave the hub out; a group with its own first
 -- stop (start, read from the game) puts that stop first in its order, so the
 -- line still starts there. Off: the lines start at the plan's hub again. A
@@ -1098,7 +1166,7 @@ function plan.setNoHub(state, gid, on)
 	return true
 end
 
--- Bus or tram (the user's decision A: chosen per group, bus by default).
+-- Bus or tram (chosen per group, bus by default).
 plan.MODES = { bus = true, tram = true }
 
 function plan.mode(g)
@@ -1154,7 +1222,7 @@ function plan.tramMode(g)
 end
 
 -- The route the group's lines are made by: a tram group's mode is its own
--- (plan.tramMode, spec 3.9, 11.51; カスタム = BHP's own way, D-20261210-04),
+-- (plan.tramMode, spec 3.9, 11.51; カスタム = BHP's own way),
 -- with its track level; a bus group's has no track level. The group's own
 -- value (route.mode, the bus switch) is not touched, so a bus group made a
 -- tram and back has its switch as it was.
@@ -1369,7 +1437,7 @@ function plan.avoidPlaces(state)
 end
 
 -- The stops in the game the player took out of the plan by hand, { {x, y} }
--- (BHP-56, the user 2026-12-08: excluding keeps a stop out of the coverage
+-- (BHP-56: excluding keeps a stop out of the coverage
 -- and off the lines tab). The options count them as not there (model's
 -- optionBase), so without this the run would put a new stop right beside
 -- one, on the street the player just took out. Not a stop the planner took
@@ -1520,6 +1588,8 @@ function plan.markBuilt(state, results)
 		local g = plan.group(state, gid)
 		if g then
 			g.built = plan.signature(state, g)
+			-- its lines are in the game: the kind they run (spec 11.64 3 (b))
+			g.kindAuto = nil
 			plan.markRouteBuilt(g)
 			g.lines = r.lines or g.lines
 		end

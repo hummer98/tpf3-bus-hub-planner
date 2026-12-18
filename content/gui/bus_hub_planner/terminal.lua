@@ -1,8 +1,8 @@
 -- Bus Hub Planner: a built group's stop row opens base's "Select Terminals"
 -- (the line manager's TerminalSelection, gui/line_vehicle_mgmt/
 -- line_manager_panel.tl:129) for that stop of the group's game line (spec
--- 3.6, 11.47 stage 2; the plan bhp_terminal_button_plan_20261213 §4, §6-§9).
--- The user (2026-12-13): Select Terminals is for existing lines only, not for
+-- 3.6, 11.47 stage 2).
+-- Select Terminals is for existing lines only, not for
 -- new ones; a terminal changed is a change of the line as it is, so BHP only
 -- reads it again. So a row of a group with lines (built or changed) whose
 -- stop the game line stops at now gets the button; a change made there is the
@@ -10,7 +10,7 @@
 -- stage 1): the plan is not touched.
 --
 -- Made from the spike of step 0 (branch terminal-spike 817e440,
--- E-20261213-bhp-termspike: T1-T4, T6 pass on 40460): base's own
+-- T1-T4, T6 pass on 40460): base's own
 -- TerminalSelection drawn in base's PopoverWindow, the change sent as
 -- BHP's rotate sends a line (build.setStopPlatform).
 --
@@ -30,22 +30,22 @@
 -- terminal.BUILDS, and on any other it is not drawn and one warn line says
 -- so. 40460: its e2e passed (spike T1-T4, T6). 40444 (stable): the same six
 -- recipes in the same order [ソース], and its e2e in a copy of the stable
--- game passed (the plan's stage 4, S1: E-20261213-bhp-term, 2026-12-13)
+-- game passed (the plan's stage 4, S1, 2026-12-13)
 -- [計測]. 40461 (preview, 2026-12-15) went in on its source
 -- alone: its line_manager_panel.tl and manager_window.tl are the same
 -- bytes as 40460's [ソース: cmp of the two base snapshots], so the six
 -- recipes and their order are 40460's; its e2e passed
--- (E-20261215-bhp-term40461). 40462 (preview, 2026-12-15) is in on its
+--. 40462 (preview, 2026-12-15) is in on its
 -- source alone too (BHP-114: left out, the button was not drawn on 40462):
 -- its line_manager_panel.tl is the same bytes as 40460's and 40461's, and
 -- react.lua, popover_react_util.tl, line_util.tl, line_react_util.tl and
 -- game_react_globals.tl are 40461's; manager_window.tl differs in one line
 -- only (8763, toolStack.push's allowStacking), not the iconPaths
 -- [ソース: cmp of the base snapshots 40461 and 40462]; its e2e passed
--- (E-20261216-bhp-term40462). 40464 (2026-12-16) is in on its source alone
+--. 40464 (2026-12-16) is in on its source alone
 -- too (BHP-118): the text files of its gui/ that the base snapshots hold are
 -- the same bytes as 40462's [ソース: diff of the two base snapshots]; its
--- e2e passed (E-20261216-bhp-night).
+-- e2e passed.
 --
 -- Why a list of builds and not a check at run time (BHP-114): base hands
 -- out only LineManagerPanel from the file, so there is no second exported
@@ -53,7 +53,7 @@
 -- its window's id against the entry point's), and a recipe's name cannot be
 -- read from its id (react.GetRecipeName takes the exported function; the
 -- local ones are reached by id only, and debug.getupvalue is nil in the
--- GUI's Lua [計測, TF3ナレッジ gui.md]). Six functions at the six ids are
+-- GUI's Lua [計測]). Six functions at the six ids are
 -- there whatever the file registers, so they do not tell a changed file.
 -- So each new build is added by hand once its line_manager_panel.tl is
 -- compared (docs/e2e.md, "本体の更新のたびに直す行").
@@ -365,7 +365,7 @@ function terminal.row(m, g, stop)
 	if #vs == 0 then return { shown = false, why = "notOnLine", visits = {} } end
 	-- a station group with one platform: base greys its button
 	-- (line_manager_panel.tl 63-84 [ソース]) and the game shows no tooltip
-	-- on a grey one [計測 E-20261208-bhp-ui3], so nothing to press. A
+	-- on a grey one [計測], so nothing to press. A
 	-- count not read (0, nil) keeps the button: base's popover lists what
 	-- there is
 	local platforms = type(live.platforms) == "table" and live.platforms or {}
@@ -472,8 +472,8 @@ end
 -- (up to REV_FIELDS), "a:b:c". Not num[1] alone: base compares num[1] where
 -- it asks whether an entity was made again (view_manager.tl 161 [ソース]),
 -- and a line rewritten by makeLineUpdateCmd keeps it; num[3] went up by 3
--- on each rewrite and stayed on lines not touched [計測 40460,
--- E-20261213-bhp-termspike T5, BHP-100]. Which field moves may differ in
+-- on each rewrite and stayed on lines not touched [計測 40460, T5,
+-- BHP-100]. Which field moves may differ in
 -- another build, so all are compared. nil when none reads.
 function terminal.revisionKey(rev)
 	local parts = {}

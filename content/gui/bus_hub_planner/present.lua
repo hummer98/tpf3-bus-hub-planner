@@ -19,7 +19,7 @@ end
 
 -- The count of one cargo type from getVehicleSimEntitiesCount. Its tealdef
 -- says integer, but the game returned an array per cargo type (37 zeros,
--- E-20261127-06), so a table is read at cargoId + 1, like
+-- in an e2e), so a table is read at cargoId + 1, like
 -- config.capacities. A missing or odd element is nil (unknown), not 0, so
 -- the window shows no occupancy rather than a wrong 0 %.
 function present.cargoCount(n, cargoId)
@@ -92,7 +92,7 @@ end
 -- From 10 km on without the decimal (spec 11.15 (4)): "99.9 km" made the
 -- first line row of a loop both ways wider than the card. The switch is
 -- on the rounded value, so 9.96 km is "10 km", not "10.0 km". A space
--- before km, as "4.4 分" and "200 m" beside it (aom-text, 2026-12-08: the
+-- before km, as "4.4 分" and "200 m" beside it (the
 -- 2026-12-05 "9.9km" without it, chosen for 1 px of the row, read unlike
 -- the rest). No section row draws it since spec 11.39 5 (the length of a
 -- round is off the line rows).
@@ -105,7 +105,7 @@ function present.km(metres)
 end
 
 -- Money as the build's button writes it, every digit with "," every three
--- ($950, $311,210; aom-ui's review of E-20261208-bhp-ui4: the partial
+-- ($950, $311,210; the look review: the partial
 -- build's dialog said "$311k" while the button said "$311,210"); "-"
 -- when not a number (the build reports what the game answered, and it
 -- may not).
@@ -141,8 +141,8 @@ function present.hex(h)
 end
 
 -- The building colours on the map: four steps per use, made for the
--- map's dark ground (spec 11.26 item 12, D-20261208-06 12, plan 2; the
--- mock bhp_bldcolor_mock_20261208, v2). The base town display's mix of
+-- map's dark ground (spec 11.26 item 12, plan 2). The base town
+-- display's mix of
 -- district_colors.gres' min and max (what this was before) left level 3 and 4
 -- hard to tell apart on the dark ground; these are even steps of OKLab L
 -- (homes and shops 0.93 -> 0.66, industry 0.97 -> 0.75). Green homes, blue
@@ -174,7 +174,7 @@ end
 --     waypoints (how many) }
 -- The base game's long sentence of a problem (with the terminals) is not
 -- made here any more: the section says the problems in BHP's own short
--- rows (spec 6.1, 11.50; the user, 2026-12-15: the base game's sentences are
+-- rows (spec 6.1, 11.50: the base game's sentences are
 -- hard to read, so none or BHP's own).
 local WAYPOINT = -1
 
@@ -262,8 +262,8 @@ function present.lineLegs(problems)
 	return out
 end
 
--- The short row of one line's problems (spec 6.1, 11.50; the user,
--- 2026-12-15: BHP's own short warning in place of the base game's long
+-- The short row of one line's problems (spec 6.1, 11.50: BHP's own
+-- short warning in place of the base game's long
 -- one, no terminal number):
 --   legs: the line's legs with a problem in the order the row lists them
 --     (the cut legs first, then the others in the stops' order): { kind
@@ -348,12 +348,11 @@ end
 -- The stop's tooltip: its name, the people in reach and (the stops tab)
 -- the names of the lines that stop there, one per line (none: no list);
 -- then note (a line of its own, nil: none: an excluded stop a game line
--- still stops at, D-20261130-20 追記 2) and last the mark's actions
+-- still stops at) and last the mark's actions
 -- (present.actionsKey's text, nil: none), as the legend under the map
 -- told them before (spec 11.26 5a).
 function present.stopTip(name, reachText, lines, note, actions)
-	-- (reachText nil: no line of it; the stops tab's, D-20261208-06 10
-	-- item 8)
+	-- (reachText nil: no line of it; the stops tab's)
 	local out = tostring(name or "")
 	if reachText ~= nil then out = out .. "\n" .. tostring(reachText) end
 	for _, l in ipairs(type(lines) == "table" and lines or {}) do
@@ -390,7 +389,7 @@ end
 -- The text key of a mark's tooltip's second line, the one under its name
 -- (present.stopTip's reachText): the lines tab: the stops tab's label's
 -- two numbers, the town's and the industry's (BHP_STOP_TIP_TWO, {town}
--- {industry}; the user, 2026-12-12: the industry's people were missing on the
+-- {industry}: the industry's people were missing on the
 -- lines tab; words, as a tooltip is a string: no icon in it); the stops tab:
 -- what the hover label's two numbers are (spec 11.41 3, BHP_TIP_TWO_NUMBERS),
 -- on a mark whose label shows them only: a stop, one to place, a terminal
@@ -418,8 +417,8 @@ end
 
 -- A station's name alone, the kind only when it has no name: the map's
 -- train station marks' tooltip. Their icon already says "station", so the
--- kind after the name read "Bewdley 貨物駅 (駅)" (the user, 2026-12-11: the
--- kind twice looked odd). The hub list keeps stationLabel: there the kind
+-- kind after the name read "Bewdley 貨物駅 (駅)" (the kind twice looked
+-- odd). The hub list keeps stationLabel: there the kind
 -- tells the stations from the bus terminals.
 function present.stationName(name, kindText)
 	if type(name) ~= "string" or name == "" then return tostring(kindText or "") end
@@ -433,9 +432,9 @@ end
 -- bus or tram line. Without vehicles a bus, and no bus or tram line when
 -- one of its stops takes neither (stops = per stop what its terminal takes,
 -- { bus, tram }, {} when not read): the window picks a tram instead only
--- when a tram depot of the town reaches the line's stops (the user's list
--- of 2026-11-30, 12: a tram when a tram depot in the town is connected;
--- linegroups.read's emptyMode). Before, a line whose stops all took
+-- when a tram depot of the town reaches the line's stops (a tram when a
+-- tram depot in the town is connected; linegroups.read's emptyMode).
+-- Before, a line whose stops all took
 -- trams and one no buses was a tram line; the list put the depot in its
 -- place. The line's carriers are not asked: a tram line has ROAD and TRAM
 -- [計測, TL081].
@@ -517,11 +516,11 @@ end
 present.PLAN_ORANGE = { 1.00, 0.55, 0.10 }
 -- the grey of a placed stop in no group, on both tabs' maps and the
 -- legend's "路線なし" (model.LOOSE_RGB is this; the kit's NeutralMedium
--- #808080, spec 3.3 2026-12-12, the mock bhp_stop_colour_mock_20261212 C)
+-- #808080, spec 3.3 2026-12-12: a colour of its own for a stop with no line)
 present.LOOSE_RGB = { 0.502, 0.502, 0.502 }
 
 -- Whether the map draws the streets to lay tram track on (orange). Off
--- for now (the user, 2026-12-03: what matters is whether the route is right,
+-- for now (what matters is whether the route is right,
 -- not where track lies or will be laid; the orange goes for now): the
 -- orange was the brightest line and hid the routes. Only the drawing stops
 -- (ui.lua reads this at each draw); the streets to lay, the section's
@@ -538,7 +537,7 @@ present.PALETTE = {
 }
 
 -- The map's lines that are not the current group's, darker than they were
--- (spec 11.10, the user 2026-12-03: darker streets, the chosen group's line
+-- (spec 11.10: darker streets, the chosen group's line
 -- brighter, the others' a little darker). Trial values, to be set by eye in a
 -- game; all here so they change in one place. Brightness is the relative
 -- luminance (present.luminance), as the spec measured the old ones (the
@@ -560,12 +559,12 @@ present.MAP_COLORS = {
 	-- legend's swatch takes it from here)
 	TRACK_FAIL = { 0.90, 0.20, 0.20 },
 	-- a one-way street that keeps the current group from a loop both ways
-	-- (spec 11.28): the kit's Highlight #ffff31 (tokens.css, base's
-	-- daffodil), bhp's choice until aom-ui looks at it
+	-- (spec 11.28): the kit's Highlight #ffff31 (base's
+	-- daffodil), provisional
 	ONEWAY = { 1.0, 1.0, 0x31 / 255 },
 	-- its outline, so the yellow reads on the light streets and the
-	-- buildings (the user, D-20261208-06 item 4): the kit's BaseVeryDark
-	-- #171b1f (tokens.css, base's darkest ground; the darkest the kit has
+	-- buildings: the kit's BaseVeryDark
+	-- #171b1f (base's darkest ground; the darkest the kit has
 	-- but black, which base uses for no line)
 	ONEWAY_EDGE = { 0x17 / 255, 0x1b / 255, 0x1f / 255 },
 }
@@ -580,14 +579,14 @@ present.ONEWAY_WIDTH, present.ONEWAY_EDGE_W = 4, 1
 -- text: the word's key, swatch: its CSS class (bhp.css.lua makes it from
 -- LEGEND_SWATCHES), icon: an icon drawn on the swatch (section.ICON: the
 -- excluded stop's ×, base's window close; a text × before, which sat some
--- 4.5 screen px low, E-20261208-bhp-ui2 S09), failed:
+-- 4.5 screen px low, S09), failed:
 -- shown only while some street failed (model.trackFailed), oneway:
 -- shown only while the current group's first line runs on a one-way street
 -- (model.oneWay, spec 11.28). The buildings'
--- swatches are level 3 (bhp's choice, spec 3.8; the mock drew level 2);
+-- swatches are level 3 (spec 3.8; the mock drew level 2);
 -- the groups' lines are white as their colours differ by group. nogroup:
--- a placed stop in no group, grey on both tabs (spec 3.3 2026-12-12, the
--- user's choice A, to add it; shown always, as the other stops' entries).
+-- a placed stop in no group, grey on both tabs (spec 3.3 2026-12-12;
+-- shown always, as the other stops' entries).
 present.LEGEND = {
 	stops = {
 		{ key = "homes", text = "BHP_LEG_HOMES", swatch = "bhp-key-R" },
@@ -651,7 +650,7 @@ function present.legendSwatches()
 		-- grey rectangle on both tabs
 		{ class = "bhp-key-nogroup", size = { 14, 6 }, rgb = present.LOOSE_RGB },
 		-- the excluded stop's dark mark with its ×: the map's own round
-		-- mark (base's chart marker, 16, D-20261208-06 10 item 9; a square
+		-- mark (base's chart marker, 16; a square
 		-- before), round = its picture tinted, no square ground
 		{ class = "bhp-key-excluded", size = { 16, 16 }, rgb = { 0.23, 0.25, 0.29 }, round = true },
 		{ class = "bhp-key-built", size = { 24, 4 }, rgb = LEGEND_WHITE },
@@ -688,7 +687,7 @@ end
 -- the line's start), each set a Chart of its own (ui.lua) whose alpha goes
 -- up and down by a CSS animation (alphaScale, as base's popups fade in),
 -- the sets' bright moments 0, 1/n, 2/n ... of the period apart: the bright
--- part runs along the line. "blink" is the fallback the user agreed to: one
+-- part runs along the line. "blink" is the agreed fallback: one
 -- layer, the whole line up and down. "off" draws the line as before.
 -- base's style sheets have no animation delay, and a StyleSheet made in
 -- Lua (styleutil.makeStyle) holds no animation (gui.d.tl StyleSheet: only
@@ -703,17 +702,17 @@ present.FLOW = {
 	HIGHS = { 0.8, 1.0 },                                  -- and at the bright one
 	GROUPS = { 2, 3, 4 },                                  -- sets of "flow" ("blink" is 1)
 	MIN_LENGTH = 4, MAX_LENGTH = 80,                       -- piece length, map pixels
-	-- the layers' solid line, map pixels (the user, 2026-11-30: a thicker line):
+	-- the layers' solid line, map pixels (a thicker line):
 	-- a thin see-through leg is drawn width * FAINT_RATIO, as its 2 is half the
 	-- solid 4 when off
 	MIN_WIDTH = 2, MAX_WIDTH = 10,
 	FAINT_RATIO = 0.5,
-	-- the bright moment's shape (the user, 2026-12-12: a moving 1, 0.5, 0): tri
+	-- the bright moment's shape (a moving 1, 0.5, 0): tri
 	-- up and down in straight lines (as before), tail up in a
 	-- straight line and down in one twice as long, so along the way the
 	-- sets read "... 0.5, 1, 0 ..." (n = 3): the bright part trails a tail.
 	-- The tail's first form rose at once (in 0.01 of the period) and the
-	-- user found the move abrupt: it fades in now. "blink" (one set) is tri
+	-- move looked abrupt: it fades in now. "blink" (one set) is tri
 	-- always
 	SHAPES = { "tri", "tail" },
 	-- tail's rise takes 1 / max(n, TAIL_SETS) of the period and its fall
@@ -724,10 +723,10 @@ present.FLOW = {
 	TAIL_SETS = 3,
 }
 -- the values the window starts with (not saved: a try-out). low 0: 0.4
--- was hard to see in the game, 0 somewhat better (the user,
--- 2026-11-30); width 6 (the solid line off is 4); shape tail in 4 sets:
--- shown tail in 3 sets, then 4, at 1.5 s in the game, the user chose it
--- (seen in play, 2026-12-12). tri stays for the e2e's flow command
+-- was hard to see in the game, 0 somewhat better; width 6 (the solid
+-- line off is 4); shape tail in 4 sets: shown tail in 3 sets, then 4, at
+-- 1.5 s in the game, it was chosen (seen in play, 2026-12-12). tri stays
+-- for the e2e's flow command
 present.FLOW_DEFAULT = { mode = "flow", period = 1.5, high = 1.0, low = 0.0, length = 12, groups = 4, width = 6,
 	shape = "tail" }
 
@@ -871,12 +870,12 @@ end
 -- 2026-11-30 made the way)
 ------------------------------------------------------------------------
 
--- The user: the coverage circles filled, then (2026-12-01, spec 11.5) with no
+-- The coverage circles filled, then (2026-12-01, spec 11.5) with no
 -- edge line, a see-through disc being enough: the range is a see-through disc
 -- with no edge, no circle line. A Chart series cannot fill a circle
 -- (builtin.d.tl SeriesParam: gradientFill fills under a line down to the
 -- axis), so each range gets a component of its own on the map's
--- FloatingLayout (as the stops' marks, so its middle meets theirs: BUG.md
+-- FloatingLayout (as the stops' marks, so its middle meets theirs:
 -- BHP-31), its ground BHP's own white disc (icons/bhp_fill_disc.tga, made by
 -- tools/make_fill_disc.py: base's marker.tga blurred and left a square's
 -- trace at the corners when stretched), its disc as wide as the range (its
@@ -898,20 +897,19 @@ end
 present.FILL = {
 	MODES = { "off", "style", "class" },
 	-- (0.22: the hovered stop's of the first draft of spec 11.26 item 1, kept for
-	-- the e2e's fill alpha; 0.3 the hovered stop's since the review of the
-	-- e2e E-20261208-bhp-ui1)
+	-- the e2e's fill alpha; 0.3 the hovered stop's since the look review)
 	ALPHAS = { 0.05, 0.1, 0.15, 0.2, 0.22, 0.3, 0.4, 0.5, 0.7 },
 	ORDERS = { "under", "over" },
 	OVERFLOWS = { "none", "overflow", "keepinside" },
 	-- the size classes, pixels: MIN, MIN + STEP, ... MAX (131 classes). 2
 	-- apart, so the frame drawn is within 1 px of the one wanted (8 apart
-	-- drew a circle of 137 px at 136, BUG.md BHP-31). MAX_SIZE is also the
+	-- drew a circle of 137 px at 136, BHP-31). MAX_SIZE is also the
 	-- widest frame placed at all: past it the map places no disc (ui.lua,
 	-- judged by the RADIUS disc's frame so all discs go and come back at
 	-- one zoom). Frames of 122 to 268 px drew round, 348 and 438 px were
-	-- squeezed sideways into ellipses off their marks [計測 E-20261130-14,
-	-- -15; between 268 and 348 is not measured, the cause not known yet,
-	-- BUG.md BHP-33], so 268, the widest measured right
+	-- squeezed sideways into ellipses off their marks [計測; between 268
+	-- and 348 is not measured, the cause not known yet,
+	-- BHP-33], so 268, the widest measured right
 	MIN_SIZE = 8, MAX_SIZE = 268, STEP = 2,
 	-- the e2e's fill force = true (BHP-33, to measure why wider frames drew
 	-- as ellipses): the discs go past MAX_SIZE, still by class (the
@@ -927,15 +925,15 @@ present.FILL = {
 	-- or the disc's edge falls inside the range (BHP-31: about 4 frame px
 	-- short on a circle of 200). The picture's test measures DISC_D.
 	DISC_PX = 256, DISC_D = 250,
-	-- white (spec 11.26 item 1, D-20261208-06 1): the blue of the range line
+	-- white (spec 11.26 item 1): the blue of the range line
 	-- the discs took the place of (11.5) tinted the shops' blue dots and was
 	-- the blue of a chosen button
 	RGB = { 1, 1, 1 },
 	-- the alpha of the stop under the mouse's disc: darker than the
-	-- others' (fill.alpha, 0.1) [aom-ui's value, spec 11.26 item 1; was 0.4
+	-- others' (fill.alpha, 0.1) [spec 11.26 item 1; was 0.4
 	-- on the blue]. 0.3, not the first 0.22: with the toggle on, the
-	-- hovered disc was hard to tell from the 0.10 ones it overlaps (aom-ui's
-	-- U1-U7 review of E-20261208-bhp-ui1, S04)
+	-- hovered disc was hard to tell from the 0.10 ones it overlaps (the
+	-- look review, S04)
 	HOVER_ALPHA = 0.3,
 	-- the widest catchment area a stop has: a bus station's 175 m, the
 	-- base game's road station entrance [計測 2026-12-01, spec 11.5 追記: St
@@ -945,7 +943,7 @@ present.FILL = {
 	RADIUS = 175,
 }
 -- the values the window starts with (not saved): the discs by size class,
--- under the map's Chart, white at 10 % [aom-ui's value, spec 11.26 item 1;
+-- under the map's Chart, white at 10 % [spec 11.26 item 1;
 -- 20 % of the blue before]
 -- The e2e's switches to find BHP-33's cause (fill force, chart, only,
 -- image, measure) are off: the map as play draws it

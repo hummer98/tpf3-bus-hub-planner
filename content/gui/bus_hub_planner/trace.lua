@@ -1,6 +1,6 @@
 -- Bus Hub Planner: the record of what the player did in the planner and
--- what the planner asked of the game (BUG.md BHP-67; the user, 2026-12-09,
--- in a test play: what happened must be traceable, so the record is full,
+-- what the planner asked of the game (BHP-67: what happened must be
+-- traceable, so the record is full,
 -- with a setting to turn it off). The newest KEPT entries, always kept,
 -- whatever the setting: the player's actions (controls.lua), each step of a
 -- build (the ways it took, the track laid or refused, the lines made, the
@@ -9,12 +9,12 @@
 --
 -- Read by the e2e's trace command (e2e_bridge, an ask: no log, no save
 -- data), also in the player's own game with no changing command first
--- (D-20261130-15). With the mod setting "Write the record to the log" on
+--. With the mod setting "Write the record to the log" on
 -- (trace.PARAM, off by default) each entry is also one line of the game's
 -- log, "[BHP] <level> trace ..." (the debug log only when the player asked
 -- for it).
 --
--- Each entry has a level (the logging policy, D-20261209-14): "error",
+-- Each entry has a level (the logging policy): "error",
 -- "warn" (a failure; always one line of the log, whatever the setting, as
 -- read.log writes its own), "info" (a main step done, with its counts),
 -- "debug" (the rest, the default). info and debug reach the log only with
@@ -35,13 +35,12 @@ trace.DEPTH = 3             -- tables in tables in an entry
 trace.LINE_MAX = 2000       -- characters of a log line
 -- the mod setting (mod.json params): a ComboBox off / on, whose value
 -- getModParams gives as the 1-based place in its values (hummer_construction
--- _altitude_tooltip's edge_line read so in a game: TF3 notes/script)
+-- _altitude_tooltip's edge_line read so in a game)
 trace.MOD = "hummer_bus_hub_planner"
 trace.PARAM = "trace_log"
 trace.ON = 2
 -- the GUI save data entry the GUI script's state leaves the setting in for
--- the react state, which has no getModParams (TF3 notes/script, measured
--- 2026-11-18)
+-- the react state, which has no getModParams (measured 2026-11-18)
 trace.SETTING_KEY = "hummer_bus_hub_planner.setting"
 
 -- the game, replaceable for the unit tests

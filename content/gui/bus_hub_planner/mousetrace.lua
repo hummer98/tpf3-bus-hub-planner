@@ -1,9 +1,9 @@
 -- Bus Hub Planner: which part of the lines tab's group list took which mouse
--- event, kept to be read after the player turned the wheel (BUG.md BHP-44:
+-- event, kept to be read after the player turned the wheel (BHP-44:
 -- the wheel does not scroll the list over a group's section, and the wheel
 -- cannot be sent from tf3ctl). The e2e's mousetrace reads it
 -- (e2e_bridge.mouseTrace), also in the player's own game with no changing
--- command first (D-20261130-15).
+-- command first.
 --
 -- Kept light, as it runs on every mouse event over the list:
 --   - the newest KEPT entries, the oldest dropped (dropped counts them);
@@ -44,7 +44,7 @@ local S
 
 -- A fresh trace: as after the UI reloaded. scroll starts at n = 0, not
 -- nil: a read before any scroll must still answer scroll (a missing field
--- read as "not traced" rather than "no scroll yet", BUG.md BHP-44)
+-- read as "not traced" rather than "no scroll yet", BHP-44)
 function trace.reset()
 	S = { seq = 0, events = {}, dropped = 0, counts = {}, moved = {}, scroll = { n = 0 } }
 end
@@ -93,9 +93,11 @@ end
 
 -- A mouse event a part got. part: "card" (BhpCard), "head" (a group's
 -- heading); group: the group's id; evt: the engine's event; took: what the
--- part's handler answered (true: it took the event). Never raises: a
--- field the engine does not give stays out.
-function trace.mouse(part, group, evt, took)
+-- part's handler answered (true: it took the event); extra: a flat table of
+-- plain values the part adds to the entry (the card's release: click, and
+-- noClick, why it was none, spec 11.63), or nil. Never raises: a field the
+-- engine does not give stays out.
+function trace.mouse(part, group, evt, took, extra)
 	part = tostring(part)
 	local ok, t = pcall(function() return evt.type end)
 	local name = trace.typeName(ok and t or nil)
@@ -119,9 +121,15 @@ function trace.mouse(part, group, evt, took)
 	-- card takes it as no click)
 	local ends = field("endsDragAndDrop")
 	if ends ~= true then ends = nil end
-	return push({ part = part, group = group, type = name, button = num(field("button")),
+	local e = { part = part, group = group, type = name, button = num(field("button")),
 		handled = handled, took = took == true, endsDnd = ends,
-		x = num(field("x")), y = num(field("y")), xrel = num(field("xrel")), yrel = num(field("yrel")) })
+		x = num(field("x")), y = num(field("y")), xrel = num(field("xrel")), yrel = num(field("yrel")) }
+	if type(extra) == "table" then
+		for k, v in pairs(extra) do
+			if e[k] == nil and (type(v) == "string" or type(v) == "number" or type(v) == "boolean") then e[k] = v end
+		end
+	end
+	return push(e)
 end
 
 -- A drag-and-drop event a stop row got (spec 11.23: ui.lua StopRow).

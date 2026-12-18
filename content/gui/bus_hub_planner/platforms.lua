@@ -1,6 +1,6 @@
 -- Bus Hub Planner: the platform each stop of a line takes, picked over the
--- whole round (spec 5.8, 11.49; the plan bhp_platform_choice_plan_20261213).
--- The user (2026-12-13): on a line A->B->C->A the shortest way for A->B can
+-- whole round (spec 5.8, 11.49).
+-- On a line A->B->C->A the shortest way for A->B can
 -- end at a platform that makes B->C, and so the whole line, longer; so the
 -- platforms go into the search, to be judged in the game. Picking leg by leg
 -- (the leg in arrives at the cheaper platform, the leg out leaves from there)
