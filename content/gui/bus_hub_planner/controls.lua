@@ -1327,17 +1327,16 @@ end
 -- The occupancy record's field under line row k of a built group (spec
 -- 11.40 3): the row's occupancy is its button; a press opens the field or
 -- closes it. The window's only: not saved, no Undo step, the record goes
--- on either way. Opened only on a row that shows its occupancy
--- (model.recordAvailable); closing always works. Returns whether it
--- changed and, when it did not, why: "group" (no such group), "line" (not
--- built, no line k), "occ" (no share read: no button).
+-- on either way. Every built line's row has the button (spec 11.66,
+-- model.recordAvailable: vehicles or not). Returns whether it changed and,
+-- when it did not, why: "group" (no such group), "line" (not built, no
+-- line k).
 function controls.toggleRecord(m, gid, k)
 	local g = planMod.group(m.state, gid)
 	if not g then return false, "group" end
 	k = tonumber(k) or 1
-	if not g.built or type(g.lines) ~= "table" or g.lines[k] == nil then return false, "line" end
+	if not model.recordAvailable(m, g, k) then return false, "line" end
 	local open = model.recordOpen(m, g, k)
-	if not open and not model.recordAvailable(m, g, k) then return false, "occ" end
 	return model.setRecordOpen(m, g, k, not open)
 end
 

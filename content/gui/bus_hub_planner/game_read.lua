@@ -12,6 +12,7 @@ local roads = require "hummer_bus_hub_planner::/gui/bus_hub_planner/roads.lua"
 local coverage = require "hummer_bus_hub_planner::/gui/bus_hub_planner/coverage.lua"
 local trace = require "hummer_bus_hub_planner::/gui/bus_hub_planner/trace.lua"
 local diag = require "hummer_bus_hub_planner::/gui/bus_hub_planner/diag.lua"
+local lifespan = require "hummer_bus_hub_planner::/gui/bus_hub_planner/lifespan.lua"
 local read = {}
 
 -- Every call goes to the record (trace.lua: kind "log"; a repeat counted
@@ -1453,6 +1454,14 @@ function read.takesBuses(group)
 	return false
 end
 
+-- Whether trains stop at the group (its carriers hold RAIL), as
+-- read.stations tells a train station: no stop the planner works with.
+function read.takesTrains(group)
+	local carriers = carriersOf(group)
+	local rail = enum("Carrier.RAIL")
+	return rail ~= nil and carriers[rail] == true
+end
+
 -- Whether trams can stop at the group: true or false, nil when the game
 -- gives no modes (not known). A bus station (modular_terminal.con) takes
 -- TRAM only when built with Tram Track "Yes" or "Electric", or given it
@@ -1815,6 +1824,10 @@ local function stopModes(group, station, terminal)
 	return { bus = (bus and modes[bus]) and true or false,
 		tram = ((tram and modes[tram]) or (etram and modes[etram])) and true or false }
 end
+
+-- (the planner button of a line window: what a stop of a line without
+-- vehicles takes, as read.lines asks)
+read.stopModes = stopModes
 
 -- The vehicle nodes of a line stop: the vehicleNodeId of the terminal the
 -- line gives it (STATION.terminals[terminal + 1]), every terminal's when
@@ -2303,12 +2316,64 @@ function read.vehicleAge(tv, now)
 	return age, purchase
 end
 
+-- base's vehicle_util (lifespan.UTIL), loaded at the first need (not
+-- while the mod loads); nil when it cannot be. Its function is looked up in
+-- the table at each call (lifespan.answer), so a wrapper put on it later
+-- is asked too.
+local vehicleUtil = nil
+function read.vehicleUtil()
+	if vehicleUtil == nil then
+		local ok, u = pcall(function() return ug_require(lifespan.UTIL) end)
+		vehicleUtil = (ok and type(u) == "table") and u or false
+	end
+	return vehicleUtil or nil
+end
+
+-- The lifespan's failures since the last read.lifeFailures() (spec 11.67
+-- (d)): counted, not logged a vehicle (model.refreshLive logs them once a
+-- read).
+local lifeFails = { n = 0 }
+function read.lifeFailures()
+	local f = lifeFails
+	lifeFails = { n = 0 }
+	return f
+end
+
+-- A vehicle's age and lifespan as base's line window reads them (spec
+-- 11.67 2; line_eow.script.tl LineTableCellAge, vehicle_util.tl 36-51
+-- [ソース, 40444 and 40464 alike]) through lifespan.answer: { purchase,
+-- lifespan (ms), age (formatAge from that purchase to now), reached,
+-- share (the share run, "50%": base's toStringPercentPrecision, nil with
+-- no lifespan or once reached), left (formatAge to its end, the same) }.
+-- nil and why when the function, its answer or formatAge fails: the row
+-- then keeps read.vehicleAge's text with no colour.
+function read.vehicleLife(tv, now)
+	if type(now) ~= "number" then return nil, "no game time" end
+	local util = read.vehicleUtil()
+	if not util then return nil, "vehicle_util not loaded" end
+	local buy, life = lifespan.answer(util, tv)
+	if not buy then return nil, life end
+	local okA, age = pcall(api.engine.util.formatAge, buy, now)
+	if not okA or type(age) ~= "string" or age == "" then return nil, "formatAge: " .. tostring(age) end
+	local out = { purchase = buy, lifespan = life, age = age, reached = lifespan.reached(buy, life, now) }
+	local share = lifespan.share(buy, life, now)
+	if share and not out.reached then
+		local okP, pct = pcall(function() return api.util.toStringPercentPrecision(share, 0) end)
+		out.share = (okP and type(pct) == "string" and pct ~= "") and pct
+			or string.format("%d%%", math.floor(share * 100 + 0.5))
+		local okL, left = pcall(api.engine.util.formatAge, now, buy + life)
+		out.left = (okL and type(left) == "string" and left ~= "") and left or nil
+	end
+	return out
+end
+
 -- The vehicles of a line with their passengers and seats, and each one's
 -- age (read.vehicleAge: age, the text, and oldest, its oldest part's
 -- purchaseTime; the vehicle list's rows). Not
 -- "purchase": read.consistVehicles' purchase is the newest part's, which
--- consist.lua orders by.
-function read.lineVehicles(line)
+-- consist.lua orders by. life (spec 11.67: the game shows the lifespan):
+-- each one's read.vehicleLife too, as life, its age the text from it.
+function read.lineVehicles(line, life)
 	local out = {}
 	local ok, list = pcall(api.engine.system.transportVehicleSystem.getLineVehicles, line)
 	if not ok or type(list) ~= "table" then return out end
@@ -2318,7 +2383,7 @@ function read.lineVehicles(line)
 	for _, v in ipairs(list) do
 		local okN, n = pcall(api.engine.system.simEntityAtVehicleSystem.getVehicleSimEntitiesCount, v)
 		local cap, model, models = 0, nil, {}
-		local age, oldest = nil, nil
+		local age, oldest, info = nil, nil, nil
 		local tv = read.comp(v, "TRANSPORT_VEHICLE")
 		if tv then
 			-- config.capacities is indexed by cargo type id + 1 [推測]
@@ -2330,6 +2395,16 @@ function read.lineVehicles(line)
 			end)
 			model = models[1]
 			age, oldest = read.vehicleAge(tv, now)
+			if life then
+				local why
+				info, why = read.vehicleLife(tv, now)
+				if info then
+					age = info.age
+				else
+					lifeFails.n = lifeFails.n + 1
+					lifeFails.first = lifeFails.first or { vehicle = v, why = tostring(why) }
+				end
+			end
 		end
 		-- what selling it brings now, as the vehicle store's sell button reads
 		-- it (vehicle_store_window.tl 3520-3525, util.d.tl 482) [ソース]
@@ -2337,7 +2412,7 @@ function read.lineVehicles(line)
 		-- a table per cargo type, not the integer of the tealdef (BHP-2)
 		out[#out + 1] = { entity = v, name = read.name(v), passengers = okN and present.cargoCount(n, pax) or nil,
 			capacity = cap, model = type(model) == "number" and model or nil, models = models, kind = read.vehicleKind(v, tv),
-			value = okW and type(value) == "number" and value or nil, age = age, oldest = oldest }
+			value = okW and type(value) == "number" and value or nil, age = age, oldest = oldest, life = info }
 	end
 	return out
 end

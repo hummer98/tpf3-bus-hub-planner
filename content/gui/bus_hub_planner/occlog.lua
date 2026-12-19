@@ -235,8 +235,9 @@ function occlog.laps(rec)
 	return least or 0
 end
 
--- The line's average for the e2e's occ only: its legs' averages averaged
--- (each leg alike), rounded; nil when no leg has a pass.
+-- The line's average: its legs' averages averaged (each leg alike),
+-- rounded; nil when no leg has a pass. The e2e's occ and the line row's
+-- record button (spec 11.66, model.recordAverage).
 function occlog.lineAvg(rec)
 	local avgs = {}
 	for i = 1, type(rec) == "table" and type(rec.legs) == "table" and #rec.legs or 0 do

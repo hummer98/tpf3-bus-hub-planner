@@ -3029,6 +3029,20 @@ local function build()
 		return builtin.TextView{ meta = { class = "bhp-text, bhp-lane, " .. section.laneClass(col) .. ", " .. B,
 			tooltip = r.laneTip }, text = T(r.lane == "cw" and "BHP_SEC_DIR_CW" or "BHP_SEC_DIR_CCW") }
 	end
+	-- a line row's place for the vehicles past their lifespan (spec 11.67
+	-- 3), after the direction: base's alert, red (class negative, as UI
+	-- Overhaul's ages), with the count in its tooltip, not pressable; the
+	-- place left empty on a row with none, so every row's vehicles' button
+	-- starts at one place (bhp-life, section.LIFE_ICON). nil while the game
+	-- does not show the lifespan.
+	local function lifeSlot(r)
+		if not r.lifespanSlot then return nil end
+		if r.lifespanIcon then
+			return builtin.Component{ meta = { class = "bhp-life", tooltip = r.lifespanTip },
+				layout = hbox({ icon("alert", "negative") }, 1) }
+		end
+		return builtin.Component{ meta = { class = "bhp-life" }, layout = hbox({}) }
+	end
 	-- a text with a tooltip (a value's word: no border, it is not pressable)
 	local function tipText(s, class, tooltip, ref)
 		return withRef(ref, builtin.TextView, { meta = { class = class, tooltip = tooltip }, text = tostring(s or "") })
@@ -3849,12 +3863,14 @@ local function build()
 		local list = {}
 		m.vehRowsDrawn = m.vehRowsDrawn or {}
 		local F = section.fonts(m.fontScale)
-		local occs, ages, occW, ageW = {}, {}, 0, 0
+		local occs, ages, lifes, occW, ageW = {}, {}, {}, 0, 0
 		for i, v in ipairs(vs) do
 			-- an unknown count shows "-", not a wrong 0 % (BHP-2); an age
 			-- not read "-"
 			occs[i] = T("BHP_VEH_OCC", { pax = v.passengers or "-", cap = v.capacity or "-", pct = v.occ or "-" })
-			ages[i] = (type(v.age) == "string" and v.age ~= "") and v.age or "-"
+			-- (its text, tooltip and red past the lifespan: spec 11.67 2)
+			lifes[i] = model.vehAge(m, v)
+			ages[i] = lifes[i].text
 			occW = math.max(occW, section.vehOccWidth(section.textWidth(occs[i], F.annotation)))
 			ageW = math.max(ageW, section.textWidth(ages[i], F.annotation))
 		end
@@ -3873,8 +3889,14 @@ local function build()
 				if name ~= tostring(v.name or "") then
 					winTip = (T("BHP_TIP_VEH_WINDOW_NAMED"):gsub("{name}", function() return tostring(v.name or "") end))
 				end
+				local ageClass = "bhp-text, " .. (lifes[i].reached and "negative, " or "") .. A
 				drawn.rows[i] = { entity = v.entity, name = name, occ = occs[i], age = ages[i],
-					band = model.recordBand(v.occ), nameButton = { class = "secondary", tooltip = winTip } }
+					band = model.recordBand(v.occ), nameButton = { class = "secondary", tooltip = winTip },
+					reached = lifes[i].reached, ageClass = ageClass, ageTip = lifes[i].tip,
+					-- (what the red was worked out from: the purchase and
+					-- the lifespan in game ms, as read)
+					purchase = type(v.life) == "table" and v.life.purchase or nil,
+					lifespan = type(v.life) == "table" and v.life.lifespan or nil }
 				list[#list + 1] = srow({
 					-- the name opens the vehicle's window:
 					-- base's secondary frame, as the row's other button, since
@@ -3899,8 +3921,10 @@ local function build()
 						layout = hbox({ icon("occupancy", "bhp-vehocc-icon"), text(occs[i], "bhp-text, " .. A) }, 2) },
 					spacer(),
 					-- the age, a value: base's word "Age" (年数) in its
-					-- tooltip, no border
-					tipText(ages[i], "bhp-text, " .. A, T("Age")),
+					-- tooltip, no border; with the lifespan shown, base's
+					-- line window's lifespan words instead, red once
+					-- reached (model.vehAge, spec 11.67 2)
+					tipText(ages[i], ageClass, lifes[i].tip),
 					-- follow it with the camera (the whole row was an
 					-- invisible button); base's locate does the same
 					-- (view_manager.tl:263-270)
@@ -4350,7 +4374,9 @@ local function build()
 		-- A group with lines: a row per line in the game (two both ways, each led
 		-- by its direction): its vehicles, "1 編成増やす", "入れ替え", the Line
 		-- Manager, then its frequency as the base line window has it (11.39) and
-		-- average occupancy
+		-- its occupancy record's button (spec 11.66: the record's average; the
+		-- vehicles' button's tooltip tells the average of the vehicles
+		-- running now)
 		local vs = model.liveVehicles(m, g)
 		if not model.hasLineRows(g) then
 			-- no line rows: nothing to put below (groups[].valuesBelow nil)
@@ -4395,9 +4421,15 @@ local function build()
 					laneIcon = laneIcon and section.icon(laneIcon) and laneIcon or nil,
 					lane = r.lane and T(r.lane == "cw" and "BHP_SEC_DIR_CW" or "BHP_SEC_DIR_CCW") or nil,
 					laneCol = laneCol,
+					-- (the lifespan's place, on every row while the game
+					-- shows the lifespan: spec 11.67 3)
+					lifeSlot = r.lifespanSlot == true or nil,
+					-- (the record's number counted as "100%", the widest, and
+					-- its "–" too, so a row does not go below and back as the
+					-- number changes, spec 11.66)
 					vehicles = tostring(r.vehicles),
 					headway = r.frequency,
-					occ = r.occ and (tostring(r.occ) .. "%") or nil,
+					occ = model.lineRecText(100),
 				}
 			end
 			local valuesBelow, widest = section.lineValuesWrap(texts, m.fontScale)
@@ -4408,9 +4440,9 @@ local function build()
 			for ri, r in ipairs(lineRows) do
 				local k, line = r.k, r.line
 				local open = controls.vehiclesOpen(m, g.id, k)
-				-- (closed with no share read: model.closeRecordsWithoutOcc
-				-- at the next read; not drawn open meanwhile)
-				local recOpen = r.occ ~= nil and controls.recordOpen(m, g.id, k)
+				-- (every built line's row has the button, its vehicles sold
+				-- or not: spec 11.66)
+				local recOpen = controls.recordOpen(m, g.id, k)
 				local mine = {}
 				for _, v in ipairs(vs) do if v.k == k then mine[#mine + 1] = v end end
 				-- the line's name in the game now (model.refreshLive reads it;
@@ -4424,10 +4456,15 @@ local function build()
 					-- anticlockwise; its tooltip the direction and the line's name; the
 					-- word as before where the icon cannot be drawn
 					r.lane and laneHead(r, laneCol) or nil,
+					-- the vehicles past their lifespan (spec 11.67 3)
+					lifeSlot(r),
+					-- the count; the average occupancy of the vehicles running
+					-- now on its tooltip's first line (spec 11.66; none with
+					-- no share read)
 					partsButton("line vehicles", { icon(tram and "tram" or "bus"), text(tostring(r.vehicles), "bhp-text, " .. B .. veh),
 						icon(open and "close" or "open") }, function()
 						if controls.toggleVehicles(m, g.id, k) then refresh() end
-					end, { tooltip = T(open and "BHP_SEC_TIP_VEH_CLOSE" or "BHP_SEC_TIP_VEH_OPEN") }),
+					end, { tooltip = model.lineVehTip(r.occNow, open) }),
 					-- base's own buttons' pictures (manager_window.tl 6534-6535:
 					-- the base game's own pictures for the add button)
 					-- not pressable: grey with the reason in the tooltip, a
@@ -4459,37 +4496,41 @@ local function build()
 					-- (and under it the round and the average speed, spec
 					-- 11.39 10)
 					r.frequency and value("headway", r.frequency, r.frequencyTip or r.frequencyExact) or nil,
-					-- the average occupancy is the button of the line's
-					-- occupancy record (spec 11.40 3):
+					-- the button of the line's occupancy record (spec 11.40
+					-- 3, 11.66): its number the record's average, the
+					-- same record the field shows ("–" grey while the field
+					-- shows no values: not round once yet, the stops
+					-- changed, not read); on every built line's row;
 					-- secondary's frame, as a pressable thing beside values,
-					-- the arrow down when closed, up when open; no button with no
-					-- share read
-					r.occ and partsButton("line record", { icon("occupancy"), text(tostring(r.occ) .. "%", "bhp-text, " .. B),
+					-- the arrow down when closed, up when open
+					partsButton("line record", { icon("occupancy"),
+						text(r.recText, "bhp-text, " .. B .. (r.occRec == nil and ", bhp-note" or "")),
 						icon(recOpen and "close" or "open") }, function()
 						if controls.toggleRecord(m, g.id, k) then refresh() end
-					end, { tooltip = T(recOpen and "BHP_SEC_TIP_REC_CLOSE" or "BHP_SEC_TIP_REC_OPEN") }) or nil,
+					end, { tooltip = model.lineRecTip(r.occRec, r.recLaps, recOpen) }),
 				}
 				if valuesBelow then
 					-- a row past the card: the frequency and the
 					-- occupancy on a line of their own, at the right as on
 					-- one line (en large: they ran past
 					-- the card's right edge)
-					-- (a row with no values, a line with no vehicles: no
-					-- empty line under it)
+					-- (a row with no values: no empty line under it; since
+					-- spec 11.66 every built line's row has its record's
+					-- button, so its line holds that at least)
 					-- (its spacer made only for a line of values: one left
 					-- out is a WARNING every frame, BHP-67)
 					local top, below = {}, {}
-					for i = 1, 6 do top[i] = row[i] end
-					for i = 7, 8 do
+					for i = 1, 7 do top[i] = row[i] end
+					for i = 8, 9 do
 						if row[i] ~= nil then below[#below + 1] = row[i] end
 					end
-					children[#children + 1] = srow(top, "bhp-srow, bhp-srow-tight", nil, 6, ri == 1 and R("row2") or nil)
+					children[#children + 1] = srow(top, "bhp-srow, bhp-srow-tight", nil, 7, ri == 1 and R("row2") or nil)
 					if #below > 0 then
 						table.insert(below, 1, spacer())
 						children[#children + 1] = srow(below, "bhp-srow, bhp-srow-tight, bhp-srow-values", nil, #below)
 					end
 				else
-					children[#children + 1] = srow(row, "bhp-srow, bhp-srow-tight", nil, 8, ri == 1 and R("row2") or nil)
+					children[#children + 1] = srow(row, "bhp-srow, bhp-srow-tight", nil, 9, ri == 1 and R("row2") or nil)
 				end
 				-- the occupancy record's field right under the row, over
 				-- its vehicle list (spec 11.40 3)
@@ -5578,10 +5619,14 @@ local function build()
 
 	-- Opens the window for a town (one window; another town replaces it).
 	-- parts: what to draw (e2e_proto.PARTS; nil and anything else: all).
+	-- front: nil, or fn(m) run on the model once read, before the window is
+	-- drawn (the line, vehicle and station windows' button, jump.lua: the
+	-- groups' ids are known only after the read). A failure of it is
+	-- guard's line and the window opens as it is.
 	-- Main thread: the marks so far are written before the window is drawn,
 	-- so they are there when the drawing step fails. An error is raised on
 	-- to the caller, whose guard records it (the command, the button).
-	local function open(gameCtx, town, parts)
+	local function open(gameCtx, town, parts, front)
 		diag.mark("open: start", "town " .. tostring(town) .. ", parts " .. partsOf(parts))
 		local ok, err = xpcall(function()
 			local windows = gameCtx.windowContainer:get():getApi()
@@ -5619,6 +5664,7 @@ local function build()
 				windows.removeAllWindows(Window)
 			end
 			local opened = prepare(town)
+			if front and opened.m then guard.call("open front " .. tostring(town), front, opened.m) end
 			entry = { serial = opened.serial, town = town, townName = read.name(town), gameCtx = gameCtx,
 				onClose = onClose, opened = opened, parts = partsOf(parts) }
 			current = entry
@@ -5641,7 +5687,30 @@ local function build()
 		return true
 	end
 
-	return { open = open, close = close, prepare = prepare, Window = Window, Planner = Planner, Map = Map,
+	-- The open window's model changed by fn(m) without a read of the town
+	-- (jump.lua: a press for the town the planner is open on keeps its Undo
+	-- history and its open lists), then drawn again and brought to the
+	-- front. gameCtx: the pressed window's (its windowContainer, the
+	-- container the planner was opened in). Returns false when no window
+	-- with a model is open; fn's error is raised to the caller. Main thread.
+	local function refocus(gameCtx, fn)
+		local m = current and type(current.opened) == "table" and current.opened.m or nil
+		if not m then return false end
+		fn(m)
+		local p = bridge.planner
+		if p and p.m == m and p.refresh then p.refresh() end
+		local okW, err = pcall(function()
+			local wc = gameCtx and gameCtx.windowContainer or current.gameCtx.windowContainer
+			wc:get():getApi().moveSingletonWindowToFront(Window)
+		end)
+		if not okW then
+			read.log("refocus", "the planner was not brought to the front: " .. tostring(err), "warn",
+				{ what = "bringing the planner to the front", got = tostring(err) })
+		end
+		return true
+	end
+
+	return { open = open, close = close, refocus = refocus, prepare = prepare, Window = Window, Planner = Planner, Map = Map,
 		StopMarker = StopMarker, StopRow = StopRow, WpRow = WpRow, current = function() return current end,
 		-- the ground circle a stop row's hover shows (the e2e's rowhover)
 		hoverZone = hoverZone,

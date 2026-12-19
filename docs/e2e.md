@@ -45,6 +45,7 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `occ` | `line` | 運行記録（ウィンドウが閉じていても読める）。`line` で 1 本の中身 |
 | `trace` | `after`、`kind`、`n` | 操作と作成の記録（500 件まで）。`kind`（`,` 区切り）・`n`・`after` で絞る |
 | `gamebarstate` | なし | 画面の下のバーのボタンの最後の 1 回（カメラの位置・選んだ町・したこと） |
+| `jumpshow` | `kind`（line・vehicle・station）、`entity` | 路線・車両・停留所のウィンドウの「プランナーを開く」: `kind` と `entity` を両方渡すと、その entity にいまボタンを出すか（`now`）。描いたボタンの記録 `drawn`、最後の押下 `last`、下のボタンの帯の記録 `bar` はいつも返す。町ウィンドウかプランナーが開いている必要がある。下の「ウィンドウのボタン」 |
 | `layoutrect` | なし | ウィンドウの部品の、描かれた四角と隙間 `gaps`・大きさ `windowSize`・一覧のスクロール |
 | `maprect` | なし | 地図の四角と、地図の大きさに対する倍率 |
 | `fillstate` | なし | 範囲の丸の設定と、最後に描いた丸（停留所・位置・直径・濃さ） |
@@ -62,6 +63,7 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `open` | `town*`、`parts`（window・list・map-empty・map・markers・all） | 町を指定してプランナーを開く。町ウィンドウかプランナーが開いている必要がある。`parts` は開発用 |
 | `close` | なし | 閉じるボタン |
 | `gamebar` | なし | 画面の下のバーのボタンを 1 回押す |
+| `jump` | `kind*`（line・vehicle・station）、`entity*` | 路線・車両・停留所のウィンドウの「プランナーを開く」を 1 回押す（ボタンと同じ関数。そのウィンドウが開いていなくてよい）。町ウィンドウかプランナーが開いている必要がある（路線・車両・停留所のウィンドウだけでは届かない）。下の「ウィンドウのボタン」 |
 | `dialogclose` | なし | 失敗のダイアログを閉じる |
 | `tab` | `tab*`（stops・lines） | タブのクリック |
 | `resize` | `dh`、`dw`、`off` | 開いたときより `dw`・`dh`（UI px）大きいウィンドウとして描く。`off` で戻す |
@@ -145,7 +147,7 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `coverage` | タブの右の数 `{pct, hit, n, people, total, by}`。`by` は住人の数え方（`residents`・`capacity`） |
 | `groups` | グループごとの形・種類・状態（`status`: new・built・changed）・停留所の順（`orderKind`）・路線・色・経路（`routeValue`）・警告（`lineNotes`・`buildBlock`） |
 | `groups[].rows` | 停留所の一覧を開いているとき、最後に描いた行（`kind`: stop・hub・turn・order・waypoint） |
-| `groups[].lineRows` | 路線の行（台数・間隔・乗車率と、ボタンを押せるか） |
+| `groups[].lineRows` | 路線の行（台数・間隔・乗車率と、ボタンを押せるか）。乗車率の欄は下の「lineRows の乗車率」 |
 | `stops` | 停留所ごとの位置・範囲・グループ・除外・ゲームにあるか |
 | `excluded`・`loose`・`unsorted`・`toPlace` | 除外した停留所、グループに入っていない停留所、まだ置いていない停留所 |
 | `skipped` | グループにしなかった町の路線と、その理由 |
@@ -155,6 +157,102 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `undo`・`redo` | 戻せる・やり直せる数 |
 | `buttons`・`dialog`・`busy` | 下の大きなボタンの字と押せるか、失敗のダイアログ、処理の途中か |
 | `recRead` | ウィンドウが最後に読んだ運行記録 |
+| `aom` | 耐用年数を見せるか（仕様 11.67）。下の「耐用年数」 |
+| `vehicleRows` | 開いている車両の一覧の、最後に描いた行（`"<グループ>:<k>"` ごと）。行の `reached`・`ageClass`・`ageTip` は下の「耐用年数」 |
+| `jump` | 路線・車両・停留所のウィンドウの「プランナーを開く」の最後の押下（プランナーが開いているときだけ出る。閉じているときは `jumpshow` の `last` で読む）。下の「ウィンドウのボタン」 |
+
+### lineRows の乗車率
+
+路線の行には乗車率が 2 つある（仕様 11.66）。
+
+| 欄 | 中身 |
+|---|---|
+| `occNow` | いま走っている車両の乗車率の平均（%）。車両のボタンのツールチップの頭の行の数。乗車率を読めた車両が 0 台なら無い（行も出ない）。`occ` は同じ値（前からの名前） |
+| `vehText` | 車両のボタンの字（台数だけ） |
+| `occRec` | 運行記録のボタンの数: その路線の記録の、区間ごとの平均（丸める前）を区間の間で同じ重みで平均して四捨五入した値。欄が値を出さないとき（まだ 1 周していない・停留所の並びが変わった・記録を読めない）は無い |
+| `recText` | 運行記録のボタンの字（`53%`、`occRec` が無ければ `–`） |
+| `recLaps` | 記録の回数（ツールチップの「直近 n 回」） |
+| `recBlank` | 欄が値を出さない（`occRec` が無い） |
+| `recOpen`・`rec` | 欄が開いているか、開いている欄の中身。作成済みの路線の行には車両 0 台でもボタンがあり、車両を売っても欄は閉じない |
+
+`occRec` は、同じ `state` の `rec.legs[].pct`（区間ごとに丸めた値）から計算した平均と ±1 ずれることがある。`map.rowsDrawn` は路線ごとの `路線=間隔/台数:occNow/recText:recLaps`。
+
+### 耐用年数
+
+Age of Mobility（`hummer_age_of_mobility`）の経年劣化（設定 `vehicle_aging`）がオンのゲームだけ、耐用年数に達した車両の年数を赤にし、その路線の行にアイコンを出す（仕様 11.67）。
+
+| 欄 | 中身 |
+|---|---|
+| `aom.state` | `on`（見せる）・`off`（Age of Mobility はあるが経年劣化がオフ）・`none`（Age of Mobility なし）。無い = まだ分からない（見せない） |
+| `aom.source` | どこで読めたか: `params`（ウィンドウの側の `getModParams`）・`save`（GUI スクリプトがセーブデータ `hummer_bus_hub_planner.aom` に残した値） |
+| `aom.raw` | 読んだ `vehicle_aging` の値（`1` オフ・`2` オン。鍵が無いときは無い = 初期設定のオン。1・2 以外の値はオンとして扱う）。`getModParams` の Age of Mobility の項目が空の表（鍵が 1 つも無い）なら、読めなかったものとしてセーブデータの値を使う |
+| `aom.present`・`aom.aging` | Age of Mobility があるか、経年劣化がオンか |
+| `aom.why` | `params` で読めなかった理由（例 `params: empty`） |
+| `groups[].lineRows[].lifespanSlot` | 路線の行にアイコンの場所（18＋隙間 4）を取っているか。`aom.state` が `on` の間、全部の行で `true` |
+| `groups[].lineRows[].lifespanReached` | その路線の、耐用年数に達した車両の台数（`on` の間だけ） |
+| `groups[].lineRows[].lifespanIcon`・`lifespanTip` | アイコンを出しているか（台数が 1 以上）と、そのツールチップ |
+| `groups[].lineRows[].lifespanVehicles` | 耐用年数に達した車両の entity の一覧（`on` で 1 台以上のときだけ） |
+| `vehicleRows[...].rows[].reached` | その車両が耐用年数に達しているか（`on` の間だけ `true` になる） |
+| `vehicleRows[...].rows[].ageClass` | 年数の字の class（達していれば `negative` を含む） |
+| `vehicleRows[...].rows[].ageTip` | 年数のツールチップ（`Lifetime Reached`・`{total} of Lifetime ({age} Remaining)` の訳、または `Age` の訳） |
+| `vehicleRows[...].rows[].purchase`・`lifespan` | 判定のもとにした購入の時刻と耐用年数（ゲームの ms。読めた車両だけ） |
+
+例（`on`、右回りの路線に達した車両が 1 台）:
+
+```
+"aom": {"state": "on", "source": "save", "raw": 2, "present": true, "aging": true, "why": "params: ..."}
+"lineRows": [{"k": 1, "lifespanSlot": true, "lifespanReached": 1, "lifespanIcon": true, "lifespanTip": "耐用年数に達した車両：1", "lifespanVehicles": [26591], ...},
+             {"k": 2, "lifespanSlot": true, "lifespanReached": 0, "lifespanIcon": false, ...}]
+"vehicleRows": {"3:1": {"rows": [{"age": "21 年", "reached": true, "ageClass": "bhp-text, negative, ...", "ageTip": "耐用期限に到達"}]}}
+```
+
+読めなかった車両（バニラの関数の失敗）は、年数を前の読み方の字のまま色なしで出し、`trace` に `log` の `vehlife`（台数 `n`、最初の 1 台 `first`）を残す。stdout には 1 回だけ `[BHP] warn vehicle lifespans not read, ...`。
+
+### ウィンドウのボタン
+
+バニラの路線・車両・停留所のウィンドウの「プランナーを開く」（仕様 11.68）。出すのは、プレイヤーの旅客のバス・トラムの路線で停車が全部同じ 1 つの町にあるもの、その路線の車両、町の中の道路の停留所・バスターミナルだけ（マップエディタでは出さない）。ボタンの id は `hummer_bus_hub_planner.jump_button.<kind>.<entity>`（`gui-size` で読む）。出すかは、ボタンが出たときと、そのあと 1 秒ごとに読み直し、答えが変わったときだけ描き直す（`trace` の `jump.shows` が 1 行）。ウィンドウが閉じたあとの読みは何もしない。
+
+置き場所:
+
+- **ウィンドウの下のボタンの帯**（バニラの「路線管理」・車両の「売却」など・駅の「設定」の帯）に、バニラのボタンの後ろに 1 つ足す。路線・駅は字つき（primary）、車両はアイコンだけで字はツールチップ（secondary）。路線・駅でも、帯の字つきのボタンと合わせて字の大で幅 400 を超える見積もりの言語（いまは ru の路線ウィンドウだけ）は secondary。ボタンの tag は `hummer_bus_hub_planner.jump.<kind>`。答えが「出さない」の間は、帯の中で何も描かない。
+- **帯の無いウィンドウ**（道ばたの停留所の駅ウィンドウ、ほかの MOD がバニラの帯を置き換えているとき、帯の包みが入らなかったとき）は、これまでどおり通知のすぐ下（order 6）に 1 行。帯に足せたウィンドウでは、通知の下には出さない（二重にしない）。
+- 帯は差し替えず包む（ほかの MOD の包みと重なる）。どのウィンドウの帯かは、同じウィンドウの描画の中で先に呼ばれる BHP のプラグインが帯に伝える。帯がプラグインのものかは、同じレシピの描画の中か・バニラのボタンの tag の種類（`entityWindow.line.`・`entityWindow.vehicle.`・`entityWindow.stationGroup.`）で確かめ、合わなければ足さない（町・産業などの帯には足さない）。
+
+`jumpshow`・`jump` に答えるのは、町ウィンドウ（BHP のセクション）かプランナーだけ。路線・車両・停留所のウィンドウは答えない（ふつうのプレイで開いている間、命令を待つ読みを走らせないため）。e2e では、町ウィンドウかプランナーを開いてから送る。ボタンを描いたかの記録 `drawn` は、どちらから読んでも同じ。
+
+`jumpshow` の答え:
+
+| 欄 | 中身 |
+|---|---|
+| `now` | `kind`・`entity` を渡したときの判定: `show`、`town`（出すとき）、`line`（車両の路線）、`why`（出さない理由: `map editor`・`not the player's`・`cargo only`・`not buses or trams`・`stops in two towns`・`no stops`・`no line`・`a train station`・`no buses stop`・`no town`・`a stop's town: ...`・`failed: ...` など） |
+| `drawn` | 描いたボタンごとの最後の読み（`kind`・`entity`・`show`・`town`・`line`・`why`・`reads` = 読んだ回数）。新しい 20 個、新しい順 |
+| `last` | 最後の押下（`state.jump` と同じ中身。プランナーが閉じていても読める）。まだ押していなければ欄が無い |
+| `bar` | 下のボタンの帯: `installed`（包みが入ったか）、`why`（入らなかった理由）、`calls`（帯の呼び出しを受けた回数）、`draws`（包みの描画の回数）、`missing`（路線・車両・駅の帯なのに、そのウィンドウのプラグインの知らせが無かった回数。産業ウィンドウの「設定」の帯は駅の帯と同じ tag なので、ここに数える）、`stepAside`（ほかの MOD が帯を置き換えていたので足さなかった回数）、`failed`（包みの中の失敗の回数）、`bars`（帯ごとの最後: `kind`・`entity`・`added`（足したか）・`where`（`primary`・`secondary`）・`why`（足さなかった理由）・`tags`（バニラのボタンの tag の一覧）・`recipe`（帯を呼んだウィンドウのレシピの名前。例 `LineWindowContent`・`VehicleWindow`・`StationGroupWindowContent`）・`calls`・`shown`（帯のボタンの最後の答え。まだ読んでいなければ欄が無い）。新しい 20 個、新しい順） |
+
+押下（`jump` の答えの `jump`、`state.jump`、`trace` の `jump.press`）:
+
+| 欄 | 中身 |
+|---|---|
+| `kind`・`entity`・`line` | 押したウィンドウの種類と entity、車両のときはその路線 |
+| `via` | 押したボタン: `bar`（下の帯）・`title`（通知の下）。`jump` の命令では欄が無い |
+| `town`・`from` | 開いた町、前にプランナーが開いていた町 |
+| `action` | `open`（閉じていた）・`switch`（別の町で開いていた）・`refocus`（同じ町で開いていた。読み直さない）・`reload`（同じ町で開いていたが、プランナーが知らない路線・停留所だった。または路線の作成の途中 = `busy: true`）・`none`（いまボタンを出さないもの。`why`）・`failed` |
+| `group`・`list`・`k` | 選んだグループ、開いた一覧（`vehicles`・`stops`。無ければ一覧は開かない）、路線の番号（両回りの 2 本目は 2） |
+| `why` | 路線タブを開くだけにした理由（`the hub`・`in no group`・`not a stop of the plan`・`no group`・`no group: outside` など） |
+| `missing` | 読み直しても見つからなかった。同じものをもう一度押しても読み直さない |
+
+例:
+
+```
+python3 tf3ctl.py mod hummer_bus_hub_planner jumpshow '{"kind": "line", "entity": 26101}' --read-only
+→ {"now": {"kind": "line", "entity": 26101, "show": true, "town": 4512}, "drawn": [...]}   （押す前: last は無い）
+python3 tf3ctl.py mod hummer_bus_hub_planner jump '{"kind": "vehicle", "entity": 26590}'
+→ {"changed": true, "jump": {"action": "open", "town": 4512, "line": 26101, "group": 1, "list": "vehicles", "k": 2, ...}}
+python3 tf3ctl.py mod hummer_bus_hub_planner jumpshow --read-only
+→ {"bar": {"installed": true, "calls": 3, "missing": 0, "bars": [{"kind": "line", "entity": 26101, "added": true, "where": "primary", "tags": ["entityWindow.line.manageLine"], "shown": true}, ...]}, ...}
+```
+
+`trace` には、帯の包みを入れたとき `jump.barinstall`（`installed`・`why`）、帯ごとの記録が変わったとき `jump.bar`（`kind`・`entity`・`added`・`where`・`why`・`tags`）が 1 行ずつ（同じ帯を描き直しただけでは書かない）。
 
 ### series
 

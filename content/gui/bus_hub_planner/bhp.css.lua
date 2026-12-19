@@ -587,6 +587,11 @@ function data()
 	-- a word or value the player cannot act on (a dash for no value): grey
 	-- NeutralLight #b3b3b3 (the kit's tf3-note, AoM's grey rule)
 	add("TextView!bhp-note", { color = C.NeutralLight })
+	-- the same in a Button (a line row's record button with no average,
+	-- spec 11.66): base gives any text in a Button NeutralLightest
+	-- ("Button::Layout TextView"), so named through the Button too, as the
+	-- stop badges' inks
+	add("Button::Layout TextView!bhp-note", { color = C.NeutralLight })
 	-- an excluded stop's row whose line stops there (spec 3.6, 11.26): the
 	-- grey word right of the name, no frame or ground, the name's size; the
 	-- name over two lines or more in a column with no room of its own
@@ -630,6 +635,13 @@ function data()
 	-- grey pictures, tinted)
 	local LANE_ICON = okS and section.ICON.lane_cw[2] or 24
 	add("R::Component!bhp-lane-icon ImageView", with(box({ LANE_ICON, LANE_ICON }), { color = C.NeutralLightest }))
+	-- the place of the vehicles past their lifespan (spec 11.67 3), after
+	-- the direction: as wide on a row with the alert as on one without, so
+	-- the rows' buttons start at one place; the alert at its own 18, its
+	-- red from base's class negative (no colour here, so that one holds)
+	local LIFE = okS and section.LIFE_ICON or 18
+	add("R::Component!bhp-life", with(box({ LIFE, LIFE }), { gravity = { 0, 0.5 } }))
+	add("R::Component!bhp-life ImageView", box({ LIFE, LIFE }))
 	-- a section: the heading, then the card; 8 under the card to the next
 	-- heading
 	add("R::Component!bhp-section", { margin = { 0, 0, 8, 0 } })

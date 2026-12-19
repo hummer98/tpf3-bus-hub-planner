@@ -7,6 +7,42 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+### Added
+- An "Open the planner" button in the game's line, vehicle and station
+  windows. In a line window, and in the window of a station with settings
+  such as a bus station, it is in the row of buttons at the bottom of the
+  window, beside the game's "Manage Line" or "Configure". In a vehicle
+  window it is an icon in its row of buttons, with "Open the planner" as its
+  tooltip, and so it is in a line or station window whose row has no room
+  for the text. A window without that row, such as a road stop's, has it
+  below the title, and so does a window whose row another mod has changed.
+  It opens the planner of the line's or the stop's town on the Lines tab
+  with the line's group selected; from a vehicle, the vehicle list of its
+  line is opened too, and from a stop, the stop list of its group. If the
+  planner is already open on that town, it is brought to the front without
+  being read again, so your unbuilt changes and Undo stay (a line or stop
+  made after the planner was opened has the town read again, once). For the
+  hub, a stop in no group or a line the planner has no group for, it opens
+  the Lines tab only. The button appears for your bus and tram passenger
+  lines that stay inside one town, the vehicles on them, and the road stops
+  and bus stations of a town.
+- In a game with Age of Mobility and its vehicle ageing on, vehicles that have
+  reached their lifespan are marked: their age in the planner's vehicle list
+  turns red, and their line's row shows a red alert icon whose tooltip gives
+  how many. The age's tooltip shows how much of the lifespan a vehicle has
+  used and how long is left. Without Age of Mobility, or with its ageing off, nothing changes.
+
+### Changed
+- On a line's row, the occupancy button that opens the occupancy record now
+  shows the average of the record (its last 10 passes at most), the same data
+  the record shows, instead of the current value ("–" while the record shows
+  no values: until the vehicles have gone round once, and after the line's
+  stops change). The average occupancy of the vehicles running now is on the
+  first line of the vehicles button's tooltip.
+- Every built line's row keeps its occupancy record button, also with no
+  vehicles, and an open record no longer closes when the line's vehicles are
+  sold.
+
 ## [1.1.0] - 2026-12-18
 
 ### Added

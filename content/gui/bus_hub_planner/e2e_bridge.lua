@@ -64,6 +64,8 @@ bridge.env = {
 	ui = function() return require("hummer_bus_hub_planner::/gui/bus_hub_planner/ui.lua").get() end,
 	-- the game bar button's press (gamebar.lua)
 	gamebar = function() return require "hummer_bus_hub_planner::/gui/bus_hub_planner/gamebar.lua" end,
+	-- the line, vehicle and station windows' button (jump.lua)
+	jump = function() return require "hummer_bus_hub_planner::/gui/bus_hub_planner/jump.lua" end,
 	buildMod = function() return require "hummer_bus_hub_planner::/gui/bus_hub_planner/game_build.lua" end,
 	fireEvent = function(...)
 		local react = ug_require "::/gui/main/react.lua"
@@ -182,6 +184,10 @@ local snapshotOf
 -- planner open, as they outlive a window).
 function bridge.snapshot()
 	local out = snapshotOf()
+	-- the last press of the windows' planner button, with or without a
+	-- planner open
+	local okJ, j = pcall(function() return bridge.env.jump().last end)
+	if okJ and type(j) == "table" then out.jump = j end
 	local ok, wm = pcall(windowMove.read)
 	if ok then out.windowMoved = wm end
 	local okT, tp = pcall(terminal.read)
@@ -296,13 +302,27 @@ snapshotOf = function()
 				-- frequency's whole tooltip (spec 11.39 8, 10)
 				out[i] = { k = r.k, line = r.line, lane = r.lane, vehicles = r.vehicles, frequencySec = r.frequencySec,
 					frequency = r.frequency, frequencyExact = r.frequencyExact, occ = r.occ,
+					-- the two numbers (spec 11.66): occNow the vehicles
+					-- running now (the vehicles' button's tooltip; occ's
+					-- value, kept), occRec the record's
+					-- average (nil: "–"), recLaps its passes, recBlank the
+					-- field shows no values; vehText, recText the two
+					-- buttons' texts as drawn
+					occNow = r.occNow, occRec = r.occRec, recLaps = r.recLaps, recBlank = r.recBlank,
+					vehText = r.vehText, recText = r.recText,
+					-- the vehicles past their lifespan (spec 11.67: only
+					-- while the game shows the lifespan): lifespanSlot the
+					-- alert's place on the row, lifespanReached their count,
+					-- lifespanIcon the alert drawn, lifespanTip its tooltip,
+					-- lifespanVehicles those vehicles' entities (one or more)
+					lifespanSlot = r.lifespanSlot, lifespanReached = r.lifespanReached, lifespanIcon = r.lifespanIcon,
+					lifespanTip = r.lifespanTip, lifespanVehicles = r.lifespanVehicles,
 					name = r.name, laneTip = r.laneTip, roundM = r.roundM, roundKm = r.roundKm, avgKmh = r.avgKmh,
 					frequencyTip = r.frequencyTip,
-					-- recOpen: its occupancy record's field open (spec 11.40 3)
-					-- (as the window draws it: no field with no share read,
-					-- before the next read closes it)
-					recOpen = r.occ ~= nil and model.recordOpen(m, g, r.k),
-					rec = (r.occ ~= nil and model.recordOpen(m, g, r.k)) and recOf(r) or nil,
+					-- recOpen: its occupancy record's field open (spec 11.40
+					-- 3; every built line's row has the button, spec 11.66)
+					recOpen = model.recordOpen(m, g, r.k),
+					rec = model.recordOpen(m, g, r.k) and recOf(r) or nil,
 					wire = r.wire,
 					add = { disabled = r.add.disabled, why = r.add.why },
 					replace = { disabled = r.replace.disabled, why = r.replace.why, n = r.replace.n, label = r.replace.label,
@@ -681,8 +701,16 @@ snapshotOf = function()
 		-- the open vehicle lists' rows as the lines tab last drew them
 		-- (ui.lua vehicleList), by "<group>:<k>" (k 0: a group with no
 		-- lines): { nameRoom, width, rows = { { entity, name, occ, age,
-		-- band } } }; age the text shown ("-" when not read)
+		-- band, reached, ageClass, ageTip, purchase, lifespan } } }; age the
+		-- text shown ("-" when not read), reached past its lifespan (spec
+		-- 11.67), ageClass and ageTip the age's class and tooltip as drawn,
+		-- purchase and lifespan (game ms) what reached was worked out from
 		vehicleRows = m.vehRowsDrawn,
+		-- whether the window shows the lifespan (spec 11.67 1,
+		-- lifespan.read as model.refreshLive last read it): state, source
+		-- ("params", "save"), raw, present, aging, why
+		aom = type(m.aom) == "table" and { state = m.aom.state, source = m.aom.source, raw = m.aom.raw,
+			present = m.aom.present, aging = m.aom.aging, why = m.aom.why } or nil,
 		-- the last press of a vehicle row's name (controls.openVehicleWindow):
 		-- { entity, ok (selectEntity went out), why, seq }
 		lastVehWindow = m.lastVehWindow,
@@ -870,6 +898,23 @@ function RUN.gamebar()
 		if not q or q.token == before or q.town ~= r.town then return nil end
 		if not q.m then return nil, "the planner could not open: " .. tostring(q.error or "?") end
 		return { changed = true, gamebar = r }
+	end }
+end
+
+-- The planner button of a line, vehicle or station window (jump.press,
+-- the button's own function). open, switch and reload answer once the
+-- planner on that town drew, refocus and none at once.
+function RUN.jump(args, gameCtx)
+	local p = bridge.planner
+	local before = p and p.token
+	local r = bridge.env.jump().press(args.kind, args.entity, gameCtx or (p and p.gameCtx))
+	if r.action == "failed" then return nil, "the press failed: " .. tostring(r.why) end
+	if r.action == "none" or r.action == "refocus" then return { changed = r.action == "refocus", jump = r } end
+	return { wait = function()
+		local q = bridge.planner
+		if not q or q.token == before or q.town ~= r.town then return nil end
+		if not q.m then return nil, "the planner could not open: " .. tostring(q.error or "?") end
+		return { changed = true, jump = r }
 	end }
 end
 
@@ -2653,6 +2698,22 @@ function bridge.dump(ask)
 		res.shown = gb.shown
 		res.checked = gb.drawn and gb.drawn.checked or false
 		res.drawn = gb.drawn
+		return { result = res }
+	end
+	-- the windows' planner button: also with no planner open
+	if ask.op == "jumpshow" then
+		local a, why = proto.check("jumpshow", ask.args)
+		if not a then return { error = why } end
+		local j = bridge.env.jump()
+		local res = { drawn = j.drawnList(), last = j.last }
+		-- the action bar's button (jumpbar.lua): installed, the bars drawn
+		local okB, bar = pcall(function() return require("hummer_bus_hub_planner::/gui/bus_hub_planner/jumpbar.lua").read() end)
+		res.bar = okB and bar or { error = tostring(bar) }
+		if a.kind ~= nil and a.entity ~= nil then
+			res.now = j.shows(a.kind, a.entity)
+		elseif a.kind ~= nil or a.entity ~= nil then
+			return { error = "give kind and entity both, or neither" }
+		end
 		return { result = res }
 	end
 	-- the columns' measure (BHP-34): likewise

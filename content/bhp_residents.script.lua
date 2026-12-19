@@ -12,7 +12,10 @@
 -- the mod setting "write the record to the log" (trace.lua): read here,
 -- where getModParams is, and left in the GUI save data for the planner's
 -- own Lua state, which has none
+-- and whether Age of Mobility ages vehicles (spec 11.67, lifespan.lua),
+-- left there the same way
 local trace = nil
+local lifespan = nil
 local occgui = nil
 local failed = false
 
@@ -25,6 +28,12 @@ function script.guiUpdate()
 	end
 	-- (nothing after the setting is known: one table lookup a frame)
 	if trace then pcall(trace.pollSetting, true) end
+	if lifespan == nil then
+		local ok, l = pcall(require, "hummer_bus_hub_planner::/gui/bus_hub_planner/lifespan.lua")
+		lifespan = ok and l or false
+	end
+	-- (nothing after it is written once: one table lookup a frame)
+	if lifespan then pcall(lifespan.relay) end
 	if failed then return end
 	if not occgui then
 		local ok, o = pcall(require, "hummer_bus_hub_planner::/gui/bus_hub_planner/occgui.lua")

@@ -3570,8 +3570,8 @@ test("proto: every command has a tag, a description and its argument specs", fun
 		if c.tag == "reads" then reads[#reads + 1] = name end
 	end
 	table.sort(reads)
-	eq(table.concat(reads, ","), "calibstate,coverstat,errors,fillstate,flowstate,gamebarstate,layoutrect,linestops,maprect,mousetrace,occ,paths,reach,result,series,state,trace,track,vanillaprobe",
-		"only calibstate, coverstat, errors, fillstate, flowstate, gamebarstate, layoutrect, linestops, maprect, mousetrace, occ, paths, reach, result, series, state, trace, track and vanillaprobe only read")
+	eq(table.concat(reads, ","), "calibstate,coverstat,errors,fillstate,flowstate,gamebarstate,jumpshow,layoutrect,linestops,maprect,mousetrace,occ,paths,reach,result,series,state,trace,track,vanillaprobe",
+		"only calibstate, coverstat, errors, fillstate, flowstate, gamebarstate, jumpshow, layoutrect, linestops, maprect, mousetrace, occ, paths, reach, result, series, state, trace, track and vanillaprobe only read")
 	for _, n in ipairs({ "open", "close", "option", "click", "double", "menu", "hub", "tab", "place", "undo", "redo",
 		"current", "kind", "veh", "toggle", "build", "manager", "mode", "laytrack" }) do
 		truthy(proto.COMMANDS[n], "missing command " .. n)

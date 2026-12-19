@@ -738,6 +738,19 @@ local function buttonWidth(parts)
 end
 section.buttonWidth = buttonWidth
 
+-- The planner button of base's line, vehicle and station windows
+-- (bhp_jump.script.lua, jumpbar.lua): a primary of base's action bar, its
+-- padding (4 + 4), its icon (the bar's 24 high less the padding) and the
+-- space after it (entity_window_util.css.lua), then its text at font size px.
+section.JUMP_EXTRA = 4 + 4 + 16 + 4
+function section.jumpWidth(text, px)
+	return section.JUMP_EXTRA + section.textWidth(text, px or section.FONT.body)
+end
+-- the room it is given: base's inner width of an entity window's card
+-- (entity_window_sizes.lua InnerCardWidth, 40444 and 40464); the plugins
+-- of those windows stand in the same column [ソース]
+section.JUMP_ROOM = 400
+
 -- A row of parts (pixels) with gap between them.
 local function rowWidth(parts, gap)
 	local w = 0
@@ -853,8 +866,10 @@ end
 -- buttons; the frequency and the occupancy), which the large
 -- font may draw as two lines (section.lineValuesWrap). scale: the font
 -- setting's name (section.fonts), nil "small". ages: the language's age
--- texts (section.vehAgeWidth), nil the widest of every language.
-function section.rowWidths(str, scale, ages)
+-- texts (section.vehAgeWidth), nil the widest of every language. opts:
+-- { lifeSlot = true } a line row with the lifespan's place (spec 11.67,
+-- lineRowWidth).
+function section.rowWidths(str, scale, ages, opts)
 	local function s(k) return str[k] or k end
 	local F = section.fonts(scale)
 	local A, B = F.annotation, F.body
@@ -880,11 +895,17 @@ function section.rowWidths(str, scale, ages)
 		lane = math.max(lane, section.laneWidth(d[1], s(d[2]), B, laneCol))
 	end
 	local lineVeh = buttonWidth({ section.iconWidth("tram"), tw("99", B), section.iconWidth("open") })
-	local lineParts = { lane, lineVeh, buttonWidth({ section.iconWidth("copy") }),
-		buttonWidth({ section.iconWidth("replace") }), buttonWidth({ section.iconWidth("manager") }), spacer, headway, occ }
+	local lineButtonParts = { lane }
+	if type(opts) == "table" and opts.lifeSlot then lineButtonParts[#lineButtonParts + 1] = section.LIFE_ICON end
+	for _, w in ipairs({ lineVeh, buttonWidth({ section.iconWidth("copy") }), buttonWidth({ section.iconWidth("replace") }),
+		buttonWidth({ section.iconWidth("manager") }) }) do
+		lineButtonParts[#lineButtonParts + 1] = w
+	end
+	local lineParts = {}
+	for i, w in ipairs(lineButtonParts) do lineParts[i] = w end
+	for _, w in ipairs({ spacer, headway, occ }) do lineParts[#lineParts + 1] = w end
 	local lineRow = rowWidth(lineParts, section.GAP_TIGHT)
-	local lineButtons = rowWidth({ lane, lineVeh, buttonWidth({ section.iconWidth("copy") }),
-		buttonWidth({ section.iconWidth("replace") }), buttonWidth({ section.iconWidth("manager") }) }, section.GAP_TIGHT)
+	local lineButtons = rowWidth(lineButtonParts, section.GAP_TIGHT)
 	local lineValues = rowWidth({ spacer, headway, occ }, section.GAP_TIGHT)
 	-- a stop row: grip, number, name (cut by fit to what is left), tag, the
 	-- locate button (no ↑ ↓ since spec 11.26 11a); its widest tag
@@ -918,7 +939,12 @@ end
 -- none), laneCol (the direction's column, section.laneColumn; nil
 -- LANE_W), vehicles (the count), headway (the
 -- frequency's text, "{n} 秒" or "--", spec 11.39), occ (with its "%",
--- drawn as the occupancy record's button, spec 11.40 3); a
+-- drawn as the occupancy record's button, spec 11.40 3; ui.lua counts
+-- "100%" for the record's average and its "–" alike, spec 11.66, so the
+-- number does not move a row), lifeSlot (spec 11.67: the place of the
+-- lifespan's alert after the direction, LIFE_ICON, on every row of a game
+-- that shows the lifespan, the alert drawn or not, so it coming does not
+-- move the row's parts or put its values below); a
 -- value
 -- nil is not drawn. Returns the row on one line, its buttons' half and
 -- its values' half (the spacer first; 0 with no value).
@@ -930,6 +956,7 @@ function section.lineRowWidth(p, scale)
 	local buttons = {}
 	local laneW = section.laneWidth(p.laneIcon, p.lane, B, tonumber(p.laneCol))
 	if laneW > 0 then buttons[#buttons + 1] = laneW end
+	if p.lifeSlot then buttons[#buttons + 1] = section.LIFE_ICON end
 	buttons[#buttons + 1] = buttonWidth({ section.iconWidth("tram"), tw(p.vehicles or "", B), section.iconWidth("open") })
 	for _, k in ipairs({ "copy", "replace", "manager" }) do buttons[#buttons + 1] = buttonWidth({ section.iconWidth(k) }) end
 	local values = {}
@@ -1169,6 +1196,10 @@ end
 
 -- the space after a line row's direction (bhp.css.lua bhp-lane)
 section.LANE_MARGIN = 4
+-- the place of a line row's lifespan alert (spec 11.67 3: base's alert,
+-- ICON.alert, drawn at its own 18; bhp.css.lua bhp-life), GAP_TIGHT after
+-- it as between the row's other parts: 22 in all
+section.LIFE_ICON = 18
 
 -- A line row's direction as drawn, with the space after it (spec 3.6,
 -- 11.39): the icon (name, section.ICON: 24) when it can be drawn, else the

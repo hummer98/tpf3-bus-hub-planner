@@ -561,7 +561,7 @@ end
 -- The command table: e2e_proto.COMMANDS, with what runs each.
 local RUNS = { state = runState, result = runResult, errors = runErrors, track = runTrack, linestops = runLineStops,
 	series = reading("series"), paths = reading("paths"), reach = reading("reach"), coverstat = reading("coverstat"), flowstate = windowReading("flowstate"),
-	maprect = windowReading("maprect"), calibstate = windowReading("calibstate"), gamebarstate = windowReading("gamebarstate"), layoutrect = windowReading("layoutrect"),
+	maprect = windowReading("maprect"), calibstate = windowReading("calibstate"), gamebarstate = windowReading("gamebarstate"), jumpshow = windowReading("jumpshow"), layoutrect = windowReading("layoutrect"),
 	fillstate = windowReading("fillstate"), trace = runTrace, mousetrace = windowReading("mousetrace", { counts = true, moved = true }),
 	vanillaprobe = windowReading("vanillaprobe", { names = true, types = true }),
 	occ = runOcc, occpause = runOccPause, occfill = runOccFill }

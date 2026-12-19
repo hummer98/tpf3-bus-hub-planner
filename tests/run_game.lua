@@ -7943,13 +7943,25 @@ function rowsScene(fn)
 				w.draw()
 				return true
 			end
-			-- "47 s 0% | 61 s 0%", and the frequencies' tooltips
+			-- "47 s 0% | 61 s 0%", and the frequencies' tooltips (the
+			-- occupancy now: on the vehicles' button's tooltip, before the
+			-- frequency, since spec 11.66)
 			function w.values()
 				local vals, tips = {}, {}
-				for _, n in ipairs(find(w.screen, function(x) return x.widget == "TextView" end)) do
-					local s = tostring(n.params.text)
-					if s:find("^%d+ s$") then vals[#vals + 1] = s end
-					if s:find("^%d+%%$") and #vals > 0 and not vals[#vals]:find("%%") then vals[#vals] = vals[#vals] .. " " .. s end
+				local pct
+				local occHead = strs.BHP_SEC_TIP_VEH_OCC:match("^(.-){pct}")
+				for _, n in ipairs(find(w.screen, function(x) return x.widget == "TextView"
+					or (x.widget == "Button" and x.params and type(x.params.meta) == "table") end)) do
+					if n.widget == "Button" then
+						local tip = tostring(n.params.meta.tooltip)
+						if tip:sub(1, #occHead) == occHead then pct = tip:sub(#occHead + 1):match("^(%d+)%%") or pct end
+					else
+						local s = tostring(n.params.text)
+						if s:find("^%d+ s$") then
+							vals[#vals + 1] = s .. (pct and (" " .. pct .. "%") or "")
+							pct = nil
+						end
+					end
 				end
 				local head = strs.BHP_SEC_TIP_HEADWAY:match("^(.-){count}")
 				for _, n in ipairs(find(w.screen, function(x) return x.widget == "Component" and x.params
@@ -8051,7 +8063,9 @@ end)
 
 test("BHP-116: on the stops tab the rows' numbers draw nothing; state.map has the draws by reason and the numbers drawn", function()
 	rowsScene(function(w, m)
-		eq(m.rowsDrawn, "700=47/0,701=61/0")
+		-- (each line's frequency, its vehicles' button and its record's
+		-- button, spec 11.66: no record read, "–")
+		eq(m.rowsDrawn, "700=47/5:0/–:0,701=61/5:0/–:0")
 		m.tab = "stops"
 		w.draw()
 		eq(m.rowsDrawn, nil)
@@ -8068,12 +8082,12 @@ test("BHP-116: on the stops tab the rows' numbers draw nothing; state.map has th
 		w.set(130, 61, 20)
 		w.tick()
 		local st = proto.state({ ui = bridge.snapshot() })
-		eq(st.map.rowsDrawn, "700=120/50,701=61/50")
+		eq(st.map.rowsDrawn, "700=120/5:50/–:0,701=61/5:50/–:0")
 		eq(st.map.liveDraws.rows, m.liveDraws.rows)
 		eq(st.map.liveDraws.sig, m.liveDraws.sig)
 		-- before any read, nothing read: no error
 		m.live = nil
-		eq(model.rowNumbers(m), "700=/,701=/")
+		eq(model.rowNumbers(m), "700=/0:/–:0,701=/0:/–:0")
 	end)
 end)
 
@@ -8088,7 +8102,7 @@ test("BHP-116: a loop both ways: the second line's numbers alone are drawn too",
 		fakeMaxFrequency[702] = 1 / 80.5
 		w.tick()
 		w.draw()
-		eq(m.rowsDrawn, "700=47/0,702=80/0,701=61/0")
+		eq(m.rowsDrawn, "700=47/5:0/–:0,702=80/2:0/–:0,701=61/5:0/–:0")
 		fakeMaxFrequency[702] = 1 / 90.5
 		for i = 1, 4 do eq(w.tick(), false, "drawn at read " .. i) end
 		eq(w.tick(), true, "the second line's frequency is not drawn")
@@ -9229,8 +9243,15 @@ local APPROVED_SECTION = {
 -- forms agreed on 2026-12-11
 -- BHP_SEC_TIP_REC_OPEN, BHP_SEC_TIP_REC_CLOSE: the occupancy's tooltip
 -- since it opens the occupancy record (spec 11.40 3; a working text until
--- the next release)
-local WORKING_SECTION = { BHP_SEC_TIP_REC_OPEN = true, BHP_SEC_TIP_REC_CLOSE = true, BHP_SEC_TRAM_NOROUTE = true, BHP_SEC_TIP_TRAM_NOROUTE = true, BHP_SEC_NOWIRE_N = true,
+-- the next release); "運行記録（押すと開きます）" since spec 11.66, for the
+-- button with no average. BHP_SEC_TIP_REC_AVG_OPEN, _CLOSE (the button
+-- with the record's average) and BHP_SEC_TIP_VEH_OCC (the vehicles'
+-- button's line of the share now): spec 11.66, working texts too.
+-- BHP_SEC_TIP_LIFESPAN (the line row's alert of the vehicles past their
+-- lifespan, spec 11.67 3): its ja the spec's words, checked in its own
+-- test; the other languages working texts
+local WORKING_SECTION = { BHP_SEC_TIP_LIFESPAN = true, BHP_SEC_TIP_REC_OPEN = true, BHP_SEC_TIP_REC_CLOSE = true,
+	BHP_SEC_TIP_REC_AVG_OPEN = true, BHP_SEC_TIP_REC_AVG_CLOSE = true, BHP_SEC_TIP_VEH_OCC = true, BHP_SEC_TRAM_NOROUTE = true, BHP_SEC_TIP_TRAM_NOROUTE = true, BHP_SEC_NOWIRE_N = true,
 	BHP_SEC_TIP_NOWIRE = true, BHP_SEC_TRACK_FAILED_N = true, BHP_SEC_TIP_TRACK_FAILED = true,
 	BHP_SEC_TIP_HEADWAY = true, BHP_SEC_FREQ = true, BHP_SEC_TIP_LANE_CW = true, BHP_SEC_TIP_LANE_CCW = true,
 	BHP_SEC_LANE_CW = true, BHP_SEC_LANE_CCW = true, BHP_SEC_TIP_ROUND = true, BHP_SEC_TIP_ROUND_SPEED = true }
@@ -10874,8 +10895,9 @@ test("regression: a line row's values below its buttons when past the card (en: 
 	-- the buttons' line keeps its spacer last (stretches as before)
 	eq(rows[1].kids[#rows[1].kids].params.meta.class, "bhp-spacer")
 	eq(m.valuesBelowDrawn[g.id], true)
-	-- the CCW line with no vehicles (no headway, no occupancy): no empty
-	-- line under its buttons (review)
+	-- the CCW line with no vehicles (no headway): its record's button
+	-- stays (spec 11.66: every built line's row has it), so its values line
+	-- holds that button alone
 	local onlyCw = {}
 	for _, x in ipairs(vs) do if x.k == 1 then onlyCw[#onlyCw + 1] = x end end
 	m.live.vehicles[g.id] = onlyCw
@@ -10883,15 +10905,16 @@ test("regression: a line row's values below its buttons when past the card (en: 
 	-- and a line with no vehicles reads "--" there, a value as base's)
 	m.live.freqs[701] = nil
 	rows = lineRowsOf("large")
-	eq(#rows, 3, "large: the CW row's buttons and values, the CCW row's buttons")
+	eq(#rows, 4, "large: each row's buttons and values")
 	eq(rows[3].lm, 1)
-	-- (an empty line holds no value, so count the values lines themselves)
+	eq(rows[4].vals, "occ", "large: the CCW row's record button below")
+	-- (count the values lines themselves)
 	local tree = react.render(ui.Planner{ town = 42, opened = opened })
 	local nValues = 0
 	for _, r in ipairs(cardRows(sectionsOf(tree)[1])) do
 		if tostring(r.params.meta.class):find("bhp-srow-values", 1, true) then nValues = nValues + 1 end
 	end
-	eq(nValues, 1, "large: an empty values line under the CCW row")
+	eq(nValues, 2, "large: a values line under each row")
 	m.live.vehicles[g.id] = vs
 	m.live.freqs[701] = 272
 	-- a group with no lines drawn: no valuesBelow (review)
@@ -41394,6 +41417,218 @@ end)()
 		model.readRecord(m, true)
 		eq(model.lineRows(m, g)[1].occ, 50)
 	end)
+
+	------------------------------------------------------------------
+	-- spec 11.66: the line row's two numbers. The record's button shows
+	-- the record's average exactly when the field shows values; the
+	-- vehicles' button the share of the vehicles running now
+	------------------------------------------------------------------
+	-- a loop one way of 3 legs (hub, two stops) whose line 701 runs those
+	-- stops in the game; its vehicles as given (k = 1)
+	local function avgScene(vs)
+		local m, g, stops = recordScene("loop1", 1, function(hub, e) return { hub, e[1], e[2] } end)
+		m.live.vehicles[g.id] = vs or {}
+		return m, g, stops
+	end
+	local function ten(v)
+		local out = {}
+		for i = 1, 10 do out[i] = v end
+		return out
+	end
+
+	test("spec 11.66 (a): the record's button is the record's legs' averages averaged: 55, 49, 56 ten times each is 53%", function()
+		local m, g, stops = avgScene({ { kind = "bus", k = 1, name = "B", occ = 10 } })
+		putRecord({ [701] = { stops = stops, legs = { ten(55), ten(49), ten(56) } } })
+		model.readRecord(m, true)
+		local r = model.lineRows(m, g)[1]
+		eq(r.occRec, 53)
+		eq(r.recText, "53%")
+		eq(r.recBlank, false)
+		eq(r.recLaps, 10)
+		eq(r.occNow, 10, "the share now is not the record's")
+		eq(r.occ, r.occNow, "occ kept as occNow")
+		-- the same number as the field's legs give (each leg alike)
+		local rr = model.recordRows(m, g, 1)
+		eq(rr.blank, false)
+		eq(math.floor((rr.legs[1].pct + rr.legs[2].pct + rr.legs[3].pct) / 3 + 0.5), r.occRec)
+		-- the legs' averages unrounded: 1.5, 1.5, 1 is 1 (the field's
+		-- rounded 2, 2, 1 would give 2: the ±1 of the plan)
+		putRecord({ [701] = { stops = stops, legs = { { 1, 2 }, { 1, 2 }, { 1 } } } })
+		model.readRecord(m, true)
+		eq(model.lineRows(m, g)[1].occRec, 1)
+		eq(model.recordRows(m, g, 1).legs[1].pct, 2)
+	end)
+
+	test("spec 11.66 (a): \"–\" and pressable while the field shows no values (a leg with no pass, no record, the stops changed, not read); a number when the record stopped (off) with values", function()
+		local controls = require(P .. "controls.lua")
+		local dash = section.NO_VALUE
+		local m, g, stops = avgScene({ { kind = "bus", k = 1, name = "B", occ = 10 } })
+		-- no read yet
+		local r = model.lineRows(m, g)[1]
+		eq(r.occRec, nil)
+		eq(r.recText, dash)
+		eq(r.recBlank, true)
+		eq(r.recLaps, 0)
+		-- a leg with no pass (not round once yet)
+		putRecord({ [701] = { stops = stops, legs = { ten(55), ten(49) } } })
+		model.readRecord(m, true)
+		r = model.lineRows(m, g)[1]
+		eq(model.recordRows(m, g, 1).note, "none")
+		eq(r.occRec, nil, "a leg with no pass")
+		eq(r.recText, dash)
+		eq(r.recBlank, true)
+		-- pressable: it opens the field
+		local changed, why = controls.toggleRecord(m, g.id, 1)
+		eq(changed, true)
+		eq(why, nil)
+		truthy(controls.toggleRecord(m, g.id, 1))
+		-- no record of the line
+		putRecord({})
+		model.readRecord(m, true)
+		eq(model.lineRows(m, g)[1].recText, dash, "no record")
+		-- the stops changed (not the same order, not turned): stale
+		putRecord({ [701] = { stops = stops, legs = { ten(55), ten(49), ten(56) } } })
+		model.readRecord(m, true)
+		eq(model.lineRows(m, g)[1].recText, "53%")
+		local ls = m.live.lineStops[g.id][1]
+		m.live.lineStops[g.id][1] = { ls[2], ls[1], ls[3] }
+		eq(model.recordRows(m, g, 1).note, "stale")
+		eq(model.lineRows(m, g)[1].recText, dash, "stale")
+		-- turned (the hub put first elsewhere): the same record, a number
+		m.live.lineStops[g.id][1] = { ls[2], ls[3], ls[1] }
+		eq(model.lineRows(m, g)[1].recText, "53%", "turned")
+		m.live.lineStops[g.id][1] = ls
+		-- not read (unread)
+		m.recRead.unread = true
+		eq(model.lineRows(m, g)[1].recText, dash, "unread")
+		-- the record stopped (off) with values: a number, as the field
+		putRecord({ [701] = { stops = stops, legs = { ten(55), ten(49), ten(56) } } }, { token = "T", writes = 2, off = true })
+		model.readRecord(m, true)
+		eq(model.recordRows(m, g, 1).note, "off")
+		eq(model.lineRows(m, g)[1].occRec, 53, "off with values")
+		-- off with no pass on a leg: "–"
+		putRecord({ [701] = { stops = stops, legs = { {}, {}, {} } } }, { token = "T", writes = 3, off = true })
+		model.readRecord(m, true)
+		eq(model.lineRows(m, g)[1].recText, dash, "off, no pass")
+	end)
+
+	test("spec 11.66 (b): the vehicles' button: the count alone (2 vehicles at 10% and 34%: \"2\"); its tooltip's first line the share now, 22%; none with no share read", function()
+		local m, g = avgScene({ { kind = "bus", k = 1, name = "B", occ = 10 }, { kind = "bus", k = 1, name = "B", occ = 34 } })
+		local r = model.lineRows(m, g)[1]
+		eq(r.occNow, 22)
+		eq(r.occ, 22)
+		eq(r.vehText, "2")
+		langStrings("ja", function()
+			eq(model.lineVehTip(model.lineRows(m, g)[1].occNow, false), "いま走っている車両の平均の稼働率：22%\n車両の一覧を開く")
+		end)
+		-- two vehicles, none read: the count, no line of the share
+		m.live.vehicles[g.id] = { { kind = "bus", k = 1, name = "B" }, { kind = "bus", k = 1, name = "B" } }
+		r = model.lineRows(m, g)[1]
+		eq(r.vehText, "2")
+		eq(r.occNow, nil)
+		eq(model.lineVehTip(r.occNow, false), "BHP_SEC_TIP_VEH_OPEN")
+		-- none
+		m.live.vehicles[g.id] = {}
+		eq(model.lineRows(m, g)[1].vehText, "0")
+	end)
+
+	test("spec 11.66 (c): a row with no vehicle and a record has the button with its number; its open field stays open; closed when the line leaves the group or the group is not built", function()
+		local controls = require(P .. "controls.lua")
+		local m, g, stops = avgScene({})
+		putRecord({ [701] = { stops = stops, legs = { ten(55), ten(49), ten(56) } } })
+		model.readRecord(m, true)
+		local r = model.lineRows(m, g)[1]
+		eq(r.vehicles, 0)
+		eq(r.occNow, nil)
+		eq(r.recText, "53%")
+		eq(model.recordAvailable(m, g, 1), true)
+		truthy(controls.toggleRecord(m, g.id, 1))
+		eq(model.closeRecordsWithoutOcc(m), 0)
+		eq(model.recordOpen(m, g, 1), true)
+		-- the line gone from the group
+		local keep = g.lines
+		g.lines = {}
+		eq(model.recordAvailable(m, g, 1), false)
+		eq(model.closeRecordsWithoutOcc(m), 1)
+		eq(model.recordOpen(m, g, 1), false)
+		g.lines = keep
+		truthy(controls.toggleRecord(m, g.id, 1))
+		local built = g.built
+		g.built = nil
+		eq(model.recordAvailable(m, g, 1), false)
+		eq(model.closeRecordsWithoutOcc(m), 1)
+		g.built = built
+		-- nil and odd input
+		eq(model.recordAvailable(m, nil, 1), false)
+		eq(model.recordAvailable(m, g, 9), false)
+	end)
+
+	test("spec 11.66 (d): the tooltips: the record's average with its passes, or the record alone, open and closed; the vehicles' with the share now on its first line", function()
+		langStrings("ja", function()
+			eq(model.lineRecTip(53, 10, false), "記録の平均の稼働率（直近 10 回。押すと運行記録を開きます）")
+			eq(model.lineRecTip(53, 10, true), "記録の平均の稼働率（直近 10 回。押すと運行記録を閉じます）")
+			eq(model.lineRecTip(nil, 0, false), "運行記録（押すと開きます）")
+			eq(model.lineRecTip(nil, 3, true), "運行記録（押すと閉じます）")
+			eq(model.lineVehTip(22, false), "いま走っている車両の平均の稼働率：22%\n車両の一覧を開く")
+			eq(model.lineVehTip(22, true), "いま走っている車両の平均の稼働率：22%\n車両の一覧を閉じる")
+			eq(model.lineVehTip(nil, false), "車両の一覧を開く")
+		end)
+		langStrings("en", function()
+			eq(model.lineRecTip(53, 10, false), "Recorded average utilization (runs: 10; click to show the occupancy record)")
+			eq(model.lineRecTip(nil, 0, true), "Occupancy record (click to hide)")
+			eq(model.lineVehTip(22, false), "Average utilization of the vehicles running now: 22%\nShow the vehicles")
+		end)
+		-- every language has the texts with their holes, one line each; the
+		-- share on the vehicles' button's text is gone
+		local all = readStrings()
+		local n = 0
+		for lang, block in pairs(all) do
+			n = n + 1
+			for key, holes in pairs({ BHP_SEC_TIP_VEH_OCC = { "{pct}" },
+				BHP_SEC_TIP_REC_AVG_OPEN = { "{n}" }, BHP_SEC_TIP_REC_AVG_CLOSE = { "{n}" }, BHP_SEC_TIP_REC_OPEN = {},
+				BHP_SEC_TIP_REC_CLOSE = {} }) do
+				local v = block[key]
+				truthy(type(v) == "string" and v ~= "", lang .. " " .. key)
+				truthy(not v:find("\n", 1, true), lang .. " " .. key .. " has a line break")
+				for _, h in ipairs(holes) do truthy(v:find(h, 1, true), lang .. " " .. key .. " has no " .. h) end
+			end
+			eq(block.BHP_LINE_VEH_OCC, nil, lang .. ": the share on the vehicles' button is gone")
+		end
+		eq(n, 13, "the languages")
+	end)
+
+	test("spec 11.66 (f): the rows' numbers change when only the record's average changes, and when only the share now does", function()
+		local m, g, stops = avgScene({ { kind = "bus", k = 1, name = "B", occ = 10 }, { kind = "bus", k = 1, name = "B", occ = 34 } })
+		putRecord({ [701] = { stops = stops, legs = { ten(55), ten(49), ten(56) } } })
+		model.readRecord(m, true)
+		local n1 = model.rowNumbers(m)
+		eq(model.rowNumbers(m), n1, "the same numbers")
+		-- the record alone
+		putRecord({ [701] = { stops = stops, legs = { ten(65), ten(49), ten(56) } } })
+		model.readRecord(m, true)
+		local n2 = model.rowNumbers(m)
+		truthy(n2 ~= n1, "the record's average alone is not told")
+		-- the share now alone (the count the same)
+		m.live.vehicles[g.id][2].occ = 40
+		local n3 = model.rowNumbers(m)
+		truthy(n3 ~= n2, "the share now alone is not told")
+		-- the record's passes alone (the same average, one pass more on
+		-- every leg: the tooltip's "直近 n 回")
+		putRecord({ [701] = { stops = stops, legs = { ten(65), ten(49), ten(56) } } })
+		model.readRecord(m, true)
+		eq(model.rowNumbers(m), n3, "the same record")
+		local nine = { ten(65), ten(49), ten(56) }
+		for _, l in ipairs(nine) do table.remove(l) end
+		putRecord({ [701] = { stops = stops, legs = nine } })
+		model.readRecord(m, true)
+		eq(model.lineRows(m, g)[1].occRec, model.recordAverage(m, g, 1).avg)
+		eq(model.recordAverage(m, g, 1).laps, 9)
+		local n4 = model.rowNumbers(m)
+		truthy(n4 ~= n3, "the passes alone are not told")
+		-- the record's "–" and back
+		m.recRead.unread = true
+		truthy(model.rowNumbers(m) ~= n4, "the record going to \"–\" is not told")
+	end)
 end)()
 
 ------------------------------------------------------------------------
@@ -41405,24 +41640,221 @@ end)()
 	local ui = require(P .. "ui.lua").get()
 	-- the line rows' buttons of the record (by their tooltips) in the
 	-- first section as drawn: { tip, arrow ("open" | "close") }
+	-- (the record button's tooltips by key: the default strings are the keys)
+	local REC_TIPS = { BHP_SEC_TIP_REC_OPEN = { "open", false }, BHP_SEC_TIP_REC_CLOSE = { "close", false },
+		BHP_SEC_TIP_REC_AVG_OPEN = { "open", true }, BHP_SEC_TIP_REC_AVG_CLOSE = { "close", true } }
 	local function recButtons(opened)
 		local out = {}
 		local rows = cardRows(sectionsOf(react.render(ui.Planner{ town = 42, opened = opened }))[1])
 		for _, row in ipairs(rows) do
 			for _, b in ipairs(find(row, function(x) return x.widget == "Button" and x.params
 				and type(x.params.meta) == "table"
-				and (x.params.meta.tooltip == "BHP_SEC_TIP_REC_OPEN" or x.params.meta.tooltip == "BHP_SEC_TIP_REC_CLOSE") end)) do
+				and REC_TIPS[x.params.meta.tooltip] end)) do
 				local pics = {}
 				for _, iv in ipairs(find(b, function(x) return x.widget == "ImageView" end)) do pics[#pics + 1] = iv.params.path end
-				local texts = {}
-				for _, t in ipairs(find(b, function(x) return x.widget == "TextView" end)) do texts[#texts + 1] = t.params.text end
-				out[#out + 1] = { tip = b.params.meta.tooltip == "BHP_SEC_TIP_REC_OPEN" and "open" or "close",
+				local texts, classes = {}, {}
+				for _, t in ipairs(find(b, function(x) return x.widget == "TextView" end)) do
+					texts[#texts + 1] = t.params.text
+					classes[#classes + 1] = tostring(t.params.meta and t.params.meta.class)
+				end
+				-- tip: open / close; avg: the tooltip of the button with the
+				-- record's average (spec 11.66)
+				local tp = REC_TIPS[b.params.meta.tooltip]
+				out[#out + 1] = { tip = tp[1], avg = tp[2],
 					class = b.params.meta.class, arrow = pics[#pics], first = pics[1], text = table.concat(texts, ","),
-					click = b.params.onClick }
+					textClass = table.concat(classes, ";"), click = b.params.onClick }
 			end
 		end
 		return out
 	end
+
+	-- spec 11.66: a built loop both ways at town 42 in the window, each
+	-- line's vehicles as given ({ [k] = { shares } }), line 700's record
+	-- (three legs of 55, 49, 56 ten times; m.live.lineStops none: the
+	-- record's own stops)
+	local function occScene(shares)
+		reset()
+		local opened = ui.prepare(42)
+		local m = assert(opened.m)
+		m.tab = "lines"
+		local g = m.state.groups[1]
+		planMod.setKind(m.state, g.id, "loop")
+		g.built, g.lines = planMod.signature(m.state, g), { 700, 701 }
+		alive[700], alive[701] = true, true
+		local vs = {}
+		for k, list in pairs(shares or {}) do
+			for _, s in ipairs(list) do vs[#vs + 1] = { kind = "bus", k = k, name = "B", occ = s } end
+		end
+		m.live = { vehicles = { [g.id] = vs }, waiting = {}, noDepot = {}, warnings = {}, freqs = { [700] = 272, [701] = 272 } }
+		local occlog = require(P .. "occlog.lua")
+		local rec = assert(occlog.newRec({ 9001, 9002, 9003 }))
+		for i, v in ipairs({ 55, 49, 56 }) do
+			for _ = 1, 10 do table.insert(rec.legs[i], v) end
+		end
+		m.recRead = { at = 0, n = 1, lines = { [700] = rec }, hashes = { [700] = 1 }, unread = false, off = false, reads = 1 }
+		return opened, m, g
+	end
+	-- the vehicles' buttons of the window: their texts (and classes) and
+	-- tooltips
+	local function vehButtons(opened)
+		local out = {}
+		local rows = cardRows(sectionsOf(react.render(ui.Planner{ town = 42, opened = opened }))[1])
+		for _, row in ipairs(rows) do
+			for _, b in ipairs(find(row, function(x) return x.widget == "Button" and x.params
+				and type(x.params.meta) == "table" and type(x.params.meta.tooltip) == "string"
+				and (x.params.meta.tooltip:find("BHP_SEC_TIP_VEH_OPEN", 1, true) or x.params.meta.tooltip:find("Show the vehicles", 1, true)) end)) do
+				local texts, classes = {}, {}
+				for _, t in ipairs(find(b, function(x) return x.widget == "TextView" end)) do
+					texts[#texts + 1] = t.params.text
+					classes[#classes + 1] = tostring(t.params.meta and t.params.meta.class)
+				end
+				out[#out + 1] = { texts = texts, classes = classes, tip = b.params.meta.tooltip }
+			end
+		end
+		return out
+	end
+
+	test("spec 11.66 (a) (d): the window: the record's button shows the record's average with its tooltip, \"–\" grey with the record's tooltip; open and closed", function()
+		local opened, m, g = occScene({ [1] = { 10, 34 } })
+		local bs = recButtons(opened)
+		eq(#bs, 2)
+		eq(bs[1].text, "53%")
+		eq(bs[1].avg, true)
+		eq(bs[1].tip, "open")
+		truthy(not bs[1].textClass:find("bhp-note", 1, true), "the number grey")
+		eq(bs[2].text, section.NO_VALUE, "line 701 has no record")
+		eq(bs[2].avg, false)
+		truthy(bs[2].textClass:find("bhp-note", 1, true), bs[2].textClass)
+		bs[1].click()
+		bs[2].click()
+		bs = recButtons(opened)
+		eq(bs[1].tip, "close")
+		eq(bs[1].avg, true)
+		eq(bs[2].tip, "close")
+		eq(bs[2].avg, false)
+		-- the text in English: the tooltip's {n} the record's passes
+		langStrings("en", function()
+			local tree = react.render(ui.Planner{ town = 42, opened = opened })
+			local hits = find(tree, function(x) return x.widget == "Button" and x.params and type(x.params.meta) == "table"
+				and x.params.meta.tooltip == "Recorded average utilization (runs: 10; click to hide the occupancy record)" end)
+			eq(#hits, 1)
+		end)
+		-- the stylesheet greys the dash in a Button too
+		local css = cssRules()
+		truthy(css["Button::Layout TextView!bhp-note"], "no grey in a Button")
+	end)
+
+	test("spec 11.66 (b) (d): the window: the vehicles' button is the count alone, orange as before when vehicles are to be bought; its tooltip's first line the share now", function()
+		-- a built out-and-back turned both ways (spec 11.8): a line to buy
+		-- vehicles for, so its row's count is orange
+		do
+			reset()
+			local opened = ui.prepare(42)
+			local m = assert(opened.m)
+			inGame(m)
+			m.tab = "lines"
+			local g = m.state.groups[1]
+			planMod.setKind(m.state, g.id, "p2p")
+			g.veh = 2
+			g.built, g.lines = planMod.signature(m.state, g), { 701 }
+			alive[701] = true
+			m.live = { vehicles = { [g.id] = { { kind = "bus", k = 1, name = "B", occ = 10 }, { kind = "bus", k = 1, name = "B", occ = 34 } } },
+				waiting = {}, noDepot = {}, warnings = {} }
+			truthy(model.setKind(m, g.id, "loop"))
+			langStrings("en", function()
+				local bs = vehButtons(opened)
+				eq(#bs, 1)
+				eq(table.concat(bs[1].texts, "|"), "2")
+				truthy(bs[1].classes[1]:find("bhp-changed", 1, true), "the count not orange: " .. bs[1].classes[1])
+			end)
+		end
+		local opened, m, g = occScene({ [1] = { 10, 34 } })
+		langStrings("en", function()
+			local bs = vehButtons(opened)
+			eq(#bs, 2)
+			eq(table.concat(bs[1].texts, "|"), "2", "the count alone")
+			truthy(not bs[1].classes[1]:find("bhp-changed", 1, true), "orange with nothing to buy")
+			eq(bs[1].tip, "Average utilization of the vehicles running now: 22%\nShow the vehicles")
+			-- line 701 has no vehicle: the count, the tooltip as before
+			eq(table.concat(bs[2].texts, "|"), "0")
+			eq(bs[2].tip, "Show the vehicles")
+		end)
+	end)
+
+	test("spec 11.66 (e): the line row's estimate: the record's button counted as \"100%\" whatever its number or \"–\", the vehicles' button the count alone as before; the row of 1.1.0 at 100% the same width and on one line", function()
+		for _, lang in ipairs({ "en", "ja", "de" }) do
+			local str = langStrings(lang)
+			langStrings(lang, function()
+				for _, scale in ipairs({ "small", "medium", "large" }) do
+					local seen = {}
+					for _, s in ipairs({ 9, 100 }) do
+						local opened, m, g = occScene({ [1] = { s, s }, [2] = { s, s } })
+						-- (9%: no record for line 700 either, its "–")
+						if s == 9 then m.recRead.lines[700] = nil end
+						m.fontScale = scale
+						react.render(ui.Planner{ town = 42, opened = opened })
+						seen[#seen + 1] = { m.valuesBelowDrawn[g.id], m.valuesWidthDrawn[g.id] }
+						m.fontScale = nil
+					end
+					eq(seen[1][1], seen[2][1], lang .. " " .. scale .. ": below with the digits")
+					eq(seen[1][2], seen[2][2], lang .. " " .. scale .. ": the estimate with the digits")
+					-- as the row of 1.1.0 with its vehicles at 100% (the count,
+					-- the frequency, its occupancy "100%"): the same estimate
+					local laneIcon = section.icon("lane_cw") and "lane_cw" or nil
+					local p = { laneIcon = laneIcon, lane = str.BHP_SEC_DIR_CW, laneCol = section.laneColumn(str.BHP_SEC_DIR_CW,
+						str.BHP_SEC_DIR_CCW, section.fonts(scale).body), vehicles = "2",
+						headway = (str.BHP_SEC_FREQ:gsub("{n}", "272")), occ = "100%" }
+					eq(seen[2][2], (section.lineRowWidth(p, scale)), lang .. " " .. scale .. ": not 1.1.0's estimate")
+					if lang ~= "de" then
+						eq(seen[2][1], false, lang .. " " .. scale .. ": a row of 1.1.0 on one line went below")
+					end
+				end
+			end)
+		end
+	end)
+
+	test("spec 11.66 (g): state lineRows[]: occNow (= occ), occRec, recLaps, recBlank, vehText, recText; recOpen and rec for a row with no vehicle", function()
+		withMounted(function()
+			local bridge = require(P .. "e2e_bridge.lua")
+			local proto = require(P .. "e2e_proto.lua")
+			local opened = occScene({ [1] = { 10, 34 } })
+			react.render(ui.Planner{ town = 42, opened = opened })
+			local pm = assert(bridge.planner and bridge.planner.m)
+			local g = pm.state.groups[1]
+			-- (the mounted window's own m: the scene set again on it)
+			pm.live, pm.recRead = opened.m.live, opened.m.recRead
+			local rows = bridge.snapshot().lineRows[tostring(g.id)]
+			eq(rows[1].occNow, 22)
+			eq(rows[1].occ, 22)
+			eq(rows[1].occRec, 53)
+			eq(rows[1].recLaps, 10)
+			eq(rows[1].recBlank, false)
+			eq(rows[1].vehText, "2", "the count alone")
+			eq(rows[1].recText, "53%")
+			eq(rows[2].occNow, nil)
+			eq(rows[2].occRec, nil)
+			eq(rows[2].recBlank, true)
+			eq(rows[2].vehText, "0")
+			eq(rows[2].recText, section.NO_VALUE)
+			eq(rows[2].recOpen, false)
+			-- line 701 has no vehicle: its button opens its field
+			local r = bridge.run({ seq = 1, op = "rectoggle", args = { group = g.id, k = 2 } })
+			eq(r.changed, true)
+			eq(r.open, true)
+			rows = bridge.snapshot().lineRows[tostring(g.id)]
+			eq(rows[2].recOpen, true)
+			truthy(rows[2].rec, "rec of the open field")
+			eq(rows[2].rec.blank, true)
+			-- through the e2e's state
+			local st = proto.state({ town = 42, plan = pm.state, ui = bridge.snapshot() })
+			local sg
+			for _, x in ipairs(st.groups) do if x.id == g.id then sg = x end end
+			eq(sg.lineRows[1].occNow, 22)
+			eq(sg.lineRows[1].occRec, 53)
+			eq(sg.lineRows[1].recText, "53%")
+			eq(sg.lineRows[2].recOpen, true)
+		end)
+	end)
 
 	test("spec 11.40 S13: the occupancy opens the row's field and closes it; the two rows of a loop both ways apart; no Undo step, nothing saved; traced", function()
 		reset()
@@ -41442,21 +41874,26 @@ end)()
 		eq(controls.recordOpen(m, g.id, 2), true, "closing one closed the other")
 		eq(#m.history.undo, undo, "an Undo step")
 		eq(planMod.canUndo(m.history), undo > 0)
-		-- refused: no group, a line not there, a row of no share read
+		-- refused: no group, a line not there
 		local c2, w2 = controls.toggleRecord(m, 9999, 1)
 		eq(c2, false)
 		eq(w2, "group")
 		c2, w2 = controls.toggleRecord(m, g.id, 3)
 		eq(c2, false)
 		eq(w2, "line")
+		-- spec 11.66 (c): a row with no vehicle has the button too, and
+		-- opens (before, spec 11.40 3: refused with "occ")
 		m.live.vehicles[g.id] = { { kind = "bus", k = 2, name = "B", occ = 50 } }
 		c2, w2 = controls.toggleRecord(m, g.id, 1)
-		eq(c2, false)
-		eq(w2, "occ", "opened with no vehicle")
+		eq(c2, true, "not opened with no vehicle")
+		eq(w2, nil)
+		eq(controls.recordOpen(m, g.id, 1), true)
+		truthy(controls.toggleRecord(m, g.id, 1))
 		eq(controls.recordOpen(m, g.id, 1), false)
-		-- a vehicle whose share was not read is none either
+		-- a vehicle whose share was not read: the same
 		m.live.vehicles[g.id] = { { kind = "bus", k = 1, name = "B" } }
-		eq((controls.toggleRecord(m, g.id, 1)), false)
+		eq((controls.toggleRecord(m, g.id, 1)), true)
+		truthy(controls.toggleRecord(m, g.id, 1))
 		-- an open one closes whatever the vehicles
 		eq((controls.toggleRecord(m, g.id, 2)), true)
 		eq(controls.recordOpen(m, g.id, 2), false)
@@ -41471,7 +41908,7 @@ end)()
 		truthy(table.concat(controls.TRACED, ","):find("toggleRecord", 1, true))
 	end)
 
-	test("spec 11.40 S13: the row's occupancy is a secondary button with the open arrow, its tooltip what a press does; a press through it opens; no button with no share read", function()
+	test("spec 11.40 S13, 11.66 (c): the record's button is a secondary button with the open arrow, its tooltip what a press does; a press through it opens; on every built line's row, its field kept open when the vehicles go", function()
 		reset()
 		local opened = ui.prepare(42)
 		local m = assert(opened.m)
@@ -41483,9 +41920,14 @@ end)()
 		m.live = { vehicles = { [g.id] = { { kind = "bus", k = 1, name = "B", occ = 40 }, { kind = "bus", k = 1, name = "B", occ = 60 } } },
 			waiting = {}, noDepot = {}, warnings = {} }
 		local bs = recButtons(opened)
-		eq(#bs, 1, "a button for the line with no vehicle")
+		-- (spec 11.66 (c): the line with no vehicle has its button too)
+		eq(#bs, 2, "no button for the line with no vehicle")
 		eq(bs[1].tip, "open")
-		eq(bs[1].text, "50%")
+		-- (no record read: "–", grey, the tooltip without the average)
+		eq(bs[1].text, section.NO_VALUE)
+		eq(bs[1].avg, false)
+		truthy(bs[1].textClass:find("bhp-note", 1, true), bs[1].textClass)
+		eq(bs[2].text, section.NO_VALUE)
 		eq(bs[1].class, "bhp-ew, secondary")
 		eq(bs[1].first, section.icon("occupancy"))
 		eq(bs[1].arrow, section.icon("open"))
@@ -41497,17 +41939,26 @@ end)()
 		eq(bs[1].arrow, section.icon("close"))
 		bs[1].click()
 		eq(model.recordOpen(m, g, 1), false)
-		-- open, then its vehicles go: drawn closed at once, closed in the
-		-- model at the next read
+		-- open, then its vehicles go: still drawn open, kept open at the
+		-- next read (spec 11.66 (c); before, spec 11.40 3: closed)
 		model.setRecordOpen(m, g, 1, true)
 		m.live.vehicles[g.id] = {}
-		eq(#recButtons(opened), 0)
+		bs = recButtons(opened)
+		eq(#bs, 2)
+		eq(bs[1].tip, "close")
+		eq(model.closeRecordsWithoutOcc(m), 0)
+		eq(model.recordOpen(m, g, 1), true)
+		-- a line gone from its group (the group one line now): its field
+		-- closed, the other kept
+		model.setRecordOpen(m, g, 2, true)
+		g.lines = { 700 }
 		eq(model.closeRecordsWithoutOcc(m), 1)
-		eq(model.recordOpen(m, g, 1), false)
+		eq(model.recordOpen(m, g, 2), false)
+		eq(model.recordOpen(m, g, 1), true)
 		eq(model.closeRecordsWithoutOcc(m), 0)
 	end)
 
-	test("spec 11.40 S13 g: refreshLive closes a field whose line has no vehicle any more; it stays closed when one comes back", function()
+	test("spec 11.66 (c) (was 11.40 g): refreshLive keeps a field open when its line's vehicles are sold, and when they come back; a group no longer built closes", function()
 		reset()
 		local m, g = linedGroup("loop", { 730, 731 }, { [730] = { 501 }, [731] = { 502 } })
 		eq(model.lineRows(m, g)[1].occ, 50)
@@ -41519,13 +41970,14 @@ end)()
 		lineVehicles[730] = {}
 		clock = clock + 3
 		model.refreshLive(m)
-		eq(model.recordOpen(m, g, 1), false, "open with no vehicle")
+		eq(model.recordOpen(m, g, 1), true, "closed with no vehicle (spec 11.66: the button stays)")
 		eq(model.recordOpen(m, g, 2), true, "the other row closed")
 		eq(model.lineRows(m, g)[1].occ, nil)
+		eq(model.lineRows(m, g)[1].vehText, "0", "no vehicle: the count alone")
 		lineVehicles[730] = { 503 }
 		clock = clock + 3
 		model.refreshLive(m)
-		eq(model.recordOpen(m, g, 1), false, "opened again by itself")
+		eq(model.recordOpen(m, g, 1), true, "closed when one came back")
 		-- the group no longer built: its fields close
 		g.built = nil
 		clock = clock + 3
@@ -41569,18 +42021,25 @@ end)()
 			local rows = snap.lineRows[tostring(g.id)]
 			eq(rows[1].recOpen, false)
 			eq(rows[2].recOpen, true)
-			-- its vehicle gone: false at once, as drawn (before the next read)
+			-- its vehicle gone: still open (spec 11.66 (g); before, spec
+			-- 11.40 g: false at once)
 			local keepV = pm.live.vehicles[g.id]
 			pm.live.vehicles[g.id] = {}
-			eq(bridge.snapshot().lineRows[tostring(g.id)][2].recOpen, false)
+			eq(bridge.snapshot().lineRows[tostring(g.id)][2].recOpen, true)
+			truthy(bridge.snapshot().lineRows[tostring(g.id)][2].rec, "no rec with no vehicle")
 			pm.live.vehicles[g.id] = keepV
+			-- the cw line has no vehicle: its button opens all the same
 			r = bridge.run({ seq = 2, op = "rectoggle", args = { group = g.id } })
-			eq(r.changed, false)
-			eq(r.open, false)
-			eq(r.why, "occ", "the cw line has no vehicle")
+			eq(r.changed, true)
+			eq(r.open, true)
+			eq(r.why, nil)
 			r = bridge.run({ seq = 3, op = "rectoggle", args = { group = g.id, k = 2 } })
 			eq(r.changed, true)
 			eq(r.open, false)
+			-- a line not there: why "line"
+			r = bridge.run({ seq = 5, op = "rectoggle", args = { group = g.id, k = 3 } })
+			eq(r.changed, false)
+			eq(r.why, "line")
 			r = bridge.run({ seq = 4, op = "rectoggle", args = { group = 9999 } })
 			truthy(r.error, "no such group")
 		end)
@@ -41593,7 +42052,7 @@ end)()
 		eq(a.why, nil)
 	end)
 
-	test("spec 11.40 S16: state's lineRows[].rec of an open field: recordRows' values and what was drawn (drawn, drawnAt); none for a closed row or one with no share read; state.recRead", function()
+	test("spec 11.40 S16: state's lineRows[].rec of an open field: recordRows' values and what was drawn (drawn, drawnAt); none for a closed row; state.recRead", function()
 		reset()
 		withMounted(function()
 			local bridge = require(P .. "e2e_bridge.lua")
@@ -41670,12 +42129,15 @@ end)()
 				eq(st.recRead.offWhy, "ow")
 				pm.recRead = nil
 				eq(proto.state({ town = 42, plan = pm.state, ui = bridge.snapshot() }).recRead, nil, "none before a read")
-				-- the vehicle sold: no occ, no recOpen, no rec (spec 11.40 g)
+				-- the vehicle sold: no occ, the field still open with its
+				-- rec (spec 11.66 (g); before, spec 11.40 g: closed)
 				pm.live.vehicles[g.id] = { { kind = "bus", k = 2, name = "B", occ = 40 } }
 				local row1 = bridge.snapshot().lineRows[tostring(g.id)][1]
 				eq(row1.occ, nil)
-				eq(row1.recOpen, false)
-				eq(row1.rec, nil)
+				eq(row1.occNow, nil)
+				eq(row1.vehText, "0")
+				eq(row1.recOpen, true)
+				truthy(row1.rec, "no rec for the open field of a line with no vehicle")
 				-- recordRows failing: why
 				model.recordRows = function() error("broken") end
 				truthy(bridge.snapshot().lineRows[tostring(g.id)][2].rec.why)
@@ -59044,6 +59506,2068 @@ test("spec 11.64: a group read from the game's lines, and a group the player mad
 	eq(#planMod.groupStops(m.state, gid), 2)
 	eq(planMod.group(m.state, gid).kind, "p2p", "made, two stops")
 end)
+end)()
+
+
+------------------------------------------------------------------------
+-- spec 11.67: the vehicles past their lifespan, shown only with Age of
+-- Mobility's ageing on (the age red, an alert on the line's row). In a
+-- function of its own: the main chunk is at its 200 locals
+------------------------------------------------------------------------
+;(function()
+	local lifespan = require(P .. "lifespan.lua")
+	local ui = require(P .. "ui.lua").get()
+	local AOM = lifespan.MOD
+	-- lifespan.env with the params' answer (a value, or a function that
+	-- raises) and the save data while fn runs
+	local function withEnv(params, fn)
+		local keep = lifespan.env.modParams
+		lifespan.env.modParams = function()
+			if params == "raise" then return pcall(error, "no getModParams in this state") end
+			return true, params
+		end
+		local ok, err = pcall(fn)
+		lifespan.env.modParams = keep
+		if not ok then error(err, 0) end
+	end
+
+	test("spec 11.67 (a): the condition: no AoM off, vehicle_aging 1 off, 2 on, no key on; an empty table, an error or nil take the save data; neither: not known", function()
+		reset()
+		local function stateOf(params)
+			local c
+			withEnv(params, function() c = lifespan.read() end)
+			return c
+		end
+		local c = stateOf({ other_mod = {} })
+		eq(c.state, "none")
+		eq(c.source, "params")
+		eq(c.present, false)
+		eq(c.aging, false)
+		eq(lifespan.on(c), false)
+		c = stateOf({ [AOM] = { vehicle_aging = 1 } })
+		eq(c.state, "off")
+		eq(c.raw, 1)
+		eq(c.present, true)
+		eq(c.aging, false)
+		eq(lifespan.on(c), false)
+		c = stateOf({ [AOM] = { vehicle_aging = 2 } })
+		eq(c.state, "on")
+		eq(c.raw, 2)
+		eq(c.aging, true)
+		eq(lifespan.on(c), true)
+		c = stateOf({ [AOM] = { other = 1 } })
+		eq(c.state, "on", "no key: AoM's default")
+		eq(c.raw, nil)
+		-- a value that is neither place: on, as Age of Mobility falls back to
+		-- its default
+		eq(stateOf({ [AOM] = { vehicle_aging = 7 } }).state, "on")
+		eq(stateOf({ [AOM] = { vehicle_aging = 7 } }).raw, 7)
+		-- AoM's entry empty (no key at all): not the player's settings, as
+		-- AoM reads it too; the save data's way, else not known
+		c = stateOf({ [AOM] = {} })
+		eq(c.state, nil, "an empty entry read as on")
+		eq(c.source, nil)
+		eq(c.why, "params: the entry of " .. AOM .. " not readable")
+		saveData[lifespan.KEY] = { state = "off", raw = 1 }
+		eq(stateOf({ [AOM] = {} }).state, "off", "the save data under an empty entry")
+		eq(stateOf({ [AOM] = {} }).source, "save")
+		saveData[lifespan.KEY] = nil
+		-- why the params were not used
+		eq(stateOf({}).why, "params: empty")
+		eq(stateOf({ [AOM] = 5 }).why, "params: the entry of " .. AOM .. " not readable")
+		eq(stateOf(nil).why, "params: nil")
+		-- nothing to tell from the params: the save data the GUI script left
+		for _, p in ipairs({ {}, "raise", false }) do
+			local params = p
+			if p == false then params = nil end
+			c = stateOf(params)
+			eq(c.state, nil, tostring(p) .. ": known with no save data")
+			eq(c.source, nil)
+			eq(c.present, nil)
+			eq(lifespan.on(c), false)
+			truthy(type(c.why) == "string" and c.why:find("params", 1, true), tostring(c.why))
+			saveData[lifespan.KEY] = { state = "on", raw = 2 }
+			c = stateOf(params)
+			eq(c.state, "on", tostring(p) .. ": the save data")
+			eq(c.source, "save")
+			eq(c.raw, 2)
+			saveData[lifespan.KEY] = { state = "none" }
+			eq(stateOf(params).state, "none")
+			saveData[lifespan.KEY] = { state = "maybe" }
+			eq(stateOf(params).state, nil, "an odd entry")
+			saveData[lifespan.KEY] = nil
+		end
+		-- the params win over the save data
+		saveData[lifespan.KEY] = { state = "on" }
+		eq(stateOf({ [AOM] = { vehicle_aging = 1 } }).state, "off")
+		saveData[lifespan.KEY] = nil
+		-- the GUI script's frame leaves its read for the planner's state, once
+		lifespan.resetRelay()
+		local keepMP = api.engine.config.getModParams
+		local ok, err = pcall(function()
+			local sets = 0
+			local keepSet = lifespan.env.setData
+			lifespan.env.setData = function(k, v)
+				sets = sets + 1
+				return keepSet(k, v)
+			end
+			api.engine.config.getModParams = function() error("not yet") end
+			local sc = assert(loadfile(root .. "/content/bhp_residents.script.lua"))
+			local senv = {}
+			setfenv(sc, setmetatable(senv, { __index = _G }))
+			sc()
+			local s = senv.data()
+			s.guiUpdate()
+			eq(saveData[lifespan.KEY], nil, "written with no params")
+			api.engine.config.getModParams = function() return { [AOM] = { vehicle_aging = 2 } } end
+			s.guiUpdate()
+			eq(saveData[lifespan.KEY].state, "on")
+			eq(saveData[lifespan.KEY].raw, 2)
+			api.engine.config.getModParams = function() return { [AOM] = { vehicle_aging = 1 } } end
+			s.guiUpdate()
+			eq(saveData[lifespan.KEY].state, "on", "read again after it was written")
+			eq(sets, 1)
+			-- a write that fails is tried again on the next frame, its why kept
+			lifespan.resetRelay()
+			saveData[lifespan.KEY] = nil
+			local fail = true
+			lifespan.env.setData = function(k, v)
+				if fail then return false, "API is currently restricted" end
+				return keepSet(k, v)
+			end
+			eq(lifespan.relay(), nil)
+			eq(saveData[lifespan.KEY], nil)
+			truthy(lifespan.relayState().why:find("restricted", 1, true), tostring(lifespan.relayState().why))
+			eq(lifespan.relayState().done, false)
+			fail = false
+			eq(lifespan.relay(), "off")
+			eq(saveData[lifespan.KEY].state, "off")
+			eq(lifespan.relayState().why, nil)
+			eq(lifespan.relayState().done, true)
+			-- the relay with AoM's entry empty writes nothing, so with the
+			-- window's state reading none either it stays not known
+			lifespan.resetRelay()
+			saveData[lifespan.KEY] = nil
+			api.engine.config.getModParams = function() return { [AOM] = {} } end
+			lifespan.env.setData = keepSet
+			for _ = 1, 3 do s.guiUpdate() end
+			eq(saveData[lifespan.KEY], nil, "written from an empty entry")
+			eq(lifespan.relayState().done, false)
+			eq(lifespan.read().state, nil, "known from an empty entry")
+			api.engine.config.getModParams = function() error("no getModParams in this state") end
+			eq(lifespan.read().state, nil)
+			api.engine.config.getModParams = function() return { [AOM] = { vehicle_aging = 2 } } end
+			lifespan.resetRelay()
+			saveData[lifespan.KEY] = { state = "on", raw = 2 }
+			-- the planner's state with no getModParams reads it
+			api.engine.config.getModParams = function() error("no getModParams in this state") end
+			c = lifespan.read()
+			eq(c.state, "on")
+			eq(c.source, "save")
+		end)
+		api.engine.config.getModParams = keepMP
+		saveData[lifespan.KEY] = nil
+		lifespan.resetRelay()
+		truthy(ok, tostring(err))
+	end)
+
+	test("spec 11.67 (b): reached: no lifespan (nil, 0, below 0) never; at purchase + lifespan yes; before it no", function()
+		eq(lifespan.reached(100, nil, 1e9), false)
+		eq(lifespan.reached(100, 0, 1e9), false)
+		eq(lifespan.reached(100, -5, 1e9), false)
+		eq(lifespan.reached(100, 50, 150), true, "at the end")
+		eq(lifespan.reached(100, 50, 149), false, "just before")
+		eq(lifespan.reached(100, 50, 400), true)
+		eq(lifespan.reached(nil, 50, 400), false)
+		eq(lifespan.reached(100, 50, nil), false)
+		eq(lifespan.reached(0 / 0, 50, 400), false)
+		eq(lifespan.share(100, 200, 200), 0.5)
+		eq(lifespan.share(100, 0, 200), nil)
+		eq(lifespan.share(300, 200, 200), 0, "bought later than now")
+	end)
+
+	-- the real game_read on stubs: line 900's vehicles 81 (bought at 0) and
+	-- 82, the game's time now, base's vehicle_util whose function is fn
+	-- (nil: none); fn(env) with the module
+	local function withRead(now, fn, body)
+		local real = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
+		local eng, util = api.engine, api.engine.util
+		local keep = { eng.getComponent, api.type.ComponentType, util.getWorld, util.formatAge, ug_require,
+			api.util.toStringPercentPrecision, debugPrint }
+		local vu = { getMinPurchaseTimeAndLifespan = fn }
+		local printed = {}
+		local ok, err = pcall(function()
+			api.type.ComponentType = { TRANSPORT_VEHICLE = 7, GAME_TIME = 8, GAME_SPEED = 9 }
+			util.getWorld = function() return 5 end
+			eng.getComponent = function(e, t)
+				if e == 5 and t == 8 then return { gameTime = now } end
+				if t == 7 and (e == 81 or e == 82) then
+					return { id = e, config = { capacities = { 40 } }, transportVehicleConfig = { vehicles = {
+						{ purchaseTime = e == 81 and 0 or 1000, part = { modelId = 77 } } } } }
+				end
+				return nil
+			end
+			util.formatAge = function(t0, t1) return "AGE " .. t0 .. ">" .. t1 end
+			ug_require = function(path)
+				if path == lifespan.UTIL then return vu end
+				return keep[5](path)
+			end
+			api.util.toStringPercentPrecision = function(x, n) return string.format("%d%%", math.floor(x * 100 + 0.5)) end
+			debugPrint = function(l) printed[#printed + 1] = l end
+			lineVehicles[900] = { 81, 82 }
+			body(real, vu, printed)
+		end)
+		eng.getComponent, api.type.ComponentType, util.getWorld, util.formatAge, ug_require = keep[1], keep[2], keep[3],
+			keep[4], keep[5]
+		api.util.toStringPercentPrecision, debugPrint = keep[6], keep[7]
+		lineVehicles[900] = nil
+		if not ok then error(err, 0) end
+	end
+
+	test("spec 11.67 (c) (d): game_read: the age and the lifespan from base's function (looked up at each call); half way 50%; a failed answer keeps the age as before, counted", function()
+		-- 81 bought at 0 with 4000 ms; 82 at 1000 with 0 (no lifespan)
+		local function answer(tv)
+			if tv.id == 81 then return { 0, 4000 } end
+			return { 1000, 0 }
+		end
+		withRead(2000, answer, function(real, vu, printed)
+			local out = real.lineVehicles(900, true)
+			eq(out[1].age, "AGE 0>2000", "from the answer's purchase")
+			eq(out[1].life.lifespan, 4000)
+			eq(out[1].life.reached, false)
+			eq(out[1].life.share, "50%", "half way")
+			eq(out[1].life.left, "AGE 2000>4000", "to its end")
+			eq(out[2].life.lifespan, 0)
+			eq(out[2].life.reached, false)
+			eq(out[2].life.share, nil)
+			eq(real.lifeFailures().n, 0)
+			-- not asked with the lifespan not shown: the age as before
+			local plain = real.lineVehicles(900)
+			eq(plain[1].life, nil)
+			eq(plain[1].age, "AGE 0>2000")
+			-- a wrapper put on later is asked (the table at each call): it
+			-- says 81 was bought at 1500 with 500, reached at 2000
+			vu.getMinPurchaseTimeAndLifespan = function(tv) return { 1500, 500 } end
+			out = real.lineVehicles(900, true)
+			eq(out[1].age, "AGE 1500>2000")
+			eq(out[1].life.reached, true, "at purchase + lifespan")
+			eq(out[1].life.share, nil, "no share once reached")
+			-- no toStringPercentPrecision: the share written here
+			api.util.toStringPercentPrecision = nil
+			vu.getMinPurchaseTimeAndLifespan = answer
+			eq(real.lineVehicles(900, true)[1].life.share, "50%")
+			-- (d) the function missing, raising, answering no table or no
+			-- two numbers: the age as read.vehicleAge, no life, counted
+			for _, f in ipairs({ false, function() error("assert") end, function() return 5 end,
+				function() return { "x", 4000 } end, function() return { 0 } end }) do
+				vu.getMinPurchaseTimeAndLifespan = f or nil
+				out = real.lineVehicles(900, true)
+				eq(out[1].life, nil)
+				eq(out[1].age, "AGE 0>2000", "the age as before")
+				eq(out[2].age, "AGE 1000>2000")
+				local fails = real.lifeFailures()
+				eq(fails.n, 2)
+				eq(fails.first.vehicle, 81)
+				truthy(type(fails.first.why) == "string" and fails.first.why ~= "")
+				eq(real.lifeFailures().n, 0, "counted again")
+			end
+			-- vehicle_util not loaded at all
+			local real2 = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
+			local keepReq = ug_require
+			ug_require = function() error("no such file") end
+			out = real2.lineVehicles(900, true)
+			ug_require = keepReq
+			eq(out[1].life, nil)
+			eq(out[1].age, "AGE 0>2000")
+			eq(real2.lifeFailures().first.why, "vehicle_util not loaded")
+			-- the warn: one line of the log for the same key, however often
+			real.log("vehlife", "vehicle lifespans not read, ages shown without it: 2", "warn", { n = 2 })
+			real.log("vehlife", "vehicle lifespans not read, ages shown without it: 2", "warn", { n = 2 })
+			local n = 0
+			for _, l in ipairs(printed) do if l:find("vehicle lifespans not read", 1, true) then n = n + 1 end end
+			eq(n, 1)
+		end)
+		-- the game's time not read: nothing asked
+		withRead(nil, answer, function(real)
+			local out = real.lineVehicles(900, true)
+			eq(out[1].life, nil)
+		end)
+	end)
+
+	-- a built loop both ways at town 42 in the window: lines 700 and 701,
+	-- the vehicles vs, the condition state (m.aom; the params said so too)
+	local function lifeScene(state, vs)
+		reset()
+		local opened = ui.prepare(42)
+		local m = assert(opened.m)
+		m.tab = "lines"
+		local g = m.state.groups[1]
+		planMod.setKind(m.state, g.id, "loop")
+		g.built, g.lines = planMod.signature(m.state, g), { 700, 701 }
+		alive[700], alive[701] = true, true
+		m.live = { vehicles = { [g.id] = vs or {} }, waiting = {}, noDepot = {}, warnings = {}, freqs = { [700] = 272, [701] = 272 } }
+		m.aom = { state = state }
+		return opened, m, g
+	end
+	local PARAMS = { on = { [AOM] = { vehicle_aging = 2 } }, off = { [AOM] = { vehicle_aging = 1 } }, none = { x = {} } }
+	-- line 700: one past (21 years), one half way (10 years); line 701: one
+	-- with no lifespan; every row with its life as read when shown
+	local function lifeVehicles()
+		return {
+			{ kind = "bus", k = 1, name = "B1", occ = 10, entity = 61, age = "21 years",
+				life = { purchase = 0, lifespan = 20, age = "21 years", reached = true } },
+			{ kind = "bus", k = 1, name = "B2", occ = 10, entity = 62, age = "10 years",
+				life = { purchase = 0, lifespan = 20, age = "10 years", reached = false, share = "50%", left = "10 years" } },
+			{ kind = "bus", k = 2, name = "B3", occ = 10, entity = 63, age = "5 years",
+				life = { purchase = 0, lifespan = 0, age = "5 years", reached = false } },
+		}
+	end
+	-- the line rows of the first section as drawn, in order (those with a
+	-- direction's icon: a loop both ways' two)
+	local function lineRowsDrawn(opened)
+		local out = {}
+		for _, row in ipairs(cardRows(sectionsOf(react.render(ui.Planner{ town = 42, opened = opened }))[1])) do
+			local kids = row.params and row.params.layout and row.params.layout.params.children
+			if type(kids) == "table" and kids[1] and kids[1].params and kids[1].params.meta
+				and kids[1].params.meta.class == "bhp-lane-icon" then out[#out + 1] = kids end
+		end
+		return out
+	end
+
+	test("spec 11.67 (c): the vehicle list: on, the past one red with base's \"Lifetime Reached\", the half way one plain with its share, no lifespan \"Age\"; off and no AoM all plain with \"Age\" and the same texts", function()
+		for _, state in ipairs({ "on", "off", "none", "unknown" }) do
+			withEnv(PARAMS[state] or {}, function()
+				local opened, m, g = lifeScene(state ~= "unknown" and state or nil, lifeVehicles())
+				m.openVeh[g.id] = { [1] = true, [2] = true }
+				local tree = react.render(ui.Planner{ town = 42, opened = opened })
+				local r1, r2 = m.vehRowsDrawn[g.id .. ":1"].rows, m.vehRowsDrawn[g.id .. ":2"].rows
+				eq(#r1, 2)
+				eq(#r2, 1)
+				eq(r1[1].age, "21 years", state)
+				eq(r1[2].age, "10 years")
+				eq(r2[1].age, "5 years")
+				local function ageView(text)
+					local hits = find(tree, function(n) return n.widget == "TextView" and n.params and n.params.text == text end)
+					eq(#hits, 1, text)
+					return hits[1].params.meta
+				end
+				if state == "on" then
+					eq(r1[1].reached, true)
+					truthy(r1[1].ageClass:find("negative", 1, true), r1[1].ageClass)
+					eq(r1[1].ageTip, "Lifetime Reached")
+					eq(ageView("21 years").tooltip, "Lifetime Reached")
+					truthy(ageView("21 years").class:find("negative", 1, true))
+					eq(r1[2].reached, false)
+					truthy(not r1[2].ageClass:find("negative", 1, true), r1[2].ageClass)
+					eq(r1[2].ageTip, "50% of Lifetime (10 years Remaining)")
+					eq(ageView("10 years").tooltip, "50% of Lifetime (10 years Remaining)")
+					eq(r2[1].reached, false)
+					truthy(not r2[1].ageClass:find("negative", 1, true))
+					eq(r2[1].ageTip, "Age", "no lifespan")
+				else
+					for _, r in ipairs({ r1[1], r1[2], r2[1] }) do
+						eq(r.reached, false, state)
+						truthy(not r.ageClass:find("negative", 1, true), state .. " " .. r.ageClass)
+						eq(r.ageTip, "Age", state)
+					end
+					truthy(not ageView("21 years").class:find("negative", 1, true))
+					eq(ageView("21 years").tooltip, "Age")
+				end
+			end)
+		end
+		-- in Japanese: base's words as its translation has them
+		local m = { aom = { state = "on" } }
+		local saved = _G._
+		_G._ = function(k)
+			return ({ ["Lifetime Reached"] = "耐用期限に到達", ["{total} of Lifetime ({age} Remaining)"] = "耐用期限の{total}（残り{age}）",
+				Age = "年数" })[k] or k
+		end
+		local ok, err = pcall(function()
+			local vs = lifeVehicles()
+			eq(model.vehAge(m, vs[1]).tip, "耐用期限に到達")
+			eq(model.vehAge(m, vs[2]).tip, "耐用期限の50%（残り10 years）")
+			eq(model.vehAge(m, vs[3]).tip, "年数")
+			eq(model.vehAge({ aom = { state = "off" } }, vs[1]).tip, "年数")
+		end)
+		_G._ = saved
+		truthy(ok, tostring(err))
+		-- a row whose life has no share or left (their reads failed): "Age"
+		eq(model.vehAge(m, { age = "3 years", life = { lifespan = 20, reached = false } }).tip, "Age")
+		eq(model.vehAge(m, { age = "" }).text, "-")
+		eq(model.vehAge(m, nil).tip, "Age")
+	end)
+
+	test("spec 11.67 (e): the line row's alert: on, the row of the line with a past vehicle has base's alert, red, its count in the tooltip; the other row its empty place; off and no AoM none", function()
+		for _, state in ipairs({ "on", "off", "none" }) do
+			withEnv(PARAMS[state], function()
+				local opened, m, g = lifeScene(state, lifeVehicles())
+				local rows = lineRowsDrawn(opened)
+				eq(#rows, 2, state)
+				local lr = model.lineRows(m, g)
+				if state == "on" then
+					for i, kids in ipairs(rows) do
+						eq(kids[2].widget, "Component")
+						eq(kids[2].params.meta.class, "bhp-life", "the place after the direction")
+						eq(kids[3].widget, "Button", "the vehicles' button right after it")
+					end
+					local pics = find(rows[1][2], function(n) return n.widget == "ImageView" end)
+					eq(#pics, 1)
+					eq(pics[1].params.path, section.icon("alert"))
+					eq(pics[1].params.meta.class, "negative")
+					eq(rows[1][2].params.meta.tooltip, "BHP_SEC_TIP_LIFESPAN")
+					eq(#find(rows[2][2], function(n) return n.widget == "ImageView" end), 0, "the line with none")
+					eq(rows[2][2].params.meta.tooltip, nil)
+					eq(lr[1].lifespanReached, 1)
+					eq(lr[1].lifespanIcon, true)
+					eq(lr[2].lifespanReached, 0)
+					eq(lr[2].lifespanIcon, false)
+					eq(lr[1].lifespanSlot, true)
+					eq(lr[2].lifespanSlot, true)
+				else
+					for _, kids in ipairs(rows) do
+						eq(kids[2].widget, "Button", state .. ": something between the direction and the vehicles")
+					end
+					eq(#find(react.render(ui.Planner{ town = 42, opened = opened }), function(n) return n.params
+						and type(n.params.meta) == "table" and n.params.meta.class == "bhp-life" end), 0, state)
+					eq(lr[1].lifespanReached, nil)
+					eq(lr[1].lifespanSlot, nil)
+				end
+			end)
+		end
+		-- n in the tooltip, in Japanese the spec's words; the count of all
+		-- past ones of the line
+		withEnv(PARAMS.on, function()
+			local vs = lifeVehicles()
+			vs[#vs + 1] = { kind = "bus", k = 1, name = "B4", entity = 64, age = "30 years",
+				life = { purchase = 0, lifespan = 20, reached = true } }
+			langStrings("ja", function()
+				local opened, m, g = lifeScene("on", vs)
+				local rows = lineRowsDrawn(opened)
+				eq(rows[1][2].params.meta.tooltip, "耐用年数に達した車両：2")
+			end)
+			langStrings("en", function()
+				local opened = lifeScene("on", vs)
+				eq(lineRowsDrawn(opened)[1][2].params.meta.tooltip, "Vehicles that have reached their lifetime: 2")
+			end)
+		end)
+		-- every language has its text with {n}
+		local all = readStrings()
+		local n = 0
+		for lang, block in pairs(all) do
+			n = n + 1
+			local t = block.BHP_SEC_TIP_LIFESPAN
+			truthy(type(t) == "string" and t:find("{n}", 1, true), lang)
+		end
+		eq(n, 13)
+		eq(all.ja.BHP_SEC_TIP_LIFESPAN, "耐用年数に達した車両：{n}")
+		-- the stylesheet: the place 18 square either way, no colour of its own
+		local css = cssRules()
+		local life = assert(css["R::Component!bhp-life"])
+		eq(table.concat(life.minSize, ","), "18,18")
+		eq(table.concat(life.maxSize, ","), "18,18")
+		local img = assert(css["R::Component!bhp-life ImageView"])
+		eq(img.color, nil, "a colour over base's negative")
+		eq(section.LIFE_ICON + section.GAP_TIGHT, 22)
+	end)
+
+	test("spec 11.67 (f): the line row's estimate: on, every row 22 wider whether its alert shows or not (no vehicle too), so neither the rows' going below nor their buttons move; off and no AoM as before", function()
+		for _, lang in ipairs({ "en", "ja", "de" }) do
+			langStrings(lang, function()
+				for _, scale in ipairs({ "small", "medium", "large" }) do
+					local got = {}
+					for _, c in ipairs({ { "off", lifeVehicles() }, { "none", lifeVehicles() }, { nil, lifeVehicles() },
+						{ "on", lifeVehicles() }, { "on", {} }, { "on", { lifeVehicles()[1] } } }) do
+						withEnv(PARAMS[c[1]] or {}, function()
+							local opened, m, g = lifeScene(c[1], c[2])
+							m.fontScale = scale
+							react.render(ui.Planner{ town = 42, opened = opened })
+							got[#got + 1] = { m.valuesBelowDrawn[g.id], m.valuesWidthDrawn[g.id] }
+						end)
+					end
+					local tag = lang .. " " .. scale
+					eq(got[1][2], got[2][2], tag .. ": off and no AoM")
+					eq(got[1][2], got[3][2], tag .. ": not known and off")
+					eq(got[4][2], got[1][2] + 22, tag .. ": on is 22 wider")
+					eq(got[5][2], got[4][2], tag .. ": no vehicle, the same")
+					eq(got[6][2], got[4][2], tag .. ": only one row's alert, the same")
+					eq(got[5][1], got[4][1], tag .. ": below with the alert")
+					eq(got[6][1], got[4][1], tag .. ": below with one row's alert")
+					eq(section.lineRowWidth({ lifeSlot = true }, scale), section.lineRowWidth({}, scale) + 22, tag)
+				end
+			end)
+		end
+		-- a row whose values go below (ja large, 12 vehicles at 180 s: 438
+		-- with the place): the place stays on the buttons' line, the record's
+		-- button goes below, on both rows of the loop both ways
+		langStrings("ja", function()
+			withEnv(PARAMS.on, function()
+				local vs = lifeVehicles()
+				for i = 1, 10 do vs[#vs + 1] = { kind = "bus", k = 1, name = "B", entity = 70 + i, age = "1 year",
+					life = { lifespan = 20, reached = false } } end
+				local opened, m, g = lifeScene("on", vs)
+				m.live.freqs = { [700] = 180, [701] = 180 }
+				m.fontScale = "large"
+				local rows = lineRowsDrawn(opened)
+				eq(m.valuesBelowDrawn[g.id], true, "past the card")
+				eq(#rows, 2)
+				for i, kids in ipairs(rows) do
+					eq(#kids, 7, "row " .. i .. ": the buttons' line")
+					eq(kids[2].params.meta.class, "bhp-life")
+					eq(kids[3].widget, "Button")
+					eq(kids[7].params.meta.class, "bhp-spacer")
+				end
+				-- the values' lines: a spacer, the frequency and the record's button
+				local below = {}
+				for _, row in ipairs(cardRows(sectionsOf(react.render(ui.Planner{ town = 42, opened = opened }))[1])) do
+					if row.params and row.params.meta and tostring(row.params.meta.class):find("bhp-srow-values", 1, true) then
+						below[#below + 1] = row.params.layout.params.children
+					end
+				end
+				eq(#below, 2)
+				for _, kids in ipairs(below) do
+					eq(#kids, 3)
+					eq(kids[3].widget, "Button", "the record's button below")
+					eq(#find(kids, function(n) return n.params and type(n.params.meta) == "table"
+						and n.params.meta.class == "bhp-life" end), 0, "the place below")
+				end
+				m.fontScale = nil
+			end)
+		end)
+		-- every language and font: the buttons' half fits with the place,
+		-- a row past the card goes below as before; row1 and the name as
+		-- before
+		for _, lang in ipairs(testLangs()) do
+			local str = langStrings(lang)
+			for _, scale in ipairs({ "small", "medium", "large" }) do
+				local before = section.rowWidths(str, scale, agesOf(lang))
+				local w = section.rowWidths(str, scale, agesOf(lang), { lifeSlot = true })
+				local tag = lang .. " " .. scale
+				eq(w.lineRow, before.lineRow + 22, tag)
+				eq(w.lineButtons, before.lineButtons + 22, tag)
+				eq(w.lineValues, before.lineValues, tag)
+				truthy(w.lineButtons <= section.INNER, tag .. " lineButtons " .. w.lineButtons)
+				truthy(w.lineValues <= section.INNER, tag .. " lineValues " .. w.lineValues)
+				eq(w.row1, before.row1, tag .. " row1")
+				eq(w.row3, before.row3, tag .. " row3")
+				eq(w.vehRow, before.vehRow, tag .. " vehRow")
+				local p = { laneIcon = "lane_cw", lane = str.BHP_SEC_DIR_CW, vehicles = "99",
+					headway = (str.BHP_SEC_FREQ:gsub("{n}", section.FREQ_MAX)), occ = "100%" }
+				local q = { lifeSlot = true }
+				for k, v in pairs(p) do q[k] = v end
+				local wide = section.lineRowWidth(q, scale)
+				eq((section.lineValuesWrap({ q }, scale)), wide > section.INNER, tag)
+			end
+		end
+	end)
+
+	test("spec 11.67 (g): the live read: the vehicles read with their lifespan only while shown; the read's mark changes with a line's count past it and with the condition; a failed read logged once a read", function()
+		reset()
+		local opened = ui.prepare(42)
+		local m = assert(opened.m)
+		local g = m.state.groups[1]
+		g.built, g.lines = planMod.signature(m.state, g), { 700 }
+		alive[700] = true
+		local keepLV, keepLog, keepLF = fakeRead.lineVehicles, fakeRead.log, fakeRead.lifeFailures
+		local asked, past, logs = {}, 1, {}
+		fakeRead.lineVehicles = function(line, life)
+			asked[#asked + 1] = life == true
+			local out = {}
+			for i = 1, 3 do
+				out[i] = { entity = 60 + i, name = "B", passengers = 1, capacity = 4, kind = "bus", age = "x",
+					life = life and { lifespan = 20, reached = i <= past } or nil }
+			end
+			return out
+		end
+		fakeRead.log = function(key, msg, level, data) logs[#logs + 1] = { key = key, level = level, data = data } end
+		local ok, err = pcall(function()
+			local sig
+			withEnv(PARAMS.none, function() sig = model.refreshLive(m) end)
+			eq(asked[#asked], false, "asked with no AoM")
+			eq(model.lifespanOn(m), false)
+			local s1
+			withEnv(PARAMS.on, function() s1 = model.refreshLive(m) end)
+			eq(asked[#asked], true)
+			eq(model.lifespanOn(m), true)
+			truthy(s1 ~= sig, "the condition is not in the mark")
+			eq(model.lineRows(m, g)[1].lifespanReached, 1)
+			local s2
+			withEnv(PARAMS.on, function() s2 = model.refreshLive(m) end)
+			eq(s2, s1, "the same read")
+			past = 2
+			local s3
+			withEnv(PARAMS.on, function() s3 = model.refreshLive(m) end)
+			truthy(s3 ~= s2, "a line's count past its lifespan is not in the mark")
+			eq(model.lineRows(m, g)[1].lifespanReached, 2)
+			local s4
+			withEnv(PARAMS.off, function() s4 = model.refreshLive(m) end)
+			truthy(s4 ~= s3)
+			eq(model.lineRows(m, g)[1].lifespanReached, nil)
+			-- the failures of a read: one warn with their count
+			fakeRead.lifeFailures = function() return { n = 2, first = { vehicle = 61, why = "error: x" } } end
+			logs = {}
+			withEnv(PARAMS.on, function() model.refreshLive(m) end)
+			local hits = {}
+			for _, l in ipairs(logs) do if l.key == "vehlife" then hits[#hits + 1] = l end end
+			eq(#hits, 1)
+			eq(hits[1].level, "warn")
+			eq(hits[1].data.n, 2)
+			fakeRead.lifeFailures = function() return { n = 0 } end
+			logs = {}
+			withEnv(PARAMS.on, function() model.refreshLive(m) end)
+			for _, l in ipairs(logs) do truthy(l.key ~= "vehlife", "logged with none") end
+		end)
+		fakeRead.lineVehicles, fakeRead.log, fakeRead.lifeFailures = keepLV, keepLog, keepLF
+		truthy(ok, tostring(err))
+	end)
+
+	test("spec 11.67 (h): state: aom (state, source, raw, present, aging), lineRows[] lifespanSlot, lifespanReached, lifespanIcon, lifespanTip, vehicleRows' reached, ageClass, ageTip", function()
+		withEnv(PARAMS.on, function()
+			withMounted(function()
+				local bridge = require(P .. "e2e_bridge.lua")
+				local proto = require(P .. "e2e_proto.lua")
+				local opened = lifeScene("on", lifeVehicles())
+				react.render(ui.Planner{ town = 42, opened = opened })
+				local pm = assert(bridge.planner and bridge.planner.m)
+				local g = pm.state.groups[1]
+				pm.live, pm.aom = opened.m.live, { state = "on", source = "params", raw = 2, present = true, aging = true }
+				pm.openVeh[g.id] = { [1] = true }
+				react.render(ui.Planner{ town = 42, opened = bridge.planner })
+				local snap = bridge.snapshot()
+				local rows = snap.lineRows[tostring(g.id)]
+				eq(rows[1].lifespanSlot, true)
+				eq(rows[1].lifespanReached, 1)
+				eq(rows[1].lifespanIcon, true)
+				eq(rows[1].lifespanTip, "BHP_SEC_TIP_LIFESPAN")
+				eq(rows[2].lifespanReached, 0)
+				eq(rows[2].lifespanIcon, false)
+				-- the vehicles past it, by entity (only with one or more)
+				eq(table.concat(rows[1].lifespanVehicles, ","), "61")
+				eq(rows[2].lifespanVehicles, nil)
+				eq(snap.aom.state, "on")
+				eq(snap.aom.source, "params")
+				local st = proto.state({ town = 42, plan = pm.state, ui = snap })
+				eq(st.aom.state, "on")
+				eq(st.aom.raw, 2)
+				eq(st.aom.present, true)
+				eq(st.aom.aging, true)
+				local sg
+				for _, x in ipairs(st.groups) do if x.id == g.id then sg = x end end
+				eq(sg.lineRows[1].lifespanReached, 1)
+				eq(sg.lineRows[1].lifespanIcon, true)
+				eq(sg.lineRows[2].lifespanIcon, false)
+				eq(table.concat(sg.lineRows[1].lifespanVehicles, ","), "61")
+				eq(sg.lineRows[2].lifespanVehicles, nil)
+				local vr = st.vehicleRows and st.vehicleRows[g.id .. ":1"]
+				truthy(vr, "state.vehicleRows")
+				eq(vr.rows[1].reached, true)
+				truthy(vr.rows[1].ageClass:find("negative", 1, true))
+				eq(vr.rows[1].ageTip, "Lifetime Reached")
+				eq(vr.rows[1].purchase, 0, "what reached was worked out from")
+				eq(vr.rows[1].lifespan, 20)
+				eq(vr.rows[2].reached, false)
+				eq(vr.rows[2].ageTip, "50% of Lifetime (10 years Remaining)")
+				-- no AoM: the keys of the rows absent, aom says none
+				pm.aom = { state = "none", source = "params", present = false, aging = false }
+				snap = bridge.snapshot()
+				eq(snap.lineRows[tostring(g.id)][1].lifespanSlot, nil)
+				eq(snap.lineRows[tostring(g.id)][1].lifespanReached, nil)
+				eq(snap.lineRows[tostring(g.id)][1].lifespanVehicles, nil)
+				eq(proto.state({ town = 42, plan = pm.state, ui = snap }).aom.present, false)
+			end)
+		end)
+	end)
+end)()
+
+------------------------------------------------------------------------
+-- spec 11.68: the planner button of base's line, vehicle and station
+-- windows (bhp_jump_*.res.lua, bhp_jump.script.lua, jump.lua)
+------------------------------------------------------------------------
+;(function()
+local jump = require(P .. "jump.lua")
+local trace = require(P .. "trace.lua")
+local realJumpEnv = {}
+for k, v in pairs(jump.env) do realJumpEnv[k] = v end
+local function restoreJump()
+	jump.env = {}
+	for k, v in pairs(realJumpEnv) do jump.env[k] = v end
+	jump.reset()
+end
+local function jguarded(name, fn)
+	test(name, function()
+		local ok, err = pcall(fn)
+		restoreJump()
+		truthy(ok, err)
+	end)
+end
+local function falsy(v, msg) truthy(not v, msg) end
+
+-- A made-up game for jump.shows. Stations are their group + 200; towns
+-- by station (w.towns: a number, nil: none, "raise": getTown raises).
+-- lines[id] = { owner, pax (false: cargo only), groups = { station
+-- groups }, veh = { vehicles } }; vehicles[id] = { line (nil: none),
+-- carrier }; groups[id] = { owner, buses, trains, stations }.
+local function fakeWorld()
+	local w = { editor = false, player = 1, logs = {}, modes = {} }
+	local function st(g) return g + 200 end
+	w.towns = { [st(310)] = 42, [st(311)] = 42, [st(312)] = 42, [st(313)] = 42, [st(300)] = 42, [st(330)] = 42,
+		[st(340)] = 42, [st(320)] = 43, [st(350)] = -1 }
+	w.lines = {
+		[700] = { owner = 1, groups = { 310, 311, 312 }, veh = { 9001 } },
+		[701] = { owner = 1, groups = { 310, 312 }, veh = { 9002 } },
+		[702] = { owner = 1, pax = false, groups = { 310, 311 }, veh = { 9004 } },
+		[703] = { owner = 1, groups = { 310, 311 }, veh = { 9003 } },
+		[704] = { owner = 1, groups = { 310, 320 }, veh = { 9005 } },
+		[705] = { owner = 1, groups = {}, veh = {} },
+		[706] = { owner = 2, groups = { 310, 311 }, veh = { 9006 } },
+		[707] = { owner = 1, groups = { 310, 311 }, veh = {} },
+		[708] = { owner = 1, groups = { 312, 313 }, veh = {} },
+		[709] = { owner = 1, groups = { 310, 360 }, veh = { 9007 } },
+		[720] = { owner = 1, groups = { 310, 311, 312 }, veh = { 9020 } },
+		[721] = { owner = 1, groups = { 310, 312, 311 }, veh = { 9021 } },
+		[730] = { owner = 1, groups = { 311, 313 }, veh = { 9030 } },
+	}
+	w.vehicles = { [9001] = { line = 700 }, [9002] = { line = 701, carrier = "tram" }, [9003] = { line = 703, carrier = "other" },
+		[9004] = { line = 702 }, [9005] = { line = 704 }, [9006] = { line = 706 }, [9007] = { line = 709 },
+		[9010] = { line = nil }, [9020] = { line = 720 }, [9021] = { line = 721 }, [9030] = { line = 730 } }
+	w.groups = {
+		[300] = { owner = 1, buses = true }, [310] = { owner = 1, buses = true }, [311] = { owner = 1, buses = true },
+		[312] = { owner = 1, buses = true }, [313] = { owner = 1, buses = true },
+		[320] = { owner = 1, buses = true },
+		-- a bus station, a train station with a bus stop's modes, a stop
+		-- off the towns, a stop whose town is not read, a ship's
+		[330] = { owner = 1, buses = true }, [340] = { owner = 1, buses = true, trains = true },
+		[350] = { owner = 1, buses = true }, [360] = { owner = 1, buses = true }, [370] = { owner = 1, buses = false },
+	}
+	-- the stops of 707 take buses; 708's take neither (no road stop)
+	w.modes = { [310] = { bus = true, tram = false }, [311] = { bus = true, tram = false },
+		[312] = { bus = false, tram = false }, [313] = { bus = false, tram = false } }
+	local e = jump.env
+	e.isMapEditor = function() return w.editor end
+	e.editorShown = function() return w.editor end
+	e.player = function() return w.player end
+	e.owner = function(x)
+		if w.lines[x] then return w.lines[x].owner end
+		if w.groups[x] then return w.groups[x].owner end
+		return nil
+	end
+	e.isLine = function(x) return w.lines[x] ~= nil end
+	e.lineStops = function(l)
+		local L = assert(w.lines[l], "no LINE component")
+		local out = {}
+		for i, g in ipairs(L.groups) do out[i] = { group = g, station = st(g), index = 0, terminal = 0 } end
+		return out
+	end
+	e.lineVehicles = function(l) return w.lines[l] and w.lines[l].veh or {} end
+	e.carrier = function(v) return w.vehicles[v] and w.vehicles[v].carrier or "bus" end
+	e.passengers = function(l) return w.lines[l].pax ~= false end
+	e.stopModes = function(g) return w.modes[g] or {} end
+	e.vehicleLine = function(v)
+		local x = w.vehicles[v]
+		if not x then return false end
+		return x.line
+	end
+	e.groupStations = function(g)
+		if not w.groups[g] then return nil end
+		return w.groups[g].stations or { st(g) }
+	end
+	e.takesBuses = function(g) return w.groups[g].buses == true end
+	e.takesTrains = function(g) return w.groups[g].trains == true end
+	e.getTown = function(station)
+		if w.noGetTown then error("stationSystem.getTown is not there") end
+		local t = w.towns[station]
+		if t == "raise" then error("std::exception") end
+		return t
+	end
+	e.log = function(key, msg, level, data) w.logs[#w.logs + 1] = { key = key, msg = msg, level = level, data = data } end
+	e.wallTime = function() return 5000 end
+	jump.reset()
+	return w
+end
+
+local function shows(kind, entity) return jump.shows(kind, entity) end
+
+jguarded("spec 11.68 (a) shows: bus and tram passenger lines of one town are shown with their town; cargo, rail, two towns, no stops, another's are not", function()
+	local w = fakeWorld()
+	local r = shows("line", 700)
+	eq(r.show, true); eq(r.town, 42); eq(r.why, nil)
+	r = shows("line", 701)
+	eq(r.show, true, "a tram line"); eq(r.town, 42)
+	for _, c in ipairs({ { 702, "cargo only" }, { 703, "not buses or trams" }, { 704, "stops in two towns" },
+		{ 705, "no stops" }, { 706, "not the player's" } }) do
+		r = shows("line", c[1])
+		eq(r.show, false, tostring(c[1])); eq(r.town, nil); eq(r.why, c[2], tostring(c[1]))
+	end
+	-- no vehicles yet: by what its stops take, as the planner reads its lines
+	eq(shows("line", 707).show, true, "an empty line of road stops")
+	eq(shows("line", 708).why, "not buses or trams", "an empty line whose stops take neither")
+	-- a stop whose town is not read
+	r = shows("line", 709)
+	eq(r.show, false); truthy(r.why:find("a stop's town", 1, true), r.why)
+	eq(#w.logs, 0, "no log line for an answer")
+end)
+
+jguarded("spec 11.68 (a) shows: a vehicle is its line's answer; a vehicle with no line or no vehicle is not shown", function()
+	fakeWorld()
+	local r = shows("vehicle", 9001)
+	eq(r.show, true); eq(r.town, 42); eq(r.line, 700)
+	r = shows("vehicle", 9002)
+	eq(r.show, true); eq(r.line, 701)
+	for _, v in ipairs({ 9003, 9004, 9005, 9006 }) do
+		local lr = shows("line", fakeWorld().vehicles[v].line)
+		r = shows("vehicle", v)
+		eq(r.show, false, tostring(v)); eq(r.why, lr.why, "the line's answer: " .. tostring(v))
+	end
+	r = shows("vehicle", 9010)
+	eq(r.show, false); eq(r.why, "no line"); eq(r.line, nil)
+	r = shows("vehicle", 4242)
+	eq(r.show, false); eq(r.why, "not a vehicle")
+end)
+
+jguarded("spec 11.68 (a) shows: a street stop and a bus station in a town are shown; a train station, off the towns, no buses, no station are not", function()
+	local w = fakeWorld()
+	local r = shows("station", 310)
+	eq(r.show, true); eq(r.town, 42)
+	r = shows("station", 330)
+	eq(r.show, true, "a bus station"); eq(r.town, 42)
+	eq(shows("station", 340).why, "a train station")
+	eq(shows("station", 350).why, "no town", "a stop off the towns (getTown below 0)")
+	eq(shows("station", 360).why, "no town", "no town read for its station")
+	eq(shows("station", 370).why, "no buses stop")
+	eq(shows("station", 4242).why, "not a station")
+	-- another player's stop
+	w.groups[311].owner = 2
+	eq(shows("station", 311).why, "not the player's")
+	-- the town of a later station when the first has none
+	w.groups[312].stations = { 9999, 512 }
+	r = shows("station", 312)
+	eq(r.show, true); eq(r.town, 42)
+end)
+
+jguarded("spec 11.68 (a) shows: the map editor shows none; getTown missing, raising or nil, an entity not there: not shown, no error", function()
+	local w = fakeWorld()
+	w.editor = true
+	for _, c in ipairs({ { "line", 700 }, { "vehicle", 9001 }, { "station", 310 } }) do
+		local r = shows(c[1], c[2])
+		eq(r.show, false, c[1]); eq(r.why, "map editor", c[1])
+	end
+	w.editor = false
+	w.noGetTown = true
+	local r = shows("line", 700)
+	eq(r.show, false); truthy(r.why:find("getTown failed", 1, true), r.why)
+	r = shows("station", 310)
+	eq(r.show, false); truthy(r.why:find("getTown failed", 1, true), r.why)
+	w.noGetTown = false
+	w.towns[510] = "raise"
+	eq(shows("station", 310).show, false)
+	w.towns[510] = nil
+	eq(shows("station", 310).why, "no town")
+	-- an entity not there, no entity, another kind: no button, no error
+	eq(shows("line", 4242).why, "not a line")
+	eq(shows("line", nil).why, "no entity")
+	eq(shows("line", -1).why, "no entity")
+	eq(shows("depot", 700).why, "not a kind")
+	-- a read that raises: no button, why says it
+	jump.env.lineVehicles = function() error("boom") end
+	r = shows("line", 700)
+	eq(r.show, false); truthy(r.why:find("failed: ", 1, true) and r.why:find("boom", 1, true), r.why)
+	eq(r.town, nil)
+end)
+
+------------------------------------------------------------------------
+-- (b) focusFor on the made-up town's model: a loop both ways (720, 721:
+-- group 0), an out-and-back 730 (311, 313: group 1), a line off the town
+-- (740: skipped), the old stop 300 of no group
+------------------------------------------------------------------------
+local TOWN = { [300] = true, [200] = true, [310] = true, [311] = true, [312] = true, [313] = true }
+local STOPS = { { entity = 310, x = 480, y = 500 }, { entity = 311, x = 700, y = 500 }, { entity = 312, x = 700, y = 700 },
+	{ entity = 313, x = 900, y = 500 } }
+local function jumpLines()
+	return { [720] = { groups = { 310, 311, 312 }, veh = { bus = 1, tram = 0, other = 0 } },
+		[721] = { groups = { 310, 312, 311 }, veh = { bus = 1, tram = 0, other = 0 } },
+		[730] = { groups = { 311, 313 }, veh = { bus = 1, tram = 0, other = 0 } },
+		[740] = { groups = { 310, 999 }, veh = { bus = 1, tram = 0, other = 0 } } }
+end
+local function withJumpTown(fn, lines)
+	for _, l in ipairs({ 720, 721, 730, 740 }) do alive[l] = true end
+	withLines(lines or jumpLines(), fn, STOPS, TOWN)
+end
+local function groupWith(m, line)
+	for _, g in ipairs(m.state.groups) do
+		for k, l in ipairs(g.lines or {}) do if l == line then return g, k end end
+	end
+end
+
+jguarded("spec 11.68 (b) focusFor: a line its group (a loop's second line k = 2), a vehicle its group and that line's list, a stop its lowest group and the stop list", function()
+	reset()
+	fakeWorld()
+	withJumpTown(function()
+		local m = assert(model.open(42))
+		local g0, k1 = groupWith(m, 720)
+		local g0b, k2 = groupWith(m, 721)
+		local g1 = groupWith(m, 730)
+		truthy(g0 and g1, "the groups were read")
+		-- (line 1 is the one that runs clockwise: 721 here)
+		eq(g0, g0b, "the loop both ways is one group"); eq(k1, 2); eq(k2, 1)
+		truthy(g0.id < g1.id)
+		local f = jump.focusFor(m, "line", 720)
+		eq(f.group, g0.id); eq(f.k, 2); eq(f.list, nil); eq(f.why, nil)
+		eq(jump.focusFor(m, "line", 721).k, 1)
+		f = jump.focusFor(m, "line", 730)
+		eq(f.group, g1.id); eq(f.k, 1)
+		-- a vehicle: its line (shows gives it) and that row's list
+		f = jump.focusFor(m, "vehicle", 9020, 720)
+		eq(f.group, g0.id); eq(f.list, "vehicles"); eq(f.k, 2); eq(f.vehK, 2)
+		-- a stop of two groups (311: the loop and 730): the lower number
+		local s311 = planMod.stop(m.state, "g311")
+		local in311 = planMod.groupsOf(m.state, s311)
+		eq(#in311, 2, "311 is in both groups")
+		f = jump.focusFor(m, "station", 311)
+		eq(f.group, math.min(in311[1], in311[2])); eq(f.group, g0.id); eq(f.list, "stops"); eq(f.why, nil)
+		f = jump.focusFor(m, "station", 313)
+		eq(f.group, g1.id); eq(f.list, "stops")
+		-- what knows says of each
+		truthy(jump.knows(m, "line", 721)); truthy(jump.knows(m, "vehicle", 9030, 730))
+		truthy(jump.knows(m, "line", 740), "a line read and skipped is known")
+		truthy(jump.knows(m, "station", 313)); truthy(jump.knows(m, "station", 300))
+		falsy(jump.knows(m, "line", 750)); falsy(jump.knows(m, "station", 314))
+	end)
+end)
+
+jguarded("spec 11.68 (b) focusFor: the hub, a stop of no group, a line of no group, a stop not in the plan: the first group, no list, why kept", function()
+	reset()
+	fakeWorld()
+	withJumpTown(function()
+		local m = assert(model.open(42))
+		local first = m.state.groups[1].id
+		local f = jump.focusFor(m, "station", 300)
+		eq(f.group, first); eq(f.list, nil); eq(f.why, "in no group")
+		f = jump.focusFor(m, "line", 740)
+		eq(f.group, first); eq(f.list, nil); truthy(f.why:find("no group", 1, true), f.why)
+		eq(f.why, "no group: " .. tostring(m.readSkipped[740]))
+		f = jump.focusFor(m, "vehicle", 9999, 750)
+		eq(f.group, first); eq(f.list, nil); eq(f.why, "no group")
+		f = jump.focusFor(m, "station", 314)
+		eq(f.group, first); eq(f.why, "not a stop of the plan")
+		-- the hub: 313 made the hub (a stop)
+		m.state.hub = { kind = "stop", id = planMod.stop(m.state, "g313").id }
+		f = jump.focusFor(m, "station", 313)
+		eq(f.group, first); eq(f.list, nil); eq(f.why, "the hub")
+	end)
+end)
+
+------------------------------------------------------------------------
+-- (c) the press, through the real ui.lua and bridge
+------------------------------------------------------------------------
+local function realJump(w)
+	reset()
+	bridge.reset()
+	local ui = require(P .. "ui.lua").get()
+	if ui.current() then ui.close() end
+	local wins, fronts = {}, { n = 0 }
+	local api_ = {
+		removeAllWindows = function() end,
+		addSingletonWindow = function(_, params) wins[#wins + 1] = params end,
+		moveSingletonWindowToFront = function() fronts.n = fronts.n + 1 end,
+	}
+	local gc = { windowContainer = { get = function() return { getApi = function() return api_ end } end } }
+	return ui, gc, wins, fronts
+end
+-- the planner drawn (the bridge knows it as shown)
+local function draw(ui) return react.render(ui.Window({})) end
+
+jguarded("spec 11.68 (c) press: closed opens on the lines tab with the group, its list and the scroll asked; the town window's open is as before (d)", function()
+	local w = fakeWorld()
+	withJumpTown(function()
+		local ui, gc, wins, fronts = realJump(w)
+		local r = jump.press("vehicle", 9020, gc)
+		eq(r.action, "open"); eq(r.town, 42); eq(r.line, 720)
+		local m = assert(ui.current().opened.m)
+		local g0 = groupWith(m, 720)
+		eq(m.tab, "lines"); eq(m.state.current, g0.id)
+		eq(r.group, g0.id); eq(r.list, "vehicles"); eq(r.k, 2)
+		truthy(controls.vehiclesOpen(m, g0.id, 2), "the line's vehicle list")
+		eq(m.scrollTo.group, g0.id, "the scroll to the group asked")
+		eq(#wins, 1)
+		draw(ui)
+		eq(jump.last, r)
+		local tr = trace.read({ kind = "jump.press", n = 1 })
+		eq(tr.entries[1].data.action, "open")
+		eq(#w.logs, 0)
+		-- (d) the town window's button (and the game bar's): ui.open with no
+		-- front, the stops tab and the first group, as before
+		ui.open(gc, 42)
+		local m2 = assert(ui.current().opened.m)
+		truthy(m2 ~= m, "read again")
+		eq(m2.tab, "stops"); eq(m2.state.current, m2.state.groups[1].id)
+		eq(next(m2.openVeh), nil); eq(next(m2.openStops), nil)
+	end)
+end)
+
+jguarded("spec 11.68 (c) press: the same town is not read again: Undo, the changes and the other open lists stay; an open list stays open; to the front", function()
+	local w = fakeWorld()
+	withJumpTown(function()
+		local ui, gc, _, fronts = realJump(w)
+		jump.press("line", 720, gc)
+		draw(ui)
+		local m = assert(ui.current().opened.m)
+		local g0, g1 = groupWith(m, 720), groupWith(m, 730)
+		-- a change of the plan (an Undo step), and the loop's stop list open
+		m.openStops[g0.id] = true
+		truthy(model.setKind(m, g1.id, "loop1") or true)
+		local undo = controls.canUndo(m)
+		local hist = m.history
+		local front0 = fronts.n
+		local r = jump.press("vehicle", 9030, gc)
+		eq(r.action, "refocus"); eq(r.group, g1.id); eq(r.list, "vehicles")
+		truthy(ui.current().opened.m == m, "the same model: not read again")
+		eq(m.history, hist); eq(controls.canUndo(m), undo)
+		eq(m.state.current, g1.id); eq(m.tab, "lines")
+		eq(m.openStops[g0.id], true, "the other open list stays")
+		truthy(controls.vehiclesOpen(m, g1.id, 1))
+		eq(fronts.n, front0 + 1, "brought to the front")
+		-- a stop's list already open stays open (no toggle)
+		r = jump.press("station", 313, gc)
+		eq(r.action, "refocus"); eq(r.list, "stops")
+		eq(m.openStops[g1.id], true)
+		r = jump.press("station", 313, gc)
+		eq(m.openStops[g1.id], true, "a second press closed the list")
+		-- a known stop of no group: the lines tab, the first group, no read
+		m.tab = "stops"
+		r = jump.press("station", 300, gc)
+		eq(r.action, "refocus"); eq(r.why, "in no group"); eq(m.tab, "lines")
+		eq(m.state.current, m.state.groups[1].id)
+		truthy(ui.current().opened.m == m)
+		eq(#w.logs, 0)
+	end)
+end)
+
+jguarded("spec 11.68 (c) press: a line made after the open is read again (reload) and chosen; one not found after it is not read again on the next press", function()
+	local w = fakeWorld()
+	local lines = jumpLines()
+	w.lines[750] = { owner = 1, groups = { 312, 313 }, veh = { 9050 } }
+	w.vehicles[9050] = { line = 750 }
+	w.lines[751] = { owner = 1, groups = { 312, 313 }, veh = { 9051 } }
+	withJumpTown(function()
+		local ui, gc = realJump(w)
+		jump.press("line", 720, gc)
+		draw(ui)
+		local m = ui.current().opened.m
+		-- 750 made in the game now: the planner's groups do not have it
+		lines[750] = { groups = { 312, 313 }, veh = { bus = 1, tram = 0, other = 0 } }
+		alive[750] = true
+		local r = jump.press("vehicle", 9050, gc)
+		eq(r.action, "reload"); eq(r.from, 42)
+		local m2 = ui.current().opened.m
+		truthy(m2 ~= m, "read again")
+		draw(ui)
+		local g = groupWith(m2, 750)
+		truthy(g, "the new line is a group now")
+		eq(m2.state.current, g.id); eq(r.list, "vehicles"); eq(m2.tab, "lines")
+		eq(r.missing, nil)
+		-- 751 is not in the game's lines the planner reads: read once, (4)
+		r = jump.press("line", 751, gc)
+		eq(r.action, "reload"); eq(r.missing, true); eq(r.why, "no group")
+		local m3 = ui.current().opened.m
+		draw(ui)
+		r = jump.press("line", 751, gc)
+		eq(r.action, "refocus", "the second press read again")
+		truthy(ui.current().opened.m == m3)
+		alive[750] = nil
+	end, lines)
+end)
+
+jguarded("spec 11.68 (c) press: open on another town switches; busy reads again as the town window does; no button: nothing", function()
+	local w = fakeWorld()
+	withJumpTown(function()
+		local ui, gc = realJump(w)
+		-- the planner on 43 (no buildings in the made-up game: its error)
+		ui.open(gc, 43)
+		draw(ui)
+		local r = jump.press("line", 720, gc)
+		eq(r.action, "switch"); eq(r.from, 43); eq(ui.current().town, 42)
+		draw(ui)
+		local m = ui.current().opened.m
+		-- a build running: read again, as the town window's button
+		m.busy = true
+		r = jump.press("line", 720, gc)
+		eq(r.action, "reload"); eq(r.busy, true)
+		truthy(ui.current().opened.m ~= m)
+		-- no button for it now: nothing opened
+		local cur = ui.current()
+		r = jump.press("line", 702, gc)
+		eq(r.action, "none"); eq(r.why, "cargo only")
+		eq(ui.current(), cur)
+		-- an open that fails: one error line
+		local keep = ui.open
+		ui.open = function() error("open broke") end
+		ui.close()
+		r = jump.press("line", 720, gc)
+		ui.open = keep
+		eq(r.action, "failed"); truthy(r.why:find("open broke", 1, true), r.why)
+		eq(#w.logs, 1); eq(w.logs[1].level, "error"); eq(w.logs[1].key, "jump.open")
+	end)
+end)
+
+------------------------------------------------------------------------
+-- (c2) the plugin: read in a join, again each step timer; drawn again
+-- only when the answer changes
+------------------------------------------------------------------------
+local function loadJumpScript()
+	local f = assert(loadfile(root .. "/content/gui/bhp_jump.script.lua"))
+	local env = setmetatable({}, { __index = _G })
+	setfenv(f, env)
+	f()
+	return env.data()
+end
+local function buttonsOf(tree)
+	return find(tree, function(n) return n.widget == "Button" end)
+end
+
+jguarded("spec 11.68 (c2) plugin: a vehicle given a line gets the button, a line run into another town loses it; the same answer sets nothing and writes nothing", function()
+	local w = fakeWorld()
+	withMounted(function()
+		joins = {}
+		local mod = loadJumpScript()
+		truthy(mod.LinePlugin and mod.VehiclePlugin and mod.StationPlugin, "the three plugins")
+		local node = mod.VehiclePlugin({ entityId = 9010, gameCtx = {} })
+		local tree = react.render(node)
+		eq(#buttonsOf(tree), 0, "nothing before the first read")
+		eq(#joins, 1, "the first read asked once")
+		local seq0 = trace.read({ n = 1 }).seq
+		runJoins()
+		tree = react.render(node)
+		eq(#buttonsOf(tree), 0, "a vehicle with no line")
+		local box = mounted["BhpJumpVehicle#1"]
+		local before = box.v
+		-- the step timer asks again; two steps before the join: one join
+		node.hooks.steps[1]()
+		node.hooks.steps[1]()
+		eq(#joins, 1, "one join a read")
+		runJoins()
+		truthy(box.v == before, "the same answer set the state again")
+		eq(#trace.read({ kind = "jump.shows", after = seq0 }).entries, 1, "one record line for the first answer only")
+		-- given a line: shown at the next read
+		w.vehicles[9010].line = 700
+		node.hooks.steps[1]()
+		runJoins()
+		tree = react.render(node)
+		local b = buttonsOf(tree)
+		eq(#b, 1)
+		eq(b[1].params.meta.id, jump.buttonId("vehicle", 9010))
+		eq(b[1].params.meta.class, "primary")
+		local img = find(b[1], function(n) return n.widget == "ImageView" end)
+		eq(#img, 1); eq(img[1].params.path, jump.ICON)
+		local txt = find(b[1], function(n) return n.widget == "TextView" end)
+		eq(#txt, 1); truthy(tostring(txt[1].params.text):find("BHP_OPEN", 1, true))
+		-- its line runs into another town: gone at the next read
+		w.lines[700].groups = { 310, 320 }
+		node.hooks.steps[1]()
+		runJoins()
+		eq(#buttonsOf(react.render(node)), 0)
+		local entries = trace.read({ kind = "jump.shows", after = seq0, n = 10 }).entries
+		eq(#entries, 3, "a record line for each change only")
+		-- jumpshow's drawn record
+		local d = jump.drawnList()[1]
+		eq(d.kind, "vehicle"); eq(d.entity, 9010); eq(d.show, false); eq(d.reads, 4)
+	end)
+end)
+
+jguarded("spec 11.68 (c2) plugin: a click is jump.press with the window's gameCtx; the condition is false in the map editor; a failure is an empty layout", function()
+	local w = fakeWorld()
+	withMounted(function()
+		joins = {}
+		local mod = loadJumpScript()
+		local pressed = nil
+		local keep = jump.press
+		jump.press = function(kind, entity, gc) pressed = { kind, entity, gc } end
+		local gc = { windowContainer = true }
+		local node = mod.LinePlugin({ entityId = 700, gameCtx = gc })
+		react.render(node)
+		runJoins()
+		local b = buttonsOf(react.render(node))
+		eq(#b, 1)
+		b[1].params.onClick()
+		jump.press = keep
+		eq(pressed[1], "line"); eq(pressed[2], 700); eq(pressed[3], gc)
+		eq(mod.condition({}), true)
+		w.editor = true
+		eq(mod.condition({}), false)
+		w.editor = false
+		-- a station: its own plugin
+		node = mod.StationPlugin({ entityId = 330, gameCtx = gc })
+		react.render(node)
+		runJoins()
+		eq(#buttonsOf(react.render(node)), 1)
+		-- a read that fails: no button, an empty layout at the root
+		jump.env.groupStations = function() error("boom") end
+		node.hooks.steps[1]()
+		runJoins()
+		local out = react.render(node)
+		eq(#buttonsOf(out), 0)
+	end)
+end)
+
+-- The three windows are opened in a player's game all the time: they must
+-- not poll the remote probe's requests (only the town window section and
+-- the planner do). Their drawn record is still read through those hosts.
+jguarded("spec 11.68 plugin: the three windows do not host the e2e bridge; jumpshow's drawn is read through the town window or the planner", function()
+	local w = fakeWorld()
+	local hosted, polled = 0, 0
+	local savedHost, savedPoll = bridge.host, bridge.poll
+	bridge.host = function(...)
+		hosted = hosted + 1
+		return savedHost(...)
+	end
+	bridge.poll = function(...)
+		polled = polled + 1
+		return savedPoll(...)
+	end
+	local ok, err = pcall(withMounted, function()
+		joins = {}
+		local mod = loadJumpScript()
+		local nodes = {
+			mod.LinePlugin({ entityId = 700, gameCtx = {} }),
+			mod.VehiclePlugin({ entityId = 9001, gameCtx = {} }),
+			mod.StationPlugin({ entityId = 330, gameCtx = {} }),
+		}
+		for _, node in ipairs(nodes) do react.render(node) end
+		runJoins()
+		for _, node in ipairs(nodes) do
+			react.render(node)
+			eq(#node.hooks.steps, 1, node.__recipe.name .. ": only the button's own read")
+			for _, s in ipairs(node.hooks.steps) do s() end
+		end
+		runJoins()
+		eq(hosted, 0, "a window plugin hosted the bridge")
+		eq(polled, 0, "a window plugin polled the bridge")
+	end)
+	bridge.host, bridge.poll = savedHost, savedPoll
+	truthy(ok, err)
+	-- the drawn record, through the bridge a town window or the planner hosts
+	freshBridge()
+	local r = assert(call(loadExt(), "jumpshow", nil))
+	local seen = {}
+	for _, d in ipairs(r.drawn) do seen[d.kind .. ":" .. d.entity] = d end
+	truthy(seen["line:700"] and seen["vehicle:9001"] and seen["station:330"], "the drawn buttons")
+	eq(seen["line:700"].show, true); eq(seen["line:700"].reads, 2)
+end)
+
+-- base's useStepStateTimer: a step after the window closed sets nothing
+-- (stateData:hasExpired()); a state with no hasExpired, or one that raises,
+-- as before
+jguarded("spec 11.68 (c2) plugin: no answer is set once the window closed; no hasExpired or one that raises reads as before", function()
+	local w = fakeWorld()
+	local expired = false
+	local savedUseState = react.useState
+	react.useState = function(v)
+		local s = savedUseState(v)
+		s.hasExpired = function()
+			if expired == "raise" then error("no such state") end
+			return expired
+		end
+		return s
+	end
+	local ok, err = pcall(withMounted, function()
+		joins = {}
+		local mod = loadJumpScript()
+		local node = mod.VehiclePlugin({ entityId = 9010, gameCtx = {} })
+		react.render(node)
+		runJoins()
+		local box = mounted["BhpJumpVehicle#1"]
+		eq(box.v.show, false)
+		local seq0 = trace.read({ n = 1 }).seq
+		-- given a line, then the window closes before the step: no join asked
+		w.vehicles[9010].line = 700
+		expired = true
+		node.hooks.steps[1]()
+		eq(#joins, 0, "a closed window asked for a read")
+		-- a join asked while open, the window closed before it ran
+		expired = false
+		node.hooks.steps[1]()
+		eq(#joins, 1)
+		expired = true
+		runJoins()
+		eq(box.v.show, false, "an answer set on a closed window")
+		eq(#trace.read({ kind = "jump.shows", after = seq0 }).entries, 0, "a record line for a closed window")
+		-- hasExpired raises: read and set as before
+		expired = "raise"
+		node.hooks.steps[1]()
+		runJoins()
+		eq(box.v.show, true, "a raising hasExpired stopped the read")
+	end)
+	react.useState = savedUseState
+	truthy(ok, err)
+end)
+
+test("spec 11.68 res: the three plugins at order 6 of their windows' extension points, with the map editor's condition", function()
+	for _, c in ipairs({ { "line", "LineEowExtensionPoint", "LinePlugin" },
+		{ "vehicle", "VehicleEowExtensionPoint", "VehiclePlugin" },
+		{ "station", "StationGroupEowExtensionPoint", "StationPlugin" } }) do
+		local f = assert(loadfile(root .. "/content/gui/bhp_jump_" .. c[1] .. ".res.lua"))
+		local env = setmetatable({}, { __index = _G })
+		setfenv(f, env)
+		f()
+		local d = env.data()
+		eq(d.type, "react-plugin ::" .. c[2])
+		eq(d.data.order, 6)
+		eq(d.data.filePath, "hummer_bus_hub_planner::/gui/bhp_jump.script@" .. c[3])
+		eq(d.data.condition, "hummer_bus_hub_planner::/gui/bhp_jump.script@condition")
+	end
+end)
+
+test("spec 11.68 game_read: takesTrains by the group's RAIL carrier; stopModes is read.lines' own", function()
+	local gr = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
+	local sys = api.engine.system.stationGroupSystem
+	local keepC, keepE = sys.getCarriers, api.type.enum
+	api.type.enum = { Carrier = { RAIL = 7, ROAD = 2 }, TransportMode = { BUS = 2, TRAM = 5, ELECTRIC_TRAM = 6 } }
+	local ok, err = pcall(function()
+		sys.getCarriers = function(g) if g == 1 then return { { 7, 2 }, { 2 } } end return { { 2 }, { 2 } } end
+		eq(gr.takesTrains(1), true); eq(gr.takesTrains(2), false)
+		sys.getCarriers = function() error("no group") end
+		eq(gr.takesTrains(3), false, "a failed read: no train station")
+		sys.getCarriers = function() return { {}, { 2 } } end
+		local m = gr.stopModes(4, 0, 0)
+		eq(m.bus, true); eq(m.tram, false)
+	end)
+	sys.getCarriers, api.type.enum = keepC, keepE
+	truthy(ok, err)
+end)
+
+------------------------------------------------------------------------
+-- (e) the text and its width; (f) the e2e's keys
+------------------------------------------------------------------------
+test("spec 11.68 (e): the button's text is BHP_OPEN; icon and text fit an entity window's card at every font setting in every language", function()
+	local all = readStrings()
+	local widest, at = 0, nil
+	for _, lang in ipairs(testLangs("")) do
+		local text = all[lang] and all[lang].BHP_OPEN
+		truthy(type(text) == "string" and #text > 0, lang .. " has no BHP_OPEN")
+		for scale, f in pairs(section.FONT_SCALES) do
+			local wpx = section.jumpWidth(text, f.body)
+			truthy(wpx <= section.JUMP_ROOM, string.format("%s %s: %d > %d", lang, scale, wpx, section.JUMP_ROOM))
+			if wpx > widest then widest, at = wpx, lang .. " " .. scale end
+		end
+	end
+	truthy(widest > 0 and at, "nothing measured")
+	-- the padding, the icon and the gap of a primary of base's bar are
+	-- counted, as the bar's own estimate counts them
+	eq(section.jumpWidth("", 14), 4 + 4 + 16 + 4)
+	eq(section.jumpWidth("ab", 14), section.JUMP_EXTRA + section.textWidth("ab", 14))
+	eq(section.JUMP_EXTRA, require(P .. "jumpbar.lua").BUTTON_EXTRA)
+end)
+
+test("spec 11.68 (e) css: the title's button has no style of its own (base's bar's)", function()
+	local f = assert(loadfile(root .. "/content/gui/bus_hub_planner/bhp.css.lua"))
+	local savedReq = require
+	local rules = {}
+	local env = setmetatable({ require = function(p)
+		if p == "::/gui/main/stylesheetutil.lua" then
+			return { makeAdder = function(result) return function(sel, t) rules[sel] = t; result[#result + 1] = { sel, t } end end }
+		end
+		return savedReq(p)
+	end }, { __index = _G })
+	setfenv(f, env)
+	f()
+	env.data()
+	truthy(next(rules) ~= nil, "no rules read")
+	for sel in pairs(rules) do
+		truthy(not sel:find("bhp-jump", 1, true), sel)
+	end
+end)
+
+jguarded("spec 11.68 (f): jump and jumpshow through the ext and the bridge; state.jump keeps the last press", function()
+	local w = fakeWorld()
+	withJumpTown(function()
+		local ui = require(P .. "ui.lua").get()
+		if ui.current() then ui.close() end
+		freshBridge()
+		local ext = loadExt()
+		-- jumpshow: one entity's answer, and the drawn and last
+		local r = assert(call(ext, "jumpshow", { kind = "line", entity = 720 }))
+		eq(r.now.show, true); eq(r.now.town, 42); eq(r.last, nil)
+		r = assert(call(ext, "jumpshow", { kind = "line", entity = 702 }))
+		eq(r.now.show, false); eq(r.now.why, "cargo only")
+		r = assert(call(ext, "jumpshow", nil))
+		eq(r.now, nil); truthy(type(r.drawn) == "table")
+		local res, err = call(ext, "jumpshow", { kind = "line" })
+		eq(res, nil); truthy(tostring(err):find("both", 1, true), tostring(err))
+		res, err = ext.commands.jumpshow.run({ kind = "depot", entity = 1 }, newCtx())
+		eq(res, nil); truthy(tostring(err):find("line", 1, true), tostring(err))
+		-- jump: the press; answers once the planner drew. The frames as
+		-- call's, with a window container the window can open in
+		local api_ = { removeAllWindows = function() end, addSingletonWindow = function() end,
+			moveSingletonWindowToFront = function() end }
+		local gc = { windowContainer = { get = function() return { getApi = function() return api_ end } end } }
+		local ctx = newCtx()
+		local out = ext.commands.jump.run({ kind = "line", entity = 720 }, ctx)
+		eq(out, nil)
+		for _ = 1, 40 do
+			clock = clock + bridge.POLL
+			bridge.poll(gc)
+			local cbs = ctx.callbacks
+			ctx.callbacks = {}
+			for _, cb in ipairs(cbs) do cb({}, true) end
+			if ui.current() and bridge.planner == nil then draw(ui) end
+			if ctx.finished then break end
+		end
+		truthy(ctx.finished, "no answer within 40 frames")
+		local rr, e2 = ctx.finished.res, ctx.finished.err
+		truthy(rr, tostring(e2))
+		eq(rr.jump.action, "open"); eq(rr.jump.town, 42); eq(rr.jump.k, 2)
+		-- state.jump: the last press, through the bridge's snapshot
+		local snap = bridge.snapshot()
+		eq(snap.jump.action, "open"); eq(snap.jump.entity, 720)
+		eq(proto.state({ town = 42, plan = nil, ui = snap }).jump.group, rr.jump.group)
+		-- with no planner open too
+		ui.close()
+		bridge.planner = nil
+		eq(bridge.snapshot().jump.entity, 720)
+		-- arguments are checked
+		res, err = ext.commands.jump.run({ kind = "line" }, newCtx())
+		eq(res, nil); truthy(tostring(err):find("entity", 1, true), tostring(err))
+		bridge.reset()
+	end)
+end)
+
+-- what docs/e2e.md says of state.jump, through the state command itself:
+-- there while the planner is open; with it closed, jumpshow's last only
+jguarded("spec 11.68 (f): the state command has jump while the planner is open; closed, jumpshow's last has the press", function()
+	local w = fakeWorld()
+	withJumpTown(function()
+		local ui, gc = realJump(w)
+		local r = jump.press("line", 720, gc)
+		eq(r.action, "open")
+		draw(ui)
+		truthy(bridge.planner, "the planner drawn")
+		-- a test runs (an earlier request), as freshBridge leaves it
+		saveData[proto.REQ_KEY] = { reqs = { { seq = 1, op = "undo", args = {}, wall = 5000 } } }
+		saveData[proto.REP_KEY] = { reports = { { seq = 1, op = "undo", changed = false } } }
+		clock = clock + 100
+		local ext = loadExt()
+		local st = assert(call(ext, "state", nil))
+		eq(st.windowOpen, true); eq(st.town, 42)
+		truthy(type(st.jump) == "table", "no state.jump with the planner open")
+		eq(st.jump.action, "open"); eq(st.jump.entity, 720); eq(st.jump.group, r.group)
+		-- closed: state has no jump, with or without a town
+		ui.close()
+		bridge.planner = nil
+		clock = clock + 100
+		st = assert(call(ext, "state", nil))
+		eq(st.windowOpen, false); eq(st.jump, nil)
+		st = assert(call(ext, "state", { town = 42 }))
+		eq(st.windowOpen, false); eq(st.jump, nil)
+		local js = assert(call(ext, "jumpshow", nil))
+		eq(js.last.entity, 720); eq(js.last.action, "open")
+		bridge.reset()
+	end)
+end)
+
+------------------------------------------------------------------------
+-- the button in the windows' action bar (jumpbar.lua,
+-- bhp_jump_bar.res.lua): base's bar wrapped, the window told by its plugin
+------------------------------------------------------------------------
+do
+local jumpbar = require(P .. "jumpbar.lua")
+local realBarEnv = {}
+for k, v in pairs(jumpbar.env) do realBarEnv[k] = v end
+local function restoreBar()
+	jumpbar.env = {}
+	for k, v in pairs(realBarEnv) do jumpbar.env[k] = v end
+	jumpbar.reset()
+	jumpbar.item = nil
+	jumpbar.below, jumpbar.wrapper = nil, nil
+end
+local function bguarded(name, fn)
+	jguarded(name, function()
+		local ok, err = pcall(fn)
+		restoreBar()
+		truthy(ok, err)
+	end)
+end
+
+-- base's bars as the three windows and a town's give them (line.tl,
+-- vehicle.tl, station_group.tl)
+local function lineBar()
+	return { primaryButtons = { { description = "Manage Line", tag = "entityWindow.line.manageLine" } },
+		nextUpFocusRef = {} }
+end
+local function vehicleBar()
+	return { primaryButtons = { { description = "Send to Line", tag = "entityWindow.vehicle.sendToLine" } },
+		secondaryButtons = { { description = "Reverse", tag = "entityWindow.vehicle.reverse" },
+			{ description = "Sell", tag = "entityWindow.vehicle.sell" } } }
+end
+local function stationBar()
+	return { primaryButtons = { { description = "Configure", tag = "entityWindow.stationGroup.configure" } } }
+end
+local function otherBar()
+	return { primaryButtons = { { description = "Edit", tag = "entityWindow.industry.edit" } } }
+end
+
+-- A react for the wrap, over the stub's: recipes whose original can be
+-- called (react.CallOriginalRecipe) and replaced (the config's
+-- ReplaceRecipe); the recipe whose body runs (cur.rid, cur.ctx); fail:
+-- a function(fn, params) that raises to make an original's call fail.
+-- A node: { __bar = name, params, ref }.
+local function barReact()
+	local R = setmetatable({}, { __index = react })
+	local orig, replace, ids = {}, {}, {}
+	R.cur = { rid = 1, ctx = "body-1" }
+	R.fail = nil
+	local n = 0
+	local function made(name)
+		return function(...)
+			local args = jumpbar.pack(...)
+			local node = { __bar = name }
+			for i = 1, args.n do
+				local a = args[i]
+				if type(a) == "table" and a.is_react_ref_info then node.ref = a.data else node.params = a end
+			end
+			return node
+		end
+	end
+	local function register(name)
+		n = n + 1
+		local f
+		f = function(...)
+			if replace[f] then return replace[f](...) end
+			return orig[f](...)
+		end
+		orig[f] = function(...)
+			if R.fail then R.fail(f, select(select("#", ...), ...)) end
+			return made(name)(...)
+		end
+		ids[f] = n
+		return f
+	end
+	R.below = register("ActionButtonBar")
+	R.RegisterWrapperRecipe = function(name, _, fn)
+		local f = register(name)
+		R.wrapFn = fn
+		return f
+	end
+	R.CallOriginalRecipe = function(f, ...) return orig[f](...) end
+	R.GetRecipeId = function(f) return ids[f] end
+	R.getCurrentRecipeId = function() return R.cur.rid end
+	R.getCallingRecipeCtx = function() return R.cur.ctx end
+	R.getCurrentRecipeName = function() return R.cur.name end
+	R.api = { ReplaceRecipe = function(f, rep) replace[f] = rep end }
+	R.replaced = {}
+	local ewu = { ActionButtonBar = R.below }
+	R.ewu = ewu
+	jumpbar.env.react = function() return R end
+	jumpbar.env.ewu = function() return ewu end
+	jumpbar.env.replaced = function(fn) return R.replaced[fn] == true end
+	jumpbar.env.text = function() return "Open the planner" end
+	return R
+end
+
+-- the bar's button node in a bar's params, nil for none
+local function barItem(params)
+	for _, key in ipairs({ "primaryButtons", "secondaryButtons" }) do
+		for _, b in ipairs(type(params) == "table" and params[key] or {}) do
+			if type(b.tag) == "string" and b.tag:find(jumpbar.TAG_PREFIX, 1, true) == 1 then return b, key end
+		end
+	end
+	return nil
+end
+
+test("action bar: withButton keeps base's buttons in order, adds once, and changes nothing it is given", function()
+	local p = vehicleBar()
+	local before = p.secondaryButtons
+	local e = { tag = jumpbar.tagOf("vehicle"), description = "x" }
+	local out = jumpbar.withButton(p, e, "secondary")
+	truthy(out ~= p, "a copy")
+	truthy(p.secondaryButtons == before and #before == 2, "the params' list changed")
+	eq(#p.primaryButtons, 1)
+	eq(table.concat(jumpbar.tagsOf(out), ","),
+		"entityWindow.vehicle.sendToLine,entityWindow.vehicle.reverse,entityWindow.vehicle.sell," .. jumpbar.tagOf("vehicle"))
+	truthy(out.primaryButtons == p.primaryButtons, "the other list is shared, unchanged")
+	-- twice: the same table back
+	truthy(jumpbar.withButton(out, e, "secondary") == out, "added twice")
+	-- primary: at the end of the primaries
+	out = jumpbar.withButton(lineBar(), { tag = jumpbar.tagOf("line") }, "primary")
+	eq(table.concat(jumpbar.tagsOf(out), ","), "entityWindow.line.manageLine," .. jumpbar.tagOf("line"))
+	truthy(out.nextUpFocusRef ~= nil, "the other fields are kept")
+	-- a bar with no list of that side gets one
+	out = jumpbar.withButton(lineBar(), { tag = "t" }, "secondary")
+	eq(#out.secondaryButtons, 1)
+	-- no entry (no button for it): the params themselves
+	p = lineBar()
+	truthy(jumpbar.withButton(p, nil, "primary") == p)
+	-- params nil or no table: as they came
+	eq(jumpbar.withButton(nil, e, "primary"), nil)
+	eq(jumpbar.withButton("x", e, "primary"), "x")
+	-- without: this mod's buttons out, a copy; params itself when none
+	p = jumpbar.withButton(vehicleBar(), e, "secondary")
+	local w = jumpbar.without(p)
+	eq(table.concat(jumpbar.tagsOf(w), ","), "entityWindow.vehicle.sendToLine,entityWindow.vehicle.reverse,entityWindow.vehicle.sell")
+	eq(#p.secondaryButtons, 3, "without changed its params")
+	p = vehicleBar()
+	truthy(jumpbar.without(p) == p)
+	eq(jumpbar.without(nil), nil)
+end)
+
+test("action bar: the kind of window by base's tags; another window's bar or one of two kinds is none", function()
+	eq(jumpbar.kindOf(jumpbar.tagsOf(lineBar())), "line")
+	eq(jumpbar.kindOf(jumpbar.tagsOf(vehicleBar())), "vehicle")
+	eq(jumpbar.kindOf(jumpbar.tagsOf(stationBar())), "station")
+	eq(jumpbar.kindOf(jumpbar.tagsOf(otherBar())), nil)
+	eq(jumpbar.kindOf({}), nil)
+	eq(jumpbar.kindOf({ "entityWindow.line.manageLine", "entityWindow.vehicle.sell" }), nil)
+	-- this mod's own tag says nothing
+	eq(jumpbar.kindOf({ jumpbar.tagOf("line") }), nil)
+	eq(#jumpbar.tagsOf(nil), 0)
+	eq(#jumpbar.tagsOf({ primaryButtons = { { customItem = {} }, "x" } }), 0)
+end)
+
+test("action bar: placement: the vehicle's secondary; the line's and station's primary when it fits at the largest font, else secondary", function()
+	eq(jumpbar.placement("vehicle", vehicleBar(), "Open the planner"), "secondary")
+	eq(jumpbar.placement("line", lineBar(), "Open the planner"), "primary")
+	eq(jumpbar.placement("station", stationBar(), "Open the planner"), "primary")
+	-- ru: base's "Manage Line" and the button past the room at large
+	local ru = { primaryButtons = { { description = "Редактировать маршрут", tag = "entityWindow.line.manageLine" } } }
+	eq(jumpbar.placement("line", ru, "Открыть планировщик"), "secondary")
+	eq(jumpbar.placement("station", { primaryButtons = { { description = "Настройка" } } }, "Открыть планировщик"), "primary")
+	-- every language of strings.json: the line's at most ru goes secondary
+	local all = readStrings()
+	local base = { de = "Linie verwalten", en = "Manage Line", es = "Gestionar línea", fr = "Gérer la ligne",
+		it = "Gestisci linea", ja = "路線管理", ko = "노선 관리", nl = "Lijn beheren", pl = "Zarządzaj linią",
+		pt_BR = "Gerenciar Linha", ru = "Редактировать маршрут", zh_CN = "管理线路", zh_TW = "管理路線" }
+	local second = {}
+	for lang, ml in pairs(base) do
+		local t = all[lang] and all[lang].BHP_OPEN
+		truthy(type(t) == "string", lang)
+		if jumpbar.placement("line", { primaryButtons = { { description = ml } } }, t) == "secondary" then
+			second[#second + 1] = lang
+		end
+	end
+	eq(table.concat(second, ","), "ru")
+	-- base's secondaries counted: an icon button each, the reservation
+	-- priority (a custom one) as its three toggles, and the spacer's gap
+	local function line(desc, sec)
+		return { primaryButtons = { { description = desc } }, secondaryButtons = sec }
+	end
+	local px = jumpbar.env.bodyPx()
+	local text = "Open the planner"
+	local base = jumpbar.BUTTON_EXTRA * 2 + jumpbar.BUTTON_GAP + jumpbar.env.textWidth(text, px)
+	local resv = { { customItem = {} } }
+	local withResv = base + jumpbar.BUTTON_GAP * 2 + jumpbar.CUSTOM_SECONDARY
+	-- a primary's text that leaves the room for both, then one pixel less
+	local function descOf(w)
+		local d = ""
+		while jumpbar.env.textWidth(d .. "a", px) <= w do d = d .. "a" end
+		return d, jumpbar.env.textWidth(d, px)
+	end
+	local d, dw = descOf(jumpbar.ROOM - withResv)
+	truthy(base + dw <= jumpbar.ROOM and withResv + dw <= jumpbar.ROOM)
+	eq(jumpbar.placement("line", line(d, resv), text), "primary")
+	eq(jumpbar.placement("line", line(d), text), "primary")
+	local d2 = descOf(jumpbar.ROOM - base)
+	truthy(jumpbar.env.textWidth(d2, px) + withResv > jumpbar.ROOM, "the case does not tell")
+	eq(jumpbar.placement("line", line(d2), text), "primary", "no secondaries: fits")
+	eq(jumpbar.placement("line", line(d2, resv), text), "secondary", "the reservation priority not counted")
+	eq(jumpbar.placement("line", line(d2, { { description = "x", tag = "t" } }), text), "secondary",
+		"a secondary icon button not counted")
+	-- the reservation priority counted as its three toggles, not as one icon
+	local withIcon = base + jumpbar.BUTTON_GAP * 2 + jumpbar.ICON_BUTTON
+	local d3, d3w = descOf(jumpbar.ROOM - withIcon)
+	truthy(d3w + withResv > jumpbar.ROOM, "the case does not tell")
+	eq(jumpbar.placement("line", line(d3, { { description = "x", tag = "t" } }), text), "primary")
+	eq(jumpbar.placement("line", line(d3, resv), text), "secondary", "the reservation priority counted as one icon")
+end)
+
+bguarded("action bar: a plugin's note reaches the bar of its own window's body only; every bar takes it away", function()
+	local R = barReact()
+	-- line window A: its plugin, then its bar
+	local slot = jumpbar.note("line", { entityId = 700, gameCtx = "gcA" })
+	local got, why = jumpbar.take(lineBar())
+	truthy(got == slot, why); eq(got.entity, 700); eq(got.gameCtx, "gcA")
+	eq(jumpbar.pending, nil, "the note stayed")
+	-- window B, of the same kind, after A: B's
+	jumpbar.note("line", { entityId = 700 })
+	jumpbar.note("line", { entityId = 701 })
+	eq(jumpbar.take(lineBar()).entity, 701)
+	-- a foreign line's window has no bar; a station's bar after it is not its
+	jumpbar.note("line", { entityId = 706 })
+	R.cur = { rid = 2, ctx = "body-2" }
+	got, why = jumpbar.take(stationBar())
+	eq(got, nil); truthy(why:find("line window", 1, true), why)
+	-- a note of another recipe's body, of another body of the same recipe
+	jumpbar.note("station", { entityId = 330 })
+	R.cur = { rid = 3, ctx = "body-3" }
+	got, why = jumpbar.take(stationBar())
+	eq(got, nil); eq(why, "the note is of another recipe")
+	jumpbar.note("station", { entityId = 330 })
+	R.cur = { rid = 3, ctx = "body-4" }
+	got, why = jumpbar.take(stationBar())
+	eq(got, nil); eq(why, "the note is of another body")
+	-- another window's bar takes it away, and is not one of the three
+	jumpbar.note("line", { entityId = 700 })
+	local _, why2, _, kind = jumpbar.take(otherBar())
+	eq(kind, nil); truthy(why2 ~= nil)
+	eq(jumpbar.pending, nil)
+	got, why = jumpbar.take(lineBar())
+	eq(got, nil); eq(why, "no note")
+	-- no entity in the plugin's params
+	jumpbar.note("line", {})
+	got, why = jumpbar.take(lineBar())
+	eq(got, nil); eq(why, "the note has no entity")
+	-- a build with neither the recipe nor its context: by the kind alone
+	R.getCurrentRecipeId, R.getCallingRecipeCtx = nil, nil
+	jumpbar.note("vehicle", { entityId = 9001 })
+	eq(jumpbar.take(vehicleBar()).entity, 9001)
+end)
+
+-- A window's body as base runs it: its plugin (through the script's
+-- export), then its bar (through the field the install set). Returns the
+-- plugin's node and the bar's node (the wrap's).
+local function body(R, mod, plugin, entity, bar, rid, ctx)
+	R.cur = { rid = rid, ctx = ctx }
+	-- (the stub's recipes take no react.ref: base's usePlugins gives one
+	-- only to the first and the last plugin)
+	local pnode = mod[plugin]({ entityId = entity, gameCtx = "gc" .. entity })
+	local bnode = bar and R.ewu.ActionButtonBar(react.ref(react.useNodeRef()), bar) or nil
+	return pnode, bnode
+end
+
+bguarded("action bar: installed as a wrap of the bar in the field; two windows each get their own entity; the plugin draws nothing above it", function()
+	local w = fakeWorld()
+	local R = barReact()
+	withMounted(function()
+		joins = {}
+		eq(jumpbar.install(R.api), true)
+		truthy(R.ewu.ActionButtonBar ~= R.below, "the field is the wrap")
+		eq(jumpbar.state.installed, true)
+		eq(jumpbar.install(R.api), true, "a second install")
+		local mod = loadJumpScript()
+		-- two line windows, then a vehicle window
+		local p1, b1 = body(R, mod, "LinePlugin", 700, lineBar(), 10, "w1")
+		local p2, b2 = body(R, mod, "LinePlugin", 701, lineBar(), 10, "w2")
+		local p3, b3 = body(R, mod, "VehiclePlugin", 9001, vehicleBar(), 11, "w3")
+		eq(b1.__bar, "BhpActionButtonBar"); truthy(b1.ref ~= nil, "the window's ref on the wrap's node")
+		local i1, side1 = barItem(b1.params)
+		local i2 = barItem(b2.params)
+		local i3, side3 = barItem(b3.params)
+		eq(side1, "primaryButtons"); eq(side3, "secondaryButtons")
+		eq(i1.customItem.params.entity, 700); eq(i2.customItem.params.entity, 701); eq(i3.customItem.params.entity, 9001)
+		eq(i1.customItem.params.gameCtx, "gc700")
+		eq(i3.customItem.params.primary, false)
+		-- base's buttons are all there, first
+		eq(b3.params.secondaryButtons[1].tag, "entityWindow.vehicle.reverse")
+		eq(#b3.params.secondaryButtons, 3)
+		-- the plugins: nothing above a bar with the button, no read of their own
+		for _, p in ipairs({ p1, p2, p3 }) do
+			eq(#buttonsOf(react.render(p)), 0)
+		end
+		eq(#joins, 0, "a plugin above a bar with the button read")
+		-- the wrap's body: the bar below with those params
+		local inner = R.wrapFn(b1.params)
+		eq(inner.__bar, "ActionButtonBar"); truthy(inner.params == b1.params)
+		-- the bar's button: drawn once its read says so, the window's entity
+		local item = i1.customItem
+		react.render(item)
+		runJoins()
+		local bs = buttonsOf(react.render(item))
+		eq(#bs, 1)
+		eq(bs[1].params.meta.class, "primary"); eq(bs[1].params.meta.tag, jumpbar.tagOf("line"))
+		eq(bs[1].params.meta.id, jump.buttonId("line", 700))
+		local txt = find(bs[1], function(n) return n.widget == "TextView" end)
+		eq(#txt, 1)
+		local pressed
+		local keep = jump.press
+		jump.press = function(...) pressed = { ... } end
+		bs[1].params.onClick()
+		jump.press = keep
+		eq(pressed[1], "line"); eq(pressed[2], 700); eq(pressed[3], "gc700"); eq(pressed[4], "bar")
+		-- the vehicle's: secondary, the text as the tooltip, no text
+		react.render(i3.customItem)
+		runJoins()
+		bs = buttonsOf(react.render(i3.customItem))
+		eq(#bs, 1); eq(bs[1].params.meta.class, "secondary"); eq(bs[1].params.meta.tooltip, "Open the planner")
+		eq(#find(bs[1], function(n) return n.widget == "TextView" end), 0)
+		-- the bar drawn again alone (its node's body, same props): the same
+		-- button, the same entity
+		local again = R.wrapFn(b2.params)
+		eq(barItem(again.params).customItem.params.entity, 701)
+		-- jumpshow's bar
+		local r = jumpbar.read()
+		eq(r.installed, true); eq(r.calls, 3); eq(r.missing, 0)
+		eq(r.bars[1].kind, "vehicle"); eq(r.bars[1].entity, 9001); eq(r.bars[1].added, true); eq(r.bars[1].where, "secondary")
+		eq(r.bars[3].entity, 700); eq(r.bars[3].shown, true)
+		eq(table.concat(r.bars[3].tags, ","), "entityWindow.line.manageLine")
+		-- one record line a bar, not one a draw
+		local seq0 = trace.read({ n = 1 }).seq
+		body(R, mod, "LinePlugin", 700, lineBar(), 10, "w1")
+		eq(#trace.read({ kind = "jump.bar", after = seq0 }).entries, 0, "a record line for the same bar")
+	end)
+end)
+
+bguarded("action bar: a window with no bar keeps the button under its title; a line the planner does not work with gets none; other windows' bars are as they came", function()
+	local w = fakeWorld()
+	local R = barReact()
+	withMounted(function()
+		joins = {}
+		jumpbar.install(R.api)
+		local mod = loadJumpScript()
+		-- a street stop's window: no bar
+		local p = body(R, mod, "StationPlugin", 330, nil, 12, "s1")
+		react.render(p)
+		runJoins()
+		local bs = buttonsOf(react.render(p))
+		eq(#bs, 1, "the title's button")
+		eq(bs[1].params.meta.class, "primary")
+		-- a cargo line: the bar gets the button, which draws nothing
+		local _, b = body(R, mod, "LinePlugin", 702, lineBar(), 10, "w9")
+		local item = barItem(b.params).customItem
+		react.render(item)
+		runJoins()
+		eq(#buttonsOf(react.render(item)), 0)
+		-- a town's or an industry's bar: the very params, no record
+		R.cur = { rid = 20, ctx = "t" }
+		local p0 = otherBar()
+		local o = R.ewu.ActionButtonBar(p0)
+		truthy(o.params == p0, "another window's bar changed")
+		-- a line bar with no note before it (another recipe): as it came, counted
+		jumpbar.note("vehicle", { entityId = 9001 })
+		local lb = lineBar()
+		o = R.ewu.ActionButtonBar(lb)
+		truthy(o.params == lb)
+		eq(jumpbar.state.missing, 1)
+		-- an industry window's Configure (the station window's tag) after a
+		-- station's note of another body: as it came, recorded by its recipe
+		R.cur = { rid = 12, ctx = "s2", name = "StationGroupWindowContent" }
+		mod.StationPlugin({ entityId = 330 })
+		R.cur = { rid = 30, ctx = "i1", name = "IndustryWindow" }
+		local ib = stationBar()
+		o = R.ewu.ActionButtonBar(ib)
+		truthy(o.params == ib, "an industry window's bar got the button")
+		eq(jumpbar.state.missing, 2)
+		local r = jumpbar.read()
+		eq(r.bars[1].kind, "station"); eq(r.bars[1].entity, nil); eq(r.bars[1].added, false)
+		eq(r.bars[1].recipe, "IndustryWindow"); eq(r.bars[1].why, "the note is of another recipe")
+	end)
+end)
+
+bguarded("action bar: a window with no bar: the title's button is a primary in base's own bar, built as the bar's button; it takes no note", function()
+	local w = fakeWorld()
+	local R = barReact()
+	-- base's ImageViewScaling (the stub's builtin has none)
+	local keepScaling = builtin.type.ImageViewScaling
+	builtin.type.ImageViewScaling = { AutoFit = "AutoFit" }
+	local okM, errM = pcall(withMounted, function()
+		joins = {}
+		jumpbar.install(R.api)
+		local mod = loadJumpScript()
+		local p = body(R, mod, "StationPlugin", 330, nil, 12, "s1")
+		-- the note is left for no bar; the title's bar takes nothing
+		local pending = jumpbar.pending
+		local calls = jumpbar.state.calls
+		react.render(p)
+		runJoins()
+		local tree = react.render(p)
+		truthy(jumpbar.pending == pending, "the title's bar took a note")
+		eq(jumpbar.state.calls, calls, "the title's bar went through the wrap")
+		-- base's bar (below the wrap), the button its one primary, a custom item
+		local bars = find(tree, function(n) return n.__bar ~= nil end)
+		eq(#bars, 1); eq(bars[1].__bar, "ActionButtonBar")
+		local prim = bars[1].params.primaryButtons
+		eq(#prim, 1); eq(bars[1].params.secondaryButtons, nil)
+		local bs = buttonsOf(tree)
+		eq(#bs, 1)
+		truthy(prim[1].customItem == bs[1], "the button is not the bar's custom item")
+		eq(prim[1].tag, nil, "no tag: the bar's wraps take it as no kind's")
+		-- as the bar's primary button: class, no tag, no tooltip, the icon
+		-- AutoFit and the text in base's font class
+		local want = jumpbar.buttonNode{ kind = "station", entity = 330, primary = true, text = "x" }
+		eq(bs[1].params.meta.class, "primary"); eq(bs[1].params.meta.class, want.params.meta.class)
+		eq(bs[1].params.meta.tag, nil); eq(bs[1].params.meta.tooltip, nil)
+		eq(bs[1].params.meta.id, jump.buttonId("station", 330))
+		local function shape(b)
+			local img = find(b, function(n) return n.widget == "ImageView" end)
+			local txt = find(b, function(n) return n.widget == "TextView" end)
+			local comp = find(b, function(n) return n.widget == "Component" end)
+			return #img, img[1] and img[1].params.scaling, img[1] and img[1].params.path, #txt,
+				txt[1] and txt[1].params.meta.class, #comp
+		end
+		local a = { shape(bs[1]) }
+		local b = { shape(want) }
+		for i = 1, 6 do truthy(a[i] == b[i], "part " .. i .. ": " .. tostring(a[i]) .. " ~= " .. tostring(b[i])) end
+		eq(a[1], 1); eq(a[3], jump.ICON); eq(a[4], 1); eq(a[5], "font-scale-body"); eq(a[2], "AutoFit")
+		-- a click: the title's press
+		local pressed
+		local keep = jump.press
+		jump.press = function(...) pressed = { ... } end
+		bs[1].params.onClick()
+		jump.press = keep
+		eq(pressed[1], "station"); eq(pressed[2], 330); eq(pressed[3], "gc330"); eq(pressed[4], "title")
+		-- the bar in the field when the wrap is not installed
+		jumpbar.below = nil
+		local field = 0
+		R.ewu.ActionButtonBar = function(...) field = field + 1; return R.below(...) end
+		tree = react.render(body(R, mod, "StationPlugin", 330, nil, 12, "s2"))
+		eq(field, 1)
+		eq(#buttonsOf(tree), 1)
+	end)
+	builtin.type.ImageViewScaling = keepScaling
+	truthy(okM, errM)
+end)
+
+bguarded("action bar: a title's button shown, then the window drawn again with a bar that takes the note: the title draws nothing, one button", function()
+	local w = fakeWorld()
+	local R = barReact()
+	withMounted(function()
+		joins = {}
+		jumpbar.install(R.api)
+		local mod = loadJumpScript()
+		-- first drawn with no bar: the title's button, read and shown
+		local p = body(R, mod, "StationPlugin", 330, nil, 12, "s1")
+		react.render(p)
+		runJoins()
+		eq(#buttonsOf(react.render(p)), 1, "the title's button")
+		-- the same window drawn again, its bar now taking the note
+		local p2, b2 = body(R, mod, "StationPlugin", 330, stationBar(), 12, "s1")
+		local item = barItem(b2.params)
+		truthy(item ~= nil, "the bar has no button")
+		-- the plugin's answer is still shown (same state), but its bar has it
+		eq(#buttonsOf(react.render(p2)), 0, "the title drew the button with the bar's")
+		local ib = item.customItem
+		react.render(ib)
+		runJoins()
+		eq(#buttonsOf(react.render(ib)), 1, "the bar's button")
+	end)
+end)
+
+bguarded("action bar: a failure in the wrap's call makes the bar as it came; its body falls to the bar without the button, then to no child; one log line", function()
+	local w = fakeWorld()
+	local R = barReact()
+	withMounted(function()
+		jumpbar.install(R.api)
+		local mod = loadJumpScript()
+		clearLog()
+		-- the call: making the wrap's node with the button raises
+		R.fail = function(f, params) if f == R.ewu.ActionButtonBar and barItem(params) then error("boom") end end
+		local pnode, b = body(R, mod, "LinePlugin", 700, lineBar(), 10, "w1")
+		eq(b.__bar, "BhpActionButtonBar")
+		eq(barItem(b.params), nil, "the button after a failure")
+		eq(jumpbar.state.failed, 1)
+		eq(#logged, 1)
+		-- the window keeps the button under its title
+		react.render(pnode)
+		runJoins()
+		eq(#buttonsOf(react.render(pnode)), 1)
+		-- every node fails: the bar below itself
+		R.fail = function(f) if f == R.ewu.ActionButtonBar then error("boom") end end
+		local _, b2 = body(R, mod, "LinePlugin", 700, lineBar(), 10, "w1")
+		eq(b2.__bar, "ActionButtonBar")
+		-- the body: the bar below raises with the button; then without it
+		R.fail = function(f, params) if f == R.below and barItem(params) then error("boom 2") end end
+		local withB = jumpbar.withButton(lineBar(), { tag = jumpbar.tagOf("line") }, "primary")
+		local n = R.wrapFn(withB)
+		eq(n.__bar, "ActionButtonBar"); eq(barItem(n.params), nil)
+		-- then it raises always: no child, an empty list
+		R.fail = function(f) if f == R.below then error("boom 3") end end
+		n = R.wrapFn(withB)
+		eq(type(n), "table"); eq(n.__bar, nil); eq(#n, 0)
+		local fresh = 0
+		for _, l in ipairs(logged) do if l:find("draw the action bar", 1, true) then fresh = fresh + 1 end end
+		eq(fresh, 2, "one line for each error")
+		-- the same error again: no line more
+		local before = #logged
+		R.wrapFn(withB)
+		eq(#logged, before)
+	end)
+end)
+
+bguarded("action bar: a bar below that another mod replaced: its bar, no button; the title keeps it", function()
+	local w = fakeWorld()
+	local R = barReact()
+	withMounted(function()
+		joins = {}
+		jumpbar.install(R.api)
+		local mod = loadJumpScript()
+		R.replaced[R.below] = true
+		local p, b = body(R, mod, "LinePlugin", 700, lineBar(), 10, "w1")
+		eq(b.__bar, "ActionButtonBar"); eq(barItem(b.params), nil)
+		eq(jumpbar.state.stepAside, 1)
+		react.render(p)
+		runJoins()
+		eq(#buttonsOf(react.render(p)), 1)
+	end)
+end)
+
+bguarded("action bar: an install that cannot find the bar or the wrapper recipes leaves the field and logs once", function()
+	local R = barReact()
+	clearLog()
+	R.ewu.ActionButtonBar = nil
+	eq(jumpbar.install(R.api), false)
+	eq(jumpbar.state.installed, false); truthy(tostring(jumpbar.state.why):find("ActionButtonBar", 1, true))
+	eq(#logged, 1)
+	R.ewu.ActionButtonBar = R.below
+	eq(jumpbar.install(nil), false)
+	truthy(R.ewu.ActionButtonBar == R.below, "the field changed by a failed install")
+	R.CallOriginalRecipe = nil
+	eq(jumpbar.install(R.api), false)
+	truthy(R.ewu.ActionButtonBar == R.below)
+	-- the config's script: its install never raises
+	local f = assert(loadfile(root .. "/content/gui/bhp_jump_bar.script.lua"))
+	local env = setmetatable({}, { __index = _G })
+	setfenv(f, env)
+	f()
+	local m = env.data()
+	local okI = pcall(m.install, nil)
+	truthy(okI, "the config's install raised")
+	-- its res: a replacement config, late
+	f = assert(loadfile(root .. "/content/gui/bhp_jump_bar.res.lua"))
+	env = setmetatable({}, { __index = _G })
+	setfenv(f, env)
+	f()
+	local d = env.data()
+	eq(d.type, "react-replacement-config")
+	eq(d.data.filePath, "hummer_bus_hub_planner::/gui/bhp_jump_bar.script")
+	eq(d.data.doReplaceFn, "install")
+	truthy(d.data.order > 0)
+end)
+
+bguarded("action bar: the plugin's export notes its window and hands the recipe the ref first and a copy of the params with the note last", function()
+	local w = fakeWorld()
+	local R = barReact()
+	local keep = react.RegisterPluginRecipe
+	local got = nil
+	react.RegisterPluginRecipe = function() return function(...) got = jumpbar.pack(...) return "node" end end
+	local ok, err = pcall(function()
+		local mod = loadJumpScript()
+		local ref = react.ref(react.useNodeRef())
+		local params = { entityId = 700, gameCtx = "gc" }
+		eq(mod.LinePlugin(ref, params), "node")
+		eq(got.n, 2); truthy(got[1] == ref, "the ref is not first")
+		local slot = got[2][jumpbar.SLOT]
+		eq(slot.kind, "line"); eq(slot.entity, 700); eq(got[2].entityId, 700); eq(got[2].gameCtx, "gc")
+		eq(params[jumpbar.SLOT], nil, "the window's params changed")
+		truthy(jumpbar.pending ~= nil and jumpbar.pending.slot == slot)
+		-- no ref: the params alone
+		mod.StationPlugin({ entityId = 330 })
+		eq(got.n, 1); eq(got[1][jumpbar.SLOT].kind, "station")
+	end)
+	react.RegisterPluginRecipe = keep
+	truthy(ok, err)
+end)
+
+bguarded("action bar: jumpshow has the bar's record through the bridge", function()
+	local w = fakeWorld()
+	local R = barReact()
+	withMounted(function()
+		jumpbar.install(R.api)
+		local mod = loadJumpScript()
+		body(R, mod, "VehiclePlugin", 9001, vehicleBar(), 11, "w3")
+	end)
+	freshBridge()
+	local r = assert(call(loadExt(), "jumpshow", nil))
+	truthy(type(r.bar) == "table", "no bar in jumpshow")
+	eq(r.bar.installed, true)
+	eq(r.bar.bars[1].kind, "vehicle"); eq(r.bar.bars[1].entity, 9001); eq(r.bar.bars[1].added, true)
+	bridge.reset()
+end)
+end
 end)()
 
 print(string.format("%d passed, %d failed", passes, failures))

@@ -189,6 +189,8 @@ KINDS.parts = enum(proto.PARTS)
 KINDS.panmode = enum({ "shift", "axis" })
 -- the stops tab's range toggle
 KINDS.onoff = enum({ "on", "off" })
+-- the base windows with the planner button (jump.lua KINDS)
+KINDS.jumpkind = enum({ "line", "vehicle", "station" })
 KINDS.platformchoice = enum({ "round", "greedy" })
 -- what a line on the map is (ui.lua workOutLines' descs, e2e_dump.lua);
 -- range stays a kind to ask for (no line has it since spec 11.5: the
@@ -341,7 +343,7 @@ proto.COMMANDS = {
 		description = "open or close a group's stop list or vehicle list; a group with lines has a vehicle list per line: lane cw / ccw for a loop both ways (none: its one line). Opening a stop list asks the list's scroll to its section, as scrollto: scroll answers the ask's number (layoutrect card.tried.n)" },
 	rectoggle = { tag = "changes", planner = true,
 		args = { group = { kind = "group", required = true }, k = { kind = "positive" }, lane = { kind = "lane" } },
-		description = "spec 11.40 3, test maps only: a press of a built line row's occupancy, its occupancy record's button, by the click's function: opens the field under the row or closes it. k: the row (2: a loop both ways' anticlockwise) or lane cw / ccw; none: 1. No share read: no button, nothing opens. Window only, no Undo. Answers changed, open and why (group, line, occ); state lineRows[].recOpen" },
+		description = "spec 11.40 3, test maps only: a press of a built line row's occupancy, its occupancy record's button, by the click's function: opens the field under the row or closes it. k: the row (2: a loop both ways' anticlockwise) or lane cw / ccw; none: 1. Every built line's row has the button, with vehicles or not (spec 11.66). Window only, no Undo. Answers changed, open and why (group, line); state lineRows[].recOpen" },
 	consist = { tag = "changes", planner = true,
 		args = { kind = { kind = "vkind", required = true }, key = { kind = "consistkey", required = true } },
 		description = "choose the consist to buy in the lines tab's bus or tram list (key as state.consists lists it). Buys nothing, no Undo step, the plan unchanged. Answers changed and chosen" },
@@ -468,6 +470,11 @@ proto.COMMANDS = {
 		description = "the calibration marks: show = on draws a Chart cross (magenta) and a FloatingLayout mark (cyan) at the map's four corners and middle, off draws the map as before; without show, a press (switches it). In no save, off by default. Answers changed and calib" },
 	gamebar = { tag = "changes", args = {},
 		description = "a press of the game bar's BHP button, the same function (gamebar.press): the town whose centre is nearest the camera's x, y; the planner closed: opens on it, open on it: closes, open on another town: opens on it. Answers changed, gamebar (as gamebarstate's) once the window came or went. Needs a town window or the planner open (the request's pickup)" },
+	jump = { tag = "changes", args = { kind = { kind = "jumpkind", required = true },
+			entity = { kind = "entity", required = true } },
+		description = "spec 11.68: a press of the planner button of base's line, vehicle or station window (kind; jump.press), for entity (line, vehicle, station group; its window need not be open): its town's planner on the lines tab, its group chosen, a vehicle's line list or a stop's list open; the same town open: not read again unless it does not know it. Answers changed, jump (as state.jump). Needs a town window or the planner open (the line, vehicle and station windows do not answer)" },
+	jumpshow = { tag = "reads", args = { kind = { kind = "jumpkind" }, entity = { kind = "entity" } },
+		description = "the planner button of base's line, vehicle and station windows: with kind and entity, whether it is shown for that entity now (jump.shows: show, town, line, why); drawn, the buttons drawn and what each read last (kind, entity, show, town, why, reads), newest first; last, the last press. No log, no save. Also in the player's own game" },
 	gamebarstate = { tag = "reads", args = {},
 		description = "the game bar button's last press (the player's or the e2e's): seq, at, action (open, close, switch, none, failed), camera {x, y}, town, townName, dist (m), from (the town the planner was open on), towns, skipped (no centre), why; none before the first press. Also in the player's own game" },
 	calibstate = { tag = "reads", args = {},
@@ -654,6 +661,8 @@ function proto.answer(rep)
 	if rep.op == "calib" then out.calib = rep.calib == true end
 	-- gamebar's: the press (gamebar.press: action, town, camera, from)
 	if rep.op == "gamebar" then out.gamebar = rep.gamebar end
+	-- jump's: the press (jump.press: action, town, group, list, k, why)
+	if rep.op == "jump" then out.jump = rep.jump end
 	-- fill's: the settings after it
 	if rep.op == "fill" then out.fill = rep.fill end
 	-- pick's: the group current after it and the record of the click
@@ -782,6 +791,9 @@ function proto.state(input)
 	local out = { town = input.town, name = input.name, windowOpen = ui ~= nil and ui.open == true,
 		planSaved = input.saved == true }
 	if ui and ui.error then out.error = ui.error end
+	-- the last press of a line, vehicle or station window's planner button
+	-- (jump.press): kind, entity, line, town, action, group, list, k, why
+	if ui and type(ui.jump) == "table" then out.jump = ui.jump end
 	-- the window's buildings: { read, drawn, series, cellPx, inView, covered,
 	-- mode, sample } (BHP-3, BHP-13)
 	if ui and type(ui.buildings) == "table" then
@@ -1136,7 +1148,9 @@ function proto.state(input)
 			-- a row per line in the game (spec 3.6, 3.7, model.lineRows: line,
 			-- lane, vehicles, frequencySec and frequency (the base line
 			-- window's, spec 11.39), name, laneTip, roundM, roundKm, avgKmh,
-			-- frequencyTip (11.39 8, 10), occ, wire (the streets + and 入れ替え
+			-- frequencyTip (11.39 8, 10), occ (= occNow), occNow, occRec,
+			-- recLaps, recBlank, vehText, recText (spec 11.66), recOpen,
+			-- rec, wire (the streets + and 入れ替え
 			-- put the catenary on first, spec 11.12), add and replace with
 			-- disabled and why; [] for a group with no lines); window only
 			lineRows = ui and array(type(lineRows[tostring(g.id)]) == "table" and lineRows[tostring(g.id)] or {}) or nil,
@@ -1440,7 +1454,11 @@ function proto.state(input)
 				for i, r in ipairs(type(l.rows) == "table" and l.rows or {}) do
 					local nb = type(r.nameButton) == "table" and r.nameButton or nil
 					rows[i] = { entity = r.entity, name = r.name, occ = r.occ, age = r.age, band = r.band,
-						nameButton = nb and { class = nb.class, tooltip = nb.tooltip } or nil }
+						nameButton = nb and { class = nb.class, tooltip = nb.tooltip } or nil,
+						-- (spec 11.67: past its lifespan, the age's class and
+						-- tooltip as drawn)
+						reached = r.reached, ageClass = r.ageClass, ageTip = r.ageTip, purchase = r.purchase,
+						lifespan = r.lifespan }
 				end
 				out.vehicleRows[tostring(key)] = { nameRoom = l.nameRoom, width = l.width, rows = array(rows) }
 			end
@@ -1473,6 +1491,13 @@ function proto.state(input)
 	-- the player's font setting the window works its rows out for
 	-- (read.fontScale; window only)
 	out.fontScale = ui and ui.fontScale or nil
+	-- whether the window shows the lifespan (spec 11.67; window only):
+	-- { state ("on", "off", "none"; nil: not known), source, raw, present,
+	-- aging, why }
+	if ui and type(ui.aom) == "table" then
+		local a = ui.aom
+		out.aom = { state = a.state, source = a.source, raw = a.raw, present = a.present, aging = a.aging, why = a.why }
+	end
 	-- the tram track in short (the track command has the streets)
 	if ui and type(ui.track) == "table" then
 		local t = ui.track

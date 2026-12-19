@@ -29,11 +29,12 @@ Plan a town's bus and tram network on one map, then build the stops, the lines a
 - Stops tab: choose a coverage target (60, 80 or 95 % of the town's buildings) and the planner spreads stops over the town to meet it. Press "Place stops" and they are placed in the game right away. Stops that only cargo lines use are excluded automatically. If there are other cargo stops you don't want for passengers, right-click them here and exclude them: they no longer count towards the coverage and disappear from the Lines tab too, which keeps things clear.
 - Lines tab: plan lines around the hub, build them and buy their vehicles, all in one view. The hub is the one place in town where your lines meet and passengers change. The planner picks one to start with; to change it, right-click a stop and choose "Make this stop the hub". Apart from the hub, a stop belongs to one group only. Right-click a stop on the map to start a new group with it or to add it to the selected group. For each group, choose out-and-back, a one-way loop or a loop both ways, buses or trams, and whether it stops at the hub. Drag stops in the list to change their order, and use Undo to take back changes to the plan. Pick the vehicle to buy from the drop-down list below the "Build lines" button. It lists the vehicles you are running now, the most recently bought first.
 - Adjusting the route: at the top left of the map, switch the selected group's Route to "Custom". You can then set how strongly it avoids corners, residential streets and U-turns in the hub: Off, Low, Medium or High. Trams can also prefer streets that already have track. The new route shows on the map at once, so you can compare before you decide.
-- Running lines: press the button that shows a line's occupancy to open its record: the average occupancy between each pair of stops and the average number of people waiting at each stop, both over the last 10 passes. Whether a line needs more vehicles, or should be split or merged, is hard to tell from the current waiting numbers and occupancy alone, so the averages show you how it has been doing. Buttons in the same row add or replace vehicles. Change a group and press "Build lines" again to rewrite its line.
+- Running lines: press the occupancy button of a line's row to open its record: the average occupancy between each pair of stops and the average number of people waiting at each stop, both over the last 10 passes. The button itself shows the average occupancy of that record ("–" while the record shows no values, such as before the vehicles have gone round once); the average occupancy of the vehicles running now is in the tooltip of the vehicles button. Whether a line needs more vehicles, or should be split or merged, is hard to tell from the current waiting numbers and occupancy alone, so the averages show you how it has been doing. Buttons in the same row add or replace vehicles. Change a group and press "Build lines" again to rewrite its line.
 
 ## Good to know
 
 - Open it with "Open the planner" in the town window, or with the button showing a bus and a tram in the bar at the bottom of the screen (it opens the town nearest the centre of the view).
+- The line, vehicle and station windows have an "Open the planner" button too, for your bus and tram lines that stay inside one town and for a town's stops. In a line window, and in the window of a station with settings such as a bus station, it is in the row of buttons at the bottom of the window, beside the game's "Manage Line" or "Configure". In a vehicle window it is an icon in its row of buttons ("Open the planner" when you point at it), and so it is in a line or station window whose row has no room for the text. A window without that row, such as a road stop's, has it below the title. It opens the Lines tab with the line's group selected (from a vehicle with its line's vehicle list open, from a stop with its group's stop list open). If the planner is already open on that town, your unbuilt changes and Undo stay, unless the line or stop was made after the planner was opened (then the town is read again, once).
 - If you close the planner before pressing "Build lines", changes to your groups are lost.
 - Depots are not built for you. Buses need a road depot connected to the line by road. Trams need a tram depot in or near the town, also connected by road; the planner lays the track from it. Without a depot, the lines are made but no vehicles are bought. In a town with a tram depot, the first group starts as a tram group (you can switch it to buses).
 - It buys copies of vehicles already running on your lines; buses and trams are listed separately. While no bus (or no tram) is running yet, it picks the quietest one on sale. To use another model, buy one in the Line Manager and put it on a line; it then appears in the list.
@@ -46,6 +47,7 @@ Plan a town's bus and tram network on one map, then build the stops, the lines a
 - Lines that leave the town, or that are neither out-and-back nor a loop, are only shown on the map and never changed.
 - If you change a loop both ways to one way or out-and-back and press "Build lines", one of its two lines is deleted and its vehicles move to the other.
 - Vehicles are sold only when you press "Replace" and confirm.
+- With Age of Mobility and its vehicle ageing on, vehicles that have reached their lifespan show their age in red in the vehicle list, and their line's row shows a red alert icon (its tooltip gives how many). The age's tooltip shows how much of the lifespan a vehicle has used and how long is left.
 
 Languages: English, Japanese, German, Spanish, French, Italian, Korean, Dutch, Polish, Portuguese (Brazil), Russian, Chinese (Simplified and Traditional). Translation corrections are welcome (open an issue on GitHub or comment on the mod.io page).
 
@@ -76,11 +78,12 @@ Languages: English, Japanese, German, Spanish, French, Italian, Korean, Dutch, P
 - 停留所タブ: 目標カバー率（町の建物の 60・80・95%）に合わせて停留所を自動的に配分して配置ができます。「停留所を設置」を押すと、即座にゲーム内に停留所が配置されます。貨物路線だけが止まる停留所は自動で除外されます。ほかにも旅客路線として使用しない貨物用停留所があれば、右クリックしてこの画面で除外しておくのをおすすめします。カバー率から除外され、路線タブにも表示されなくなり混乱がなくなります。
 - 路線タブ: ハブを中心とした路線の計画・敷設・車両購入が行えるビューです。ハブは、路線が集まる乗り換えの場所で、町に 1 つです。はじめは自動で選ばれていて、停留所を右クリックして「この停留所をハブにする」で替えられます。各グループの停留所はハブ以外は排他となっています。地図の停留所を右クリックすると、新規グループとして独立させるか、選択中のグループに追加することができます。グループごとに、往復・片回りループ・両回りループ、バスかトラムか、ハブに停車するかを選べます。停留所の順はドラッグで入れ替えられ、計画の変更は「もとに戻す」で戻せます。購入する車両は「路線を作る」ボタンの下のドロップダウンリストから選択できます。リストには、ゲーム内であなたがいま走らせている編成が、新しく購入した順に並びます。
 - 経路の調整: 地図の左上にある「経路」を「カスタム」に切り替えると、選択中のグループについて、曲がり角・住宅街・ハブの U ターンをどれだけ避けるかを、無視・弱・中・強から選べます。トラムでは、線路のある道を優先することもできます。変更後の経路はすぐ地図に出るので、見比べながら決められます。
-- 運行中の路線: 乗車率が表示されている展開ボタンを押すと、停留所の間ごとの平均乗車率と、停留所ごとの平均待ち人数が、路線ごとに表示されます（どちらも直近 10 回の平均）。車両を追加すべきなのか、路線自体を分離・統合すべきなのかは、今の待ち人数と乗車率だけでは判断が難しいため、過去の平均から状況を把握できるようにしています。車両の追加と入れ替えも、同じ行のボタンで行えます。グループを変更してもう一度「路線を作る」を押すと、路線が書き換わります。
+- 運行中の路線: 路線の行の乗車率の展開ボタンを押すと、停留所の間ごとの平均乗車率と、停留所ごとの平均待ち人数が、路線ごとに表示されます（どちらも直近 10 回の平均）。ボタンには、その記録の平均乗車率が出ます（記録に値が出ていないとき、たとえば車両が 1 周するまでは「–」）。いま走っている車両の平均乗車率は、車両のボタンのツールチップに出ます。車両を追加すべきなのか、路線自体を分離・統合すべきなのかは、今の待ち人数と乗車率だけでは判断が難しいため、過去の平均から状況を把握できるようにしています。車両の追加と入れ替えも、同じ行のボタンで行えます。グループを変更してもう一度「路線を作る」を押すと、路線が書き換わります。
 
 ### 知っておいてほしいこと
 
 - 町ウィンドウの「プランナーを開く」か、画面の下のバーにあるバスとトラムの絵のボタン（画面の中央にいちばん近い町が開きます）から開きます。
+- 路線・車両・停留所のウィンドウにも「プランナーを開く」があります（1 つの町の中だけを走る自分のバスとトラムの路線と、町の停留所のとき）。路線ウィンドウと、バスターミナルなど設定のできる駅のウィンドウでは、ウィンドウの下のボタンの行（ゲームの「路線管理」「設定」の隣）にあります。車両ウィンドウでは、下のボタンの行に、アイコンだけで出ます（マウスを乗せると「プランナーを開く」）。路線・駅のウィンドウでも、行に字が入りきらないときはアイコンだけになります。道路停留所など、下のボタンの行が無いウィンドウでは、タイトルの下に出ます。押すと路線タブが開き、その路線のグループが選ばれます（車両からは、その路線の車両の一覧を、停留所からは、そのグループの停留所の一覧を開きます）。その町のプランナーを開いているときは、まだ「路線を作る」を押していない変更と「もとに戻す」の履歴は残ります（プランナーを開いたあとにゲームで作った路線・停留所のときは、町を 1 回読み直すため残りません）。
 - 「路線を作る」を押す前にプランナーを閉じると、グループ分けの変更は残りません。
 - 車庫は建てません。バスには、路線と道路でつながった道路車庫が要ります。トラムには、町の中か近くに、路線と道路でつながったトラム車庫が要ります。車庫からの線路はプランナーが敷設します。車庫が無いと、路線だけができて車両は購入されません。トラム車庫のある町では、最初のグループがトラムになります（バスに切り替えられます）。
 - 購入するのは、すでに自分の路線を走っている車両と同じ編成です。一覧はバスとトラムで別です。その種類がまだ 1 台も走っていないときは、購入できる中で騒音がいちばん低い車両を選びます。ほかの車両にしたいときは、路線マネージャーで 1 台購入して路線に入れると、一覧に出ます。
@@ -93,6 +96,7 @@ Languages: English, Japanese, German, Spanish, French, Italian, Korean, Dutch, P
 - 町の外へ出る路線と、往復でもループでもない路線は、地図に表示するだけで変えません。
 - 両回りループを片回りか往復に替えて「路線を作る」を押すと、2 本のうち 1 本が削除され、車両は残る路線に移ります。
 - 車両を売却するのは、「入れ替え」を押して確認したときだけです。
+- Age of Mobility が入っていて、車両の経年劣化がオンのゲームでは、耐用年数に達した車両の年数が車両の一覧で赤くなり、その路線の行に赤い警告のアイコンが出ます（ツールチップに台数）。年数のツールチップには、耐用年数のうちどれだけ使ったかと、残りの期間が出ます。
 
 対応言語：英語・日本語・ドイツ語・スペイン語・フランス語・イタリア語・韓国語・オランダ語・ポーランド語・ポルトガル語（ブラジル）・ロシア語・中国語（簡体字・繁体字）。訳の直しの提案を歓迎します（GitHub の issue か mod.io のページのコメントへ）。
 

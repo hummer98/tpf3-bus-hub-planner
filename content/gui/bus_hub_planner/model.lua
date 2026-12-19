@@ -23,6 +23,9 @@ local terminal = require "hummer_bus_hub_planner::/gui/bus_hub_planner/terminal.
 -- the occupancy record (spec 11.40): read here through occlog only (its
 -- save data key is named there alone)
 local occlog = require "hummer_bus_hub_planner::/gui/bus_hub_planner/occlog.lua"
+-- the vehicles past their lifespan, with Age of Mobility's ageing on (spec
+-- 11.67)
+local lifespan = require "hummer_bus_hub_planner::/gui/bus_hub_planner/lifespan.lua"
 
 local model = {}
 
@@ -8183,12 +8186,80 @@ function model.lineOcc(vs, k)
 	return present.average(occs)
 end
 
+-- The text of a line row's record button (spec 11.66): the record's
+-- average with its "%", or "–" (section.NO_VALUE) when the field shows
+-- no values.
+function model.lineRecText(avg)
+	if avg == nil then return "\226\128\147" end
+	return tostring(avg) .. "%"
+end
+
+-- The tooltip of a line row's vehicles' button (spec 11.66): what a press
+-- does, under a first line with the average occupancy of the vehicles
+-- running now (none with no share read). open: its list is open.
+function model.lineVehTip(occNow, open)
+	local press = T(open and "BHP_SEC_TIP_VEH_CLOSE" or "BHP_SEC_TIP_VEH_OPEN")
+	if occNow == nil then return press end
+	return T("BHP_SEC_TIP_VEH_OCC", { pct = tostring(occNow) }) .. "\n" .. press
+end
+
+-- Whether the window shows the lifespan (spec 11.67 1): Age of Mobility
+-- with its ageing on, as model.refreshLive last read it (m.aom,
+-- lifespan.read). Not known yet: no.
+function model.lifespanOn(m)
+	return type(m) == "table" and lifespan.on(m.aom)
+end
+
+-- The vehicles of line k among vs (model.liveVehicles) that have reached
+-- their lifespan (read.vehicleLife), any kind.
+function model.lifespanReached(vs, k)
+	local n = 0
+	for _, v in ipairs(type(vs) == "table" and vs or {}) do
+		if v.k == k and type(v.life) == "table" and v.life.reached == true then n = n + 1 end
+	end
+	return n
+end
+
+-- A vehicle row's age as drawn (spec 11.67 2): { text, tip, reached }.
+-- The lifespan shown: past it, base's "Lifetime Reached" and reached
+-- (red); before it, base's "{total} of Lifetime ({age} Remaining)". A
+-- vehicle with no lifespan, one whose lifespan was not read, or a game
+-- that does not show it: base's "Age" (年数), as before. The text is v.age
+-- ("-" when not read), which read.lineVehicles makes from the lifespan's
+-- answer when it read it.
+function model.vehAge(m, v)
+	v = type(v) == "table" and v or {}
+	local out = { text = (type(v.age) == "string" and v.age ~= "") and v.age or "-", tip = T("Age"), reached = false }
+	local life = model.lifespanOn(m) and type(v.life) == "table" and v.life or nil
+	if not life or type(life.lifespan) ~= "number" or life.lifespan <= 0 then return out end
+	if life.reached == true then
+		out.tip, out.reached = T("Lifetime Reached"), true
+	elseif life.share and life.left then
+		out.tip = T("{total} of Lifetime ({age} Remaining)", { total = life.share, age = life.left })
+	end
+	return out
+end
+
+-- The tooltip of a line row's record button (spec 11.66): with a number,
+-- that it is the record's average over its last {n} passes (laps) and what
+-- a press does; with "–", only what a press does. open: its field is open.
+function model.lineRecTip(occRec, laps, open)
+	if occRec == nil then return T(open and "BHP_SEC_TIP_REC_CLOSE" or "BHP_SEC_TIP_REC_OPEN") end
+	return T(open and "BHP_SEC_TIP_REC_AVG_CLOSE" or "BHP_SEC_TIP_REC_AVG_OPEN", { n = tostring(laps or 0) })
+end
+
 -- The rows of a group with lines (spec 3.6, 3.7), one per line in the game:
 --   { k, line, lane = "cw" | "ccw" | nil (two lines), vehicles (on the
 --     line, any kind), frequencySec (the base line window's frequency in
 --     seconds, model.lineFrequency; 0: "--"; nil: not read), frequency
 --     (its text, "{n} 秒" or "--", spec 11.39 6), frequencyExact (its
---     tooltip, "運行頻度：{n} 秒"), occ (average %), add = { disabled, why }, replace = {
+--     tooltip, "運行頻度：{n} 秒"), occ = occNow (the average % of the
+--     vehicles running now; nil with no share read), occRec, recLaps,
+--     recBlank (model.recordAverage: the record's average, nil when its
+--     field shows no values), vehText (the vehicles' button's text: the
+--     count), recText (the record's button's text, spec 11.66),
+--     lifespanSlot, lifespanReached, lifespanIcon, lifespanTip (spec
+--     11.67: only while the game shows the lifespan), add = { disabled, why }, replace = {
 --     disabled, why, n, label, cost, costKind } }
 -- why: "busy" (a build or a purchase runs), "mode" (bus and tram switched,
 -- not built yet), "empty" (the kind's list; for add also a line only a
@@ -8227,6 +8298,34 @@ function model.lineRows(m, g)
 		local r = { k = k, line = line, lane = lane, vehicles = all,
 			frequencySec = sec, frequency = text, frequencyExact = text and T("BHP_SEC_TIP_HEADWAY", { count = text }) or nil,
 			occ = model.lineOcc(vs, k), kind = kind }
+		-- the two numbers of the row (spec 11.66): the vehicles running now
+		-- (occNow, on the vehicles' button's tooltip) and the line's
+		-- occupancy record (occRec, on the record's button: the same record
+		-- its field shows, so the button and the field agree)
+		r.occNow = r.occ
+		local ra = model.recordAverage(m, g, k)
+		r.occRec, r.recLaps, r.recBlank = ra.avg, ra.laps, ra.blank
+		r.vehText = tostring(all)
+		r.recText = model.lineRecText(r.occRec)
+		-- the vehicles past their lifespan (spec 11.67 3): a place for the
+		-- alert on every row while the game shows the lifespan (lifespanSlot,
+		-- so the rows' buttons start in one column), the alert with its
+		-- count where there are some
+		if model.lifespanOn(m) then
+			r.lifespanSlot = true
+			r.lifespanReached = model.lifespanReached(vs, k)
+			r.lifespanIcon = r.lifespanReached > 0
+			-- (which ones, by entity, for the e2e: only with one or more)
+			if r.lifespanIcon then
+				r.lifespanVehicles = {}
+				for _, v in ipairs(vs) do
+					if v.k == k and type(v.life) == "table" and v.life.reached == true then
+						r.lifespanVehicles[#r.lifespanVehicles + 1] = v.entity
+					end
+				end
+			end
+			if r.lifespanIcon then r.lifespanTip = T("BHP_SEC_TIP_LIFESPAN", { n = tostring(r.lifespanReached) }) end
+		end
 		-- the line's name in the game (spec 11.39 8: the direction's
 		-- tooltip, "右回り：{路線名}"); nil when not read or empty
 		local nm = model.lineName(m, line)
@@ -8735,7 +8834,7 @@ function model.vehicles(m, g)
 	local out = {}
 	if not g.built then return out end
 	for k, line in ipairs(g.lines or {}) do
-		for _, v in ipairs(read.lineVehicles(line)) do
+		for _, v in ipairs(read.lineVehicles(line, model.lifespanOn(m))) do
 			-- no direction word on the vehicle: each list is under its own
 			-- line's row since 68e598b, which names the direction (the
 			-- direction on every row had no use)
@@ -9617,6 +9716,12 @@ function model.refreshLive(m, buildMod)
 	local live = { vehicles = {}, waiting = {}, noDepot = {}, warnings = {}, names = {}, wpStreets = {}, lineStops = {},
 		freqs = {}, platforms = {}, relayFix = {} }
 	local sig = {}
+	-- whether the window shows the lifespan (spec 11.67 1), read before
+	-- the vehicles (model.vehicles reads it then); in sig, so the rows and
+	-- lists are drawn again when it comes to be known
+	local okL, cond = pcall(lifespan.read)
+	m.aom = okL and cond or { why = tostring(cond) }
+	sig[#sig + 1] = "A" .. tostring(m.aom.state)
 	-- the groups whose cut legs want the streets read again (model.cutReadDue);
 	-- the first read since open (no live read yet) only remembers, decided
 	-- once for the read, not a group
@@ -9634,6 +9739,13 @@ function model.refreshLive(m, buildMod)
 			-- and a tram bought keep the count, and the card's bus / tram
 			-- must change all the same
 			sig[#sig + 1] = g.id .. ":" .. #vs .. ":" .. tostring(present.modeLock(vs))
+			-- the vehicles past their lifespan of each line (spec 11.67 4:
+			-- the alert comes and goes at once)
+			if model.lifespanOn(m) then
+				local life = {}
+				for k = 1, #(g.lines or {}) do life[k] = tostring(model.lifespanReached(vs, k)) end
+				sig[#sig + 1] = "L" .. g.id .. ":" .. table.concat(life, "/")
+			end
 			-- the base game's problems of each line (getDetailedLineProblems),
 			-- read again every time: a street changed by hand or a stop gone
 			-- cuts a line at any time. Kept as values (spec 6.1, 11.50: the
@@ -9755,6 +9867,15 @@ function model.refreshLive(m, buildMod)
 			end
 		end
 	end
+	-- the lifespans not read in this read (spec 11.67 (d): those rows keep
+	-- their age as before, with no colour): one count a read, the log line
+	-- once (read.log)
+	local fails = read.lifeFailures and read.lifeFailures() or nil
+	if type(fails) == "table" and (fails.n or 0) > 0 then
+		read.log("vehlife", "vehicle lifespans not read, ages shown without it: " .. tostring(fails.n), "warn",
+			{ what = "base's " .. lifespan.FN .. " (spec 11.67)", n = fails.n,
+			first = type(fails.first) == "table" and fails.first or nil })
+	end
 	-- the streets and the ways on them read again for a cut new since the
 	-- last read (BHP-109; spec 11.50): as at open, the streets, the
 	-- lanes with them (model.reloadStreets) and the ways (model.prepareWays).
@@ -9825,9 +9946,10 @@ function model.refreshLive(m, buildMod)
 	-- the occupancy record (spec 11.40 S11): read every REC_EVERY_S, at
 	-- open and right after a field opened; an open field whose line's
 	-- record changed draws again (its row's occupancy number with it)
-	-- a field whose line has no vehicle with a share read any more is
-	-- closed (spec 11.40 3: no button then; it stays closed when one comes
-	-- back), before the read, so its line leaves the sig with it
+	-- a field whose line left its group, or whose group is gone or no
+	-- longer built, is closed (spec 11.66: a built line's row keeps its
+	-- button, its vehicles sold or not), before the read, so its line
+	-- leaves the sig with it
 	local okC, errC = pcall(model.closeRecordsWithoutOcc, m)
 	if not okC then read.log("occclose", "closing the occupancy fields failed: " .. tostring(errC)) end
 	local okR, errR = pcall(model.readRecord, m)
@@ -9842,24 +9964,34 @@ function model.refreshLive(m, buildMod)
 	return table.concat(sig, ",")
 end
 
--- The line rows' numbers (the frequency, the occupancy) are drawn again
+-- The line rows' numbers (the frequency, the two occupancies) are drawn again
 -- for themselves at most this often (s, the application's time;
 -- BHP-116). One redraw is the whole window's and the map's, about 20 ms
 -- of Lua with 5 groups [計測].
 model.ROWS_EVERY = 10
 
--- The numbers the line rows show of m.live, as one text: each line's
--- frequency (s) and occupancy (%) as the row prints them (their tooltip's
--- speed comes from the same). No game call: the window's body keeps what
--- it drew with it (m.rowsDrawn), model.liveDraw compares.
+-- The numbers the line rows show of m.live and the record read, as one
+-- text: each line's frequency (s), its vehicles' button (the count, and
+-- the occupancy now on its tooltip) and its record's button (the record's
+-- average or "–", and its passes) as
+-- the row shows them (spec 11.66; the frequency's tooltip's speed comes
+-- from the same). No game call: the window's body keeps what it drew with
+-- it (m.rowsDrawn), model.liveDraw compares.
 function model.rowNumbers(m)
 	local parts = {}
 	for _, g in ipairs(m.state.groups) do
 		if model.hasLineRows(g) then
 			local vs = model.liveVehicles(m, g)
 			for k, line in ipairs(g.lines) do
+				local n = 0
+				for _, v in ipairs(vs) do if v.k == k then n = n + 1 end end
+				-- (the share now: the vehicles' button's tooltip, so it
+				-- is new every ROWS_EVERY too; the record's passes: its
+				-- button's tooltip's "直近 {n} 回")
+				local ra = model.recordAverage(m, g, k)
 				parts[#parts + 1] = tostring(line) .. "=" .. tostring(model.lineFrequency(m, line) or "") .. "/"
-					.. tostring(model.lineOcc(vs, k) or "")
+					.. tostring(n) .. ":" .. tostring(model.lineOcc(vs, k) or "") .. "/"
+					.. model.lineRecText(ra.avg) .. ":" .. tostring(ra.laps)
 			end
 		end
 	end
@@ -9931,21 +10063,18 @@ function model.setRecordOpen(m, g, k, on)
 	return true
 end
 
--- Whether line row k of a built group shows its occupancy, so its button
--- (spec 11.40 3): a vehicle on it whose share was read (present.average
--- of the live vehicles' occ, as model.lineRows' r.occ; 0 vehicles: no).
+-- Whether line row k of a built group has its record's button (spec
+-- 11.66): every built line's row, with vehicles or not, so a field stays
+-- open while the player sells and buys (before, spec 11.40 3: only with a
+-- vehicle whose share was read).
 function model.recordAvailable(m, g, k)
-	if type(g) ~= "table" or not g.built or type(g.lines) ~= "table" or g.lines[k] == nil then return false end
-	local occs = {}
-	for _, v in ipairs(model.liveVehicles(m, g)) do
-		if v.k == k then occs[#occs + 1] = v.occ end
-	end
-	return present.average(occs) ~= nil
+	return type(g) == "table" and g.built and type(g.lines) == "table" and g.lines[k] ~= nil or false
 end
 
 -- Closes the open fields whose row has no button any more
--- (model.recordAvailable false: its vehicles sold, none read) and those
--- of a group gone or no longer built. Returns how many it closed.
+-- (model.recordAvailable false: the line left its group) and those of a
+-- group gone or no longer built. Returns how many it closed. (The name is
+-- the one before spec 11.66, when a row with no share read lost its button.)
 function model.closeRecordsWithoutOcc(m)
 	if type(m.recOpen) ~= "table" or next(m.recOpen) == nil then return 0 end
 	local keep = {}
@@ -10137,6 +10266,65 @@ local function liveLineGroups(m, g, k)
 	return out
 end
 
+-- The record a row's field shows and its note (spec 11.40 6-8, S12): the
+-- record (turned to the line's stops when the hub was put first; nil when
+-- stale, not read or none), whether a leg has no pass / a pass, the note,
+-- blank, the stops (the game's line's now, else the record's) and the
+-- line. nil for a row with no line. One place for model.recordRows and
+-- model.recordAverage, so the record's button shows a number exactly when
+-- the field shows values (spec 11.66).
+local function recordShown(m, g, k)
+	local line = type(g) == "table" and type(g.lines) == "table" and g.lines[k] or nil
+	if line == nil then return nil end
+	local R = m.recRead
+	local rec = R and type(R.lines) == "table" and R.lines[line] or nil
+	local stops = liveLineGroups(m, g, k)
+	local shown, stale = rec, false
+	if rec and stops then
+		local how, by = occlog.sameSig(rec.stops, stops)
+		if how == "rotated" then
+			shown = occlog.rotate(rec, by)
+		elseif how ~= "same" then
+			shown, stale = nil, true
+		end
+	end
+	if not stops and rec then stops = rec.stops end
+	stops = stops or {}
+	local unread = R ~= nil and R.unread == true
+	if unread then shown = nil end
+	-- anyPass: a leg has a pass. A line's row with none is fresh too (spec
+	-- 11.40 f: "作った・作り直した直後"): the GUI script keeps an empty row
+	-- for a line taken again (resets, laps 0), not none until a pass
+	local anyEmpty, anyPass = false, false
+	if shown then
+		for i = 1, #shown.stops do
+			if #(shown.legs[i] or {}) == 0 then anyEmpty = true else anyPass = true end
+		end
+	end
+	local note
+	if unread then note = "unread"
+	elseif R and R.off then note = "off"
+	elseif stale then note = "stale"
+	elseif not rec or not anyPass then note = "fresh"
+	elseif anyEmpty then note = "none" end
+	-- (off with a record that is stale or not there: no values to keep)
+	local blank = shown == nil or (note ~= nil and note ~= "off")
+	return { line = line, shown = shown, note = note, blank = blank, stops = stops }
+end
+
+-- The number of a row's record button (spec 11.66): { avg (the legs'
+-- averages, unrounded, averaged with each leg alike and rounded:
+-- occlog.lineAvg; an out-and-back's both ways in one number; nil when the
+-- field shows no values: model.recordRows' blank, or no leg with a pass),
+-- laps (occlog.laps: the tooltip's "直近 {n} 回"), blank }. From the
+-- record the window read last (model.readRecord); no game call.
+function model.recordAverage(m, g, k)
+	local s = recordShown(m, g, k)
+	if not s then return { laps = 0, blank = true } end
+	local avg = (not s.blank and s.shown) and occlog.lineAvg(s.shown) or nil
+	return { avg = avg, laps = s.shown and occlog.laps(s.shown) or 0, blank = s.blank }
+end
+
 -- What a row's field shows (spec 11.40 5-9, S12): nil for a row with no
 -- line, else
 --   { line, k, note = nil | "unread" | "off" | "stale" | "fresh" | "none"
@@ -10157,44 +10345,13 @@ end
 -- record's. A record turned against them (the hub put first: the GUI
 -- script turns it at its next list) is shown turned; one of another order
 -- is stale until the GUI script takes it again. The row's occupancy
--- number is not from here (model.lineRows' present.average: spec 11.40 4).
+-- number is model.recordAverage, of the same record (spec 11.66).
 function model.recordRows(m, g, k)
-	local line = type(g) == "table" and type(g.lines) == "table" and g.lines[k] or nil
-	if line == nil then return nil end
-	local R = m.recRead
-	local rec = R and type(R.lines) == "table" and R.lines[line] or nil
-	local stops = liveLineGroups(m, g, k)
-	local shown, stale = rec, false
-	if rec and stops then
-		local how, by = occlog.sameSig(rec.stops, stops)
-		if how == "rotated" then
-			shown = occlog.rotate(rec, by)
-		elseif how ~= "same" then
-			shown, stale = nil, true
-		end
-	end
-	if not stops and rec then stops = rec.stops end
-	stops = stops or {}
-	local unread = R ~= nil and R.unread == true
-	if unread then shown = nil end
-	local out = { line = line, k = k, legs = {}, stops = {}, laps = shown and occlog.laps(shown) or 0, cols = 0, rows = 0,
-		perRow = model.recordLegsPerRow() }
-	-- anyPass: a leg has a pass. A line's row with none is fresh too (spec
-	-- 11.40 f: "作った・作り直した直後"): the GUI script keeps an empty row
-	-- for a line taken again (resets, laps 0), not none until a pass
-	local anyEmpty, anyPass = false, false
-	if shown then
-		for i = 1, #shown.stops do
-			if #(shown.legs[i] or {}) == 0 then anyEmpty = true else anyPass = true end
-		end
-	end
-	if unread then out.note = "unread"
-	elseif R and R.off then out.note = "off"
-	elseif stale then out.note = "stale"
-	elseif not rec or not anyPass then out.note = "fresh"
-	elseif anyEmpty then out.note = "none" end
-	-- (off with a record that is stale or not there: no values to keep)
-	out.blank = shown == nil or (out.note ~= nil and out.note ~= "off")
+	local s = recordShown(m, g, k)
+	if not s then return nil end
+	local shown, stops = s.shown, s.stops
+	local out = { line = s.line, k = k, legs = {}, stops = {}, laps = shown and occlog.laps(shown) or 0, cols = 0, rows = 0,
+		perRow = model.recordLegsPerRow(), note = s.note, blank = s.blank }
 	local n = #stops
 	if n == 0 then return out end
 	local label = recordLabeller(m, g)
