@@ -7,6 +7,8 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-20
+
 ### Added
 - An "Open the planner" button in the game's line, vehicle and station
   windows. In a line window, and in the window of a station with settings
