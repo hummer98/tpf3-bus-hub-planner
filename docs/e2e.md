@@ -23,7 +23,7 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 - 5 秒以内にだれも依頼を取らなければエラー（町ウィンドウもプランナーも開いていない）。`state` と `linestops` は 2 秒で、セーブの計画とゲームの値だけで答える。
 - `build`・`place`・`addconsist`・`replace` は、始まったところで `started: true` を返す。終わりは `state` の `busy` で見る。
 - 答えが `queued: true` のときは、`result '{"seq": N}'` であとから読む。
-- 問い合わせの枠は 1 つなので、読むだけの命令を同時に 2 つ打つと、片方がエラーになる。打ち直す。
+- 問い合わせの枠は 1 つなので、読むだけの命令を同時に 2 つ打つと、あとの命令がすぐ「another read (…) is in progress」のエラーで返る（先の命令はそのまま続く）。先の命令が終わってから打ち直す。終わらないまま 10 秒を過ぎた問い合わせ（途中で切れた命令）は、次の命令の邪魔をしない。
 
 ## 命令
 
@@ -51,7 +51,7 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `fillstate` | なし | 範囲の丸の設定と、最後に描いた丸（停留所・位置・直径・濃さ） |
 | `calibstate` | なし | 較正の印（`calib`）の位置と四角 |
 | `flowstate` | なし | 操作中のグループの線の明滅の設定と、最後に描いた中身 |
-| `mousetrace` | `after` | 路線タブの一覧が受けたマウスとスクロールの記録 |
+| `mousetrace` | `after` | 路線タブの一覧が受けたマウスとスクロールの記録。部品 `part` は `card`（グループのセクション）・`head`・`srow`（停留所の行）・`vrow`（車両の行。`vehicle`・`k` つき）・`scroll`。`took` はその部品が受けたと返したか |
 | `vanillaprobe` | なし | バニラの乗り場の選択の部品に、プランナーの Lua の状態から届くか（調べもの用） |
 
 ### 変える命令
@@ -91,7 +91,7 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `drop` | `group*`、`onto*`、`stop*` | 停留所の行を、別の行へドラッグする |
 | `autoorder` | `group*` | 「おすすめの順に並べ直す」 |
 | `rowhover` | `group*`、`stop` | 停留所の行にマウスを乗せる |
-| `rowlocate` | `group*`、`stop*` | 停留所の行の「地図で見る」 |
+| `rowlocate` | `group*`、`stop*`、`row` | 停留所の行の「地図で見る」。`row` は一覧の中の行の位置（`groups[].rows` の番号）。無ければ、その停留所の最初の行 |
 | `setcolor` | `b*`、`g*`、`group*`、`r*` | グループの色。作成済みの路線の色は、その場で変わる |
 | `route` | `group*`、`homes`（0・1・2・3）、`hub`（0・1・2・3）、`mode`（vanilla・bhp）、`track`（0・1・2・3）、`turn`（0・1・2・3） | 経路の「標準」（`vanilla`）・「カスタム」（`bhp`）と、重みの段（0〜3） |
 | `veh` | `delta*`（1・-1）、`group*` | まだ路線の無いグループの台数 |
@@ -110,6 +110,8 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `wpdeleteone` | `group*`、`index*`、`stop*` | 通過点を 1 つ、ゲームの路線からその場で消す |
 | `termopen` | `group*`、`stop*`、`visit`、`x`、`y` | 停留所の行の「ターミナルを選択」を開く |
 | `termclose` | なし | 「ターミナルを選択」を閉じる |
+| `vehmenu` | `vehicle*`、`item`（sell・replace・sendCurrent・sendLast）、`confirm`、`x`、`y` | 車両の行の右クリックのメニューを開く（行の右ボタンの押下と同じ）。`item` でその項目も押す（sell と送るはゲームが変わる。試験用のセーブだけ）。下の「車両の行の右クリックのメニュー」 |
+| `vehmenuclose` | なし | 車両の行のメニューを閉じる |
 | `termpick` | `item*` | 同じ停留所に 2 回止まるときのメニューの項目を選ぶ |
 | `termset` | `group*`、`station*`、`stop*`、`terminal*`、`visit` | 優先の乗り場を替える（ゲームの路線が変わる） |
 | `termalt` | `add*`、`group*`、`station*`、`stop*`、`terminal*`、`visit` | 代わりの乗り場を追加・削除する（ゲームの路線が変わる） |
@@ -146,6 +148,8 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `option`・`options` | 目標カバー率の 3 案（停留所の数とカバー率） |
 | `coverage` | タブの右の数 `{pct, hit, n, people, total, by}`。`by` は住人の数え方（`residents`・`capacity`） |
 | `groups` | グループごとの形・種類・状態（`status`: new・built・changed）・停留所の順（`orderKind`）・路線・色・経路（`routeValue`）・警告（`lineNotes`・`buildBlock`） |
+| `groups[].orderNo` | グループの並びの番号（セーブに残す、路線ごとの番号のうち、いちばん小さいもの）。グループはこの順に並ぶ。番号がまだ無いときは無い |
+| `orderStore` | セーブに残した並び（キー `hummer_bus_hub_planner.order`）を、ウィンドウが持っている形で `{lines, next, read}`。`lines` は路線の id（文字列）ごとの番号、`next` は次に振る番号、`read: false` はウィンドウを開いたときに読めなかった（そのときは id の順に並び、書かない）。開いたときに無くなった路線の行は掃除してある。番号の無いグループに振った番号は、開いたときに書く。`write` は最後の書き込み `{what, ok, put, why}`（`what` は `open`（開いたとき）か `build`（作ったあと）、`put` は開いたときに番号を振った路線の数、`why` は作ったあとに書かなかった理由 `unread`・`write failed`）。開いたときの書き込みが失敗すると（`ok: false`）、その回に振った番号はウィンドウからも外し（`lines` に無く、`groups[].orderNo` も無い）、次に開いたときにもう一度振る。開いたときに書くものが無かったときは、作るまで `write` が無い |
 | `groups[].rows` | 停留所の一覧を開いているとき、最後に描いた行（`kind`: stop・hub・turn・order・waypoint） |
 | `groups[].lineRows` | 路線の行（台数・間隔・乗車率と、ボタンを押せるか）。乗車率の欄は下の「lineRows の乗車率」 |
 | `stops` | 停留所ごとの位置・範囲・グループ・除外・ゲームにあるか |
@@ -157,9 +161,67 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `undo`・`redo` | 戻せる・やり直せる数 |
 | `buttons`・`dialog`・`busy` | 下の大きなボタンの字と押せるか、失敗のダイアログ、処理の途中か |
 | `recRead` | ウィンドウが最後に読んだ運行記録 |
-| `aom` | 耐用年数を見せるか（仕様 11.67）。下の「耐用年数」 |
-| `vehicleRows` | 開いている車両の一覧の、最後に描いた行（`"<グループ>:<k>"` ごと）。行の `reached`・`ageClass`・`ageTip` は下の「耐用年数」 |
+| `aom` | 耐用期限を見せるか（仕様 11.67）。下の「耐用期限」 |
+| `vehicleRows` | 開いている車両の一覧の、最後に描いた行（`"<グループ>:<k>"` ごと）。行の `reached`・`ageClass`・`ageTip` は下の「耐用期限」 |
+| `vehMenu` | 車両の一覧の行で受けた右ボタンと、そのメニュー（下の「車両の行の右ボタン」「車両の行の右クリックのメニュー」）。一度も受けていなければ無い |
 | `jump` | 路線・車両・停留所のウィンドウの「プランナーを開く」の最後の押下（プランナーが開いているときだけ出る。閉じているときは `jumpshow` の `last` で読む）。下の「ウィンドウのボタン」 |
+| `mark` | 停留所・車両のウィンドウから開いたときに地を付けた行と、その行へのスクロール。下の「ウィンドウのボタン」の「押した行の印」 |
+
+### 車両の行の右ボタン
+
+開いている車両の一覧の行は、右ボタンの `Pressed`・`Released`・`Clicked` を受ける（受けたと返す）。`Pressed` でメニューを開く（下の「車両の行の右クリックのメニュー」）。開くだけでは、計画・Undo・操作中のグループ・行の印は変えない。右ボタン以外（左ボタン・ホイール・マウスの移動）は受けず、今までどおりグループのセクションとボタンに届く。
+
+| 読む口 | 中身 |
+|---|---|
+| `mousetrace` の `part: "vrow"` | 車両の行が受けた出来事 1 つずつ: `vehicle`（車両の entity）・`group`・`k`（路線の行の番号、路線の無いグループは 0）・`type`・`button`・`took`（右ボタンの 3 つは `true`）・`x`・`y`・`seq`・`at`。`Moved`・`Entered`・`Exited` は数だけ（`counts.vrow`） |
+| `state` の `vehMenu.n` | 受けた右ボタンの出来事の数 |
+| `state` の `vehMenu.last` | 最後に受けた右ボタンの出来事: `vehicle`・`group`・`k`・`type`・`seq`（`mousetrace` の `seq`）・`at`（壁時計の秒） |
+| `state` の `vehMenu.lastPress` | 最後の右ボタンの `Pressed`: `vehicle`・`group`・`k`・`x`・`y`（画面の座標、ゲームが渡した値）・`seq`・`at` |
+
+### 車両の行の右クリックのメニュー
+
+車両の行の右ボタンの `Pressed` で、ゲームの PopoverWindow（停留所の行の「ターミナルを選択」と同じ窓。開くのはどちらか 1 つ）を、名前のボタンの左下に開く。項目は「売却する」「この車両を買い替え」「（選択中）グループ N に送る」「（新規作成）グループ N に送る」。送るの 2 つは、送り先が別のグループで路線があるときだけ出る（選択中と最後のグループが同じなら（選択中）だけ）。両回りループへは、押した時点で車両の少ない方の路線へ、同じ数なら右回りへ。項目を押すと、その時点で項目を作り直し、灰色になっていれば何も送らない。車両がもう元の路線にいなければ何も送らない。どれも Undo に入れず、グループを「変更あり」にしない。失敗だけを失敗のダイアログに出す。
+
+| 読む口 | 中身 |
+|---|---|
+| `state` の `vehMenu.open` | メニューが開いているか |
+| `state` の `vehMenu.menu` | 開いているメニュー: `vehicle`・`group`・`k`・`at`（`x`・`y`、画面の割合）・`drawn`（メニューの中身の四角 `x`・`y`・`w`・`h`、画面の割合。枠と padding の内側になる見込みで、ゲームではまだ照らしていない。描いたあとに入り、読めた最後の値が残る）・`drawnWhy`（最後の読みで `drawn` を読めなかった理由。読めたら無い: `noRef`（メニューの ref が取れない）・`expired`（ref が失効）・`noNode`（node が無い）・`getPosition: <ゲームのエラーの文>`・`noNumbers`（x・y が数でない））・`row`（開いたときの名前のボタンの四角、同じ形。`drawn.y` が `row.y + row.h` 以上なら行の下に開いている）・`protectedRead`（ミッションの守りを読めたか）・`items`（項目ごとに `key`・`shown`・`disabled`・`why`・`text`・`tip`・`dest`（送り先: `group`・`line`・`k`・`lane`（cw・ccw）・`n`・`counts`）） |
+| `state` の `vehMenu.lastSent` | 最後に押した項目: `item`・`vehicle`・`group`・`k`・`line`・`sent`（コマンドを送った・ダイアログを開いた）・`ok`（ゲームの答え。来るまで `nil`）・`why`・`to`・`toGroup`・`toK`・`counts`・`reason`（送れなかったときのゲームの理由）・`dialog`・`seq`・`at` |
+| `state` の `vehMenu.notOpened` | 最後に開かなかったときの `why`: `noVehicle`・`noGroup`・`gone`・`noPopover`・`noMenu`・`noWindow` |
+| `state` の `vehMenu.closed` | 最後に閉じたときの `why`: `picked`・`onClose`（外のクリック・Esc）・`unmounted`（ゲームが窓を全部消した）・`planner`・`tab`・`listClosed`・`vehicleGone`・`groupGone`・`vehmenuclose`、ほかの行・停留所の行で開いたときはその理由 |
+| `state` の `vehMenu.opens` | 開いた回数 |
+| `trace` の `kind: "vehmenu"` | 開いた・開かなかった・押した・送った・ゲームの答え |
+
+`map.liveSteps`・`liveCounts` は、最後に走った走行中の読みのもの。メニューの売却・送るの直後は、ゲームの答えのあとに時間を測らない読みが走るので、`map.liveMs`（時間を測った最後の読み）と別の読みの値になりうる。
+
+灰色の `why`: `busy`（ほかの処理の途中）・`protected`（ミッションで守られた車両。ゲームの守りの一覧を読めたときだけ）・`protectedLine`（送り先の路線全体が守られている）・`mode`（バス・トラムを替えて、まだ路線を作っていない）・`kind`（グループと車両の種類が違う）・`onlyBus`・`onlyTram`・`nowire`（買い替えで架線を張る道があり、路線を作るのを待つ）・`destNowire`（送り先の路線に、このトラムが走れない架線の無い道がある。路線の行と同じ読み方: 手を入れていないグループは、ゲームの路線の道。変えたグループは、描いている道）・`empty`（買う編成が無い）。
+
+`vehmenu` の答え: `opened`・`why`・`picked`（`ran`・`why`）・`dialog`（買い替えのダイアログの中身）・`confirmed`・`vehMenu`。売却と送るは、ゲームが答えたあとに返す。
+
+右クリックのあとプランナーが閉じていると `state` は町の一覧だけを返すので、閉じたかどうかは `state` の `windowOpen` と、`mousetrace`（プランナーを開き直しても残る。町ウィンドウが開いていれば、プランナーが閉じていても読める）で読む。
+
+### 重さの記録
+
+開くとき・開いている間の時間は、ゲームを変えずに読める（ms。時計が無いときは `nil`・`false`）。
+
+| 読む口 | 中身 |
+|---|---|
+| `state` の `map.openTimes` | 開いたときの `snapMs`（町の読み）・`openMs`（読みを含めたモデル全体）・`rotateMs`（ハブを通るループの向き）・`liveMs`（開くときの走行中の読み）・`totalMs`（後ろ 3 つの和）。`steps`: モデルの段ごとの ms（`snapshot` 町の読み・`town` 路線と建物の整理・`residents` 住民の読み・`candidates` 停留所の候補・`options` 配置案（計画がまだ無いときだけ。保存した計画は `optionsAgain` の 1 回だけで、`options` はほぼ 0）・`roads` 地図の道・`router` 道の図・`pathProbe`・`reads` 年や字の大きさなどの読み・`plan` 保存した計画の読み込み・`stores` 経路と並びの保存の読み・`groups` グループの読み込み・`consists` 編成・`optionsAgain` 配置案（計画を読んだあと）・`reapply` 配置案の当て直し・`lanes` レーンの読み・`ways` 経路の用意・`view` 地図の範囲・`save` 保存）。`stepsMs`（`steps` の和）・`restMs`（`openMs` − `stepsMs`。どの段にも入らない時間）。`ways`: 開くときの経路の用意の段ごとの ms（`lineTerms` 作った路線の乗り場の読み・`lanes`・`insert`・`bhp` カスタムのグループ・`standard` 標準のグループ・`records` 記録・`waypoints` 通過点・`others` ほかの路線）。`live`・`liveGroups`・`liveCounts`: 開くときの走行中の読みが `LIVE_SLOW_MS` 以上のときだけ、その段ごとの ms と、遅いグループと、回数（下の `liveSteps`・`liveGroups`・`liveCounts`） |
+| `state` の `map.firstDraw` | 最初の描画: `ms`（プランナーの本体の頭から終わり）・`plannerMs`（本体のうち地図を除く）・`mapMs`（地図の最初の描画） |
+| `state` の `map.liveMs` | 2 秒ごとの走行中の読みの、最後の 1 回 |
+| `state` の `map.liveSteps` | 最後の走行中の読みの段ごとの ms。グループごとの読みは、読む口ごとに全グループの和（`vehicles`・`waiting`・`problems`・`relayFix`・`lineStops`・`platforms`・`wpStreets`・`names`・`freqs`）。トラム車庫につながるかは、走行中の読みでは聞かない（車両を買うときだけ）ので `depot` の段は無い。ほかに `consists`（年・字の大きさを含む）・`ways`・`depots`・`replan`・`lifespan`（耐用年数と色の読み）・`lifeFailures`・`cut`・`wpKey`・`terminals`・`record`（乗車率の記録）・`warnings` |
+| `state` の `map.liveGroups` | 最後の走行中の読みで時間のかかったグループ 5 つまで: `"<グループ id>:<ms>,…"`（遅い順）。時計が読めないときは無い |
+| `state` の `map.liveCounts` | 最後の走行中の読みの回数: `depotSearches`（ゲームに車庫を探させた回数。走行中の読みは探さないので、いつも 0）・`routesBuilt`（`warnings` の中で地図の経路を作り直したグループの数）・`trackBuilt`（`warnings` の中で線路の計算をし直したか） |
+| `state` の `otherWays` | ほかの路線の経路の探索: `candidates`（この町のグループでないバス・トラムの路線）・`outside`（そのうち、停留所も停留所の間の直線も道を読んだ円から `OTHER_REACH`（500 m）と区間の直線の長さ × `OTHER_REACH_SHARE`（0.25）の和より遠く、探さなかった路線）・`lines`・`legs`・`found`・`none`・`ms`・`asked` |
+| `trace` の `window.open` | 上の `openTimes` の欄（`steps`・`restMs`・`ways`・`live` も） |
+| `trace` の `window.draw` | 上の `firstDraw` の欄（開いてから最初の走行中の読みのときに 1 回） |
+| `trace` の `streets.reload` | 道の読み直し 1 回ごと: `why`（だれが: `track`・`placed`・`depots`・`hubtrack`・`waypoints`・`cut`・`e2e`）・`ms`・`streets`（道の数）・`same`（今の道と同じで、何も捨てなかった）・`ifChanged`（同じなら捨てない読み方か） |
+| `trace` の `otherways` | ほかの路線の経路を探したとき 1 回（`otherWays` と同じ欄） |
+| `trace` の `ways.reuse` | カスタムのグループの経路を、前に開いたときの答えから使ったか、探して残したとき、経路の用意 1 回につき 1 件: `town`・`groups`・`lines`・`legs`（前の答えを使ったグループ・路線・区間の数）・`searchedGroups`・`searchedLines`（探したグループ・路線の数）・`kept`（探して残した路線の数）・`why`（前の答えと何が違ったか: `none` 残したものが無い・`streets` 道・`lanes` レーンの読み。同じなら無し。`noLanes` レーンの読みが無く残さない）・`homes`（住民の数が違い、住民を重み付けするグループの答えを捨てた: `homes`）・`checkMs`（前の答えと同じかを比べた ms） |
+
+`trace` の `log` に、開くのが `OPEN_SLOW_MS`（500 ms）以上のとき `openslow`、走行中の読みが `LIVE_SLOW_MS`（200 ms）以上のとき `liveslow` が 1 行（`liveslow` は、同じ行が直前の記録 20 件の中にあるときだけ、その行に数えて足す）。どちらも info で、MOD の設定「操作と作成の記録をログに出力」がオンのときだけ stdout.txt に出る。`openslow` の行と欄には、モデルの遅い段（`steps`・`restMs`）・経路の用意の段（`ways`）・開くときの走行中の読みの段（`live`。遅いときだけ）、`liveslow` の行と欄には、段（`steps`）と遅いグループ（`slowest`）も入る。
+
+カスタムのグループの経路は、プランナーを閉じて開き直したとき、道（読んだ道の全部の欄と、読んだ円）・レーンの読み・グループの停留所の並び・停留所の乗り場（車両のノードと、種類ごとの乗り場）・ハブ・重み付け・車両の種類と最高速度・乗り場の選び方・作った路線の乗り場と通過点・（住民を重み付けするグループは）道ごとの住民の数が前と全部同じなら、前に探した答えを使う（探し直したときと同じ答え。カスタムのグループの自動の並びを決める探索も同じ）。前の答えは町ごとに 4 町まで、ゲームを読み込み直すまで持つ（セーブには書かない）。区間がゲームの探索に回ったもの（BHP の探索で届かなかった区間がある路線）は残さない。前の答えを使ったときも `trace` の `ways.search` は出る（区間の `ms` は前に探したときの値）ので、探したかどうかは `ways.reuse` で読む。全部を前の答えから使ったグループには `route.search` が出ない。
 
 ### lineRows の乗車率
 
@@ -177,9 +239,9 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 
 `occRec` は、同じ `state` の `rec.legs[].pct`（区間ごとに丸めた値）から計算した平均と ±1 ずれることがある。`map.rowsDrawn` は路線ごとの `路線=間隔/台数:occNow/recText:recLaps`。
 
-### 耐用年数
+### 耐用期限
 
-Age of Mobility（`hummer_age_of_mobility`）の経年劣化（設定 `vehicle_aging`）がオンのゲームだけ、耐用年数に達した車両の年数を赤にし、その路線の行にアイコンを出す（仕様 11.67）。
+Age of Mobility（`hummer_age_of_mobility`）の経年劣化（設定 `vehicle_aging`）がオンのゲームだけ、耐用期限に達した車両の年数を赤にし、その路線の行にアイコンを出す（仕様 11.67）。
 
 | 欄 | 中身 |
 |---|---|
@@ -189,10 +251,10 @@ Age of Mobility（`hummer_age_of_mobility`）の経年劣化（設定 `vehicle_a
 | `aom.present`・`aom.aging` | Age of Mobility があるか、経年劣化がオンか |
 | `aom.why` | `params` で読めなかった理由（例 `params: empty`） |
 | `groups[].lineRows[].lifespanSlot` | 路線の行にアイコンの場所（18＋隙間 4）を取っているか。`aom.state` が `on` の間、全部の行で `true` |
-| `groups[].lineRows[].lifespanReached` | その路線の、耐用年数に達した車両の台数（`on` の間だけ） |
+| `groups[].lineRows[].lifespanReached` | その路線の、耐用期限に達した車両の台数（`on` の間だけ） |
 | `groups[].lineRows[].lifespanIcon`・`lifespanTip` | アイコンを出しているか（台数が 1 以上）と、そのツールチップ |
-| `groups[].lineRows[].lifespanVehicles` | 耐用年数に達した車両の entity の一覧（`on` で 1 台以上のときだけ） |
-| `vehicleRows[...].rows[].reached` | その車両が耐用年数に達しているか（`on` の間だけ `true` になる） |
+| `groups[].lineRows[].lifespanVehicles` | 耐用期限に達した車両の entity の一覧（`on` で 1 台以上のときだけ） |
+| `vehicleRows[...].rows[].reached` | その車両が耐用期限に達しているか（`on` の間だけ `true` になる） |
 | `vehicleRows[...].rows[].ageClass` | 年数の字の class（達していれば `negative` を含む） |
 | `vehicleRows[...].rows[].ageTip` | 年数のツールチップ（`Lifetime Reached`・`{total} of Lifetime ({age} Remaining)` の訳、または `Age` の訳） |
 | `vehicleRows[...].rows[].purchase`・`lifespan` | 判定のもとにした購入の時刻と耐用年数（ゲームの ms。読めた車両だけ） |
@@ -201,10 +263,17 @@ Age of Mobility（`hummer_age_of_mobility`）の経年劣化（設定 `vehicle_a
 
 ```
 "aom": {"state": "on", "source": "save", "raw": 2, "present": true, "aging": true, "why": "params: ..."}
-"lineRows": [{"k": 1, "lifespanSlot": true, "lifespanReached": 1, "lifespanIcon": true, "lifespanTip": "耐用年数に達した車両：1", "lifespanVehicles": [26591], ...},
+"lineRows": [{"k": 1, "lifespanSlot": true, "lifespanReached": 1, "lifespanIcon": true, "lifespanTip": "耐用期限に達した車両：1", "lifespanVehicles": [26591], ...},
              {"k": 2, "lifespanSlot": true, "lifespanReached": 0, "lifespanIcon": false, ...}]
 "vehicleRows": {"3:1": {"rows": [{"age": "21 年", "reached": true, "ageClass": "bhp-text, negative, ...", "ageTip": "耐用期限に到達"}]}}
 ```
+
+**入れ替え**: `on` の間は、選んである編成と同じ形式の車両でも、耐用期限に達したものは「入れ替え」の対象になる（達していない同じ形式の車両はそのまま。形式が違う車両は今までどおり全部）。`off`・`none`・まだ分からない間は今までどおり、形式が違う車両だけ。行の `replace.n`・`replace.cost` と、ダイアログの数・費用・送る車両は、同じ選び方から出る。同じ形式で達した車両が 1 台も無く、形式が違う車両も無ければ、`replace.why` は `same`。
+
+| 欄 | 中身 |
+|---|---|
+| `groups[].lineRows[].replace.other`・`replace.aged` | 行の `replace.n` のうち、形式が違う車両の数と、同じ形式で耐用期限に達した車両の数（押す前の値）。`other` が 0 で `aged` が 1 以上のとき、ボタンのツールチップは耐用期限に達した車両の数を言う文になる |
+| `lastBuy.targets.other`・`lastBuy.targets.aged` | 最後の「入れ替える」で入れ替えに回した車両のうち、形式が違うものの数と、同じ形式で耐用期限に達していたものの数（`lastBuy.action` が `replace` のとき） |
 
 読めなかった車両（バニラの関数の失敗）は、年数を前の読み方の字のまま色なしで出し、`trace` に `log` の `vehlife`（台数 `n`、最初の 1 台 `first`）を残す。stdout には 1 回だけ `[BHP] warn vehicle lifespans not read, ...`。
 
@@ -240,6 +309,7 @@ Age of Mobility（`hummer_age_of_mobility`）の経年劣化（設定 `vehicle_a
 | `group`・`list`・`k` | 選んだグループ、開いた一覧（`vehicles`・`stops`。無ければ一覧は開かない）、路線の番号（両回りの 2 本目は 2） |
 | `why` | 路線タブを開くだけにした理由（`the hub`・`in no group`・`not a stop of the plan`・`no group`・`no group: outside` など） |
 | `missing` | 読み直しても見つからなかった。同じものをもう一度押しても読み直さない |
+| `mark` | この押下で付けた行の印の番号（`state.mark.n`）。印を付けない押下（路線・ハブ・グループの無い停留所）では欄が無い |
 
 例:
 
@@ -251,6 +321,25 @@ python3 tf3ctl.py mod hummer_bus_hub_planner jump '{"kind": "vehicle", "entity":
 python3 tf3ctl.py mod hummer_bus_hub_planner jumpshow --read-only
 → {"bar": {"installed": true, "calls": 3, "missing": 0, "bars": [{"kind": "line", "entity": 26101, "added": true, "where": "primary", "tags": ["entityWindow.line.manageLine"], "shown": true}, ...]}, ...}
 ```
+
+#### 押した行の印
+
+停留所・車両のウィンドウから開くと、開いた一覧（停留所の一覧・車両の一覧）の中の、押した停留所（車両）の行に地の色（class `bhp-row-mark`、NeutralLight × 0.25）が付き、一覧がその行までスクロールする（押した 1 回だけ）。路線・ハブ・グループの無い停留所からは付けない。同じ停留所が一覧に 2 回あるときは最初の行だけ、ほかのグループの一覧には付けない。
+
+消えるのは: 別のグループを選ぶ（見出しの押下、地図の停留所の印・路線の線の押下、どの道でも）、停留所・車両の一覧の開閉（どのグループでも）、ほかのグループの見出しの操作（＋／−、色、運行記録の開閉、「1 編成増やす」、入れ替え、路線マネージャー）、印の行でない行のボタン（停留所の行の「位置へ」・ターミナルの選択、車両の行の「追う」・車両ウィンドウ）、計画を変える操作（停留所の追加・移動・削除、Undo、やり直し、「路線を作る」、停留所を置く、地図で停留所を動かす。印のグループの見出しの ＋／−・種類・バス／トラム・HUB・おすすめの順・経路の設定も、計画を変える操作なので消える）、タブの切り替え、行に印を付けない押下（路線・ハブ・グループの無い停留所のウィンドウから開く。`jump` の命令も同じ）、プランナーを閉じる。消えないのは: 印の行そのもののボタン（同じ停留所でも、ほかのグループの一覧の行・同じ一覧の 2 つ目の行は、印の行でない）、印のグループの見出しの、計画を変えない操作（色・運行記録・路線マネージャー・入れ替え・1 編成増やす）、同じグループの選び直し、グループも行も持たない操作（下の欄の編成の選択、ズーム、地図を動かす、範囲の表示）、メニュー、マウスが乗るだけ、2 秒ごとの読み直し、描き直し、何も変わらなかった操作。行に印を付ける押下では、印は新しい行へ移る。
+
+`state.mark`（`layoutrect` の `mark` も同じ欄に、位置を足したもの）:
+
+| 欄 | 中身 |
+|---|---|
+| `kind`・`group`・`stop`・`vehicle`・`vehK` | 印の行: `stop`（計画の停留所の id）か `vehicle`（entity）、そのグループと車両の一覧の鍵。印が無いときは欄が無い |
+| `n` | 印の番号（押すたびに増える。`jump` の答えの `mark`） |
+| `drawn`・`via` | 最後の描きでその行を描いたか。`via` は行の ref の出どころ（`stoprow` = 停留所の行、`ref` = 車両の行とグループの最初の停留所の行） |
+| `gone` | 最後に印を消したもの: `by`（操作の名前。`setCurrent`・`pickAt`・`clickStop`・`toggleStops`・`rowLocate`・`toggleRecord`・`openVehicleWindow`・`setTab`・`undo`・`plan changed`・`group changed`・`jump`・`close` など）、`draw` |
+| `scroll` | 印と一緒に頼んだスクロール: `target`（`row` = 行へ、`section` = 行が描かれず、グループのセクションへ）、`rowWhy`（`section` にした理由: `the row was not drawn`・`no node ref on the row`・`the mark is gone`）、`tries`（ensureVisible を呼んだ回数）、`ok`、`reached`（一覧の中に入った）、`why`（届かなかった理由: `no ensureVisible on the ref`（この版の ref に無い）・呼んだときのエラーの文） |
+| `rect`・`inScroll`・`topInScroll`・`tall`・`why` | `layoutrect` だけ: 行の四角（画面の px）、一覧の中に入っているか、読めなかった理由 |
+
+一覧の行の記録（`groups[].rows[]`、`vehicleRows` の行）には、印の行に `mark: true` が付く。スクロールの呼び出しの細部は `layoutrect` の `card.tried`（`target` が `row` のとき、`calls[].card` は行の四角）。届かないとき（ensureVisible が無い・失敗・3 回で入らない）は地の色だけが残り、ログの行は出ない。
 
 `trace` には、帯の包みを入れたとき `jump.barinstall`（`installed`・`why`）、帯ごとの記録が変わったとき `jump.bar`（`kind`・`entity`・`added`・`where`・`why`・`tags`）が 1 行ずつ（同じ帯を描き直しただけでは書かない）。
 

@@ -64,7 +64,7 @@ section.FONT = { headline = 16, body = 14, annotation = 12 }
 -- is "small". The rows whose text sets a width (a stop row's name, a line
 -- row) take the sizes of the setting the game runs with (section.fonts),
 -- since an e2e (en, large: an excluded stop's row ran
--- past its list, a line row past its card; the look review).
+-- past its list, a line row past its card).
 section.FONT_SCALES = {
 	small = { headline = 16, body = 14, annotation = 12 },
 	medium = { headline = 19, body = 17, annotation = 15 },
@@ -305,6 +305,18 @@ function section.iconWidth(name)
 	return i[2]
 end
 
+-- The width a note's sentence wraps at: the card's inside less the icons
+-- drawn before it in its row, each GAP_TIGHT from what follows (the row is
+-- bhp-srow-tight). A row with two icons wrapping at one icon's width ran
+-- past the card's right edge by about the second icon.
+function section.noteWrapWidth(icons)
+	local w = section.INNER
+	for _, name in ipairs(icons or {}) do
+		w = w - section.iconWidth(name) - section.GAP_TIGHT
+	end
+	return w
+end
+
 ------------------------------------------------------------------------
 -- text widths
 ------------------------------------------------------------------------
@@ -443,8 +455,7 @@ end
 -- legend mock's .tip (padding 6 x 9, border 1
 -- screen px at the kit's 1.5 = 4 x 6 and 1 here), BaseDarkMedium with a
 -- NeutralMedium edge; given since an e2e where the
--- label without a ground lay over the dots and the rectangles (the look
--- review)
+-- label without a ground lay over the dots and the rectangles
 section.LABEL_PAD_V, section.LABEL_PAD_H, section.LABEL_BORDER = 4, 6, 1
 -- the hovered stop's label: its ground's padding and edge round its name,
 -- LABEL_GAP, the person icon and the number, at the map labels' 12 px
@@ -491,8 +502,8 @@ end
 -- names are to be avoided; spec 3.6). A line
 -- breaks at its last space or after its last hyphen when it has one (Latin
 -- names: "Saint-Pierre"), else before the character that does not fit (CJK);
--- a word with neither wider than maxPx breaks inside (the look review of
--- 3bf3ac5 (b)). The spaces a break falls on go; a hyphen stays at the end
+-- a word with neither wider than maxPx breaks inside. The spaces a break
+-- falls on go; a hyphen stays at the end
 -- of its line. Returns the lines (at least one, "" for nil or "").
 function section.wrapLines(s, px, maxPx)
 	s = tostring(s or "")
@@ -1163,7 +1174,7 @@ end
 -- had stretched (gravity -1, least REC_BAR_MIN), and how the game shares
 -- a row among them went by what they held: in a shorter row (4 + 3 legs)
 -- the cells holding a share's text came out wider than the empty ones
--- after them, so its shares stood off their bars (5b158db: the first
+-- after them, so its shares stood off their bars (the first
 -- row's share cells 61.5 like the bars, the second's 69.9 to 70.4 [計測
 -- a played game, layoutrect rows[]]). Whether a cell's minSize counts
 -- in that sharing is not known [推測 either way: both fit the values], so
@@ -1179,8 +1190,8 @@ function section.recordLegWidth(legs, keyW, tagW)
 end
 
 -- Whether a group's line rows put their frequency and occupancy on
--- a line of their own under the direction and the buttons (the look
--- review of 9f9967c: by width, at every font size, not "large only"):
+-- a line of their own under the direction and the buttons
+-- (by width, at every font size, not "large only"):
 -- when one row's estimate (lineRowWidth) is past the card's inside
 -- (INNER). A loop both ways' two rows go together: when one goes below,
 -- both do, so their buttons and values stay in line (11.26 e2e fix 2
@@ -1338,15 +1349,15 @@ function section.waitColumn(rows, total, px)
 		width = section.waitWidth(digits, px) }
 end
 
--- How a name and the tags after it share a row (the look review of 3bf3ac5
--- (b), spec 3.6): on one line when the whole name fits beside the tags
+-- How a name and the tags after it share a row (spec
+-- 3.6): on one line when the whole name fits beside the tags
 -- (beside: the name's room with the tags in the row); else the tags go on
 -- a line of their own under the name, which then has the room without
 -- them (full) and wraps only when it is wider than that too, at its spaces
 -- and hyphens (wrapLines). The name is never cut with "..."
 -- nor wrapped beside its tags: a row with tags beside a wrapped name was
 -- higher at the small font than at the large one, where the tags went under
--- (the six characters' rule of 6c1d910, gone). name: the text; px: its font
+-- (why the earlier rule of six characters is gone). name: the text; px: its font
 -- size; tagW: the tags' width (0: none).
 -- Returns { below (the tags under the name), room (the name's), width
 -- (the name on one line), beside, lines (the name's) }.
@@ -1441,7 +1452,7 @@ end
 
 -- How a row of the stops tab's excluded list lays its name and its tag
 -- ("existing" / "planned") out, at the font setting's sizes F: as a stop's
--- row in the lines tab (nameTagsLayout, the look review of 3bf3ac5 (c):
+-- row in the lines tab (nameTagsLayout:
 -- no "..." there either), the show and put-back buttons staying at the
 -- row's right. tag: the tag's text; back: the put-back button's word.
 -- Returns nameTagsLayout's.

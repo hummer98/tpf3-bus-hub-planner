@@ -39,8 +39,7 @@ geometry.HUB_TAG, geometry.HUB_FONT = { 36, 20 }, 11
 -- the hovered stop's label (spec 11.26 2, 3b; the hub's name went into
 -- it): its height in px, its width from section.labelWidth. 20 for its
 -- line (12 px bold and the 12 px person icon), and its ground's padding 4
--- and edge 1 above and below (section.LABEL_PAD_V, LABEL_BORDER) since the
--- look review
+-- and edge 1 above and below (section.LABEL_PAD_V, LABEL_BORDER)
 geometry.LABEL_H = 20 + 2 * (4 + 1)
 geometry.HUB_STOP = 22
 -- a train station's mark (a display, no hub to choose): the station icon
@@ -219,7 +218,7 @@ end
 
 -- The hovered stop's label right over its mark (an e2e: placed over the
 -- range disc's top edge it was some 95 px off its stop and read as
--- another stop's name; the look review): centred on the mark (x, y)
+-- another stop's name): centred on the mark (x, y)
 -- across, its bottom LABEL_LIFT px
 -- above the top of what the stop shows (top: map px from the mark's middle
 -- up, its mark's half height or its rectangles' reach up). Kept inside the
@@ -1543,7 +1542,7 @@ end
 -- ex0 -> ex1, -1: the right), by its box's middle against the straight line
 -- between the street's ends, as the map draws the street. On a curved
 -- street that line runs a few metres off the middle, and both platforms of
--- a stop may fall on one side of it (the review of spec 11.7): two on the
+-- a stop may fall on one side of it: two on the
 -- same street on one side are put one each side, the farther left one
 -- left. { side per box }, nil for a box not whole.
 function geometry.platformSides(boxes)

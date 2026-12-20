@@ -7,8 +7,8 @@
 
 local root = (arg and arg[0] or "tests/run_game.lua"):match("^(.*)/tests/[^/]*$") or "."
 -- The game runs PUC Lua 5.2.2, not LuaJIT: table.maxn is not there, and a
--- call of it inside a guarded recipe fails the whole group list (the review
--- of the section rebuild). Taken away here so the content cannot lean on it;
+-- call of it inside a guarded recipe fails the whole group list. Taken
+-- away here so the content cannot lean on it;
 -- the test below reads the content for the rest LuaJIT has and the game not.
 table.maxn = nil
 -- The game's GUI Lua ("Lua 5.2") has a table.unpack that ignores i and j
@@ -36,7 +36,12 @@ tramtown = dofile(root .. "/tests/tramtown.lua")
 testJson = dofile(root .. "/tests/json.lua")
 
 local failures, passes = 0, 0
+-- BHP_TEST_ONLY=<text>: only the tests whose name has it (a quick run while
+-- working on one part; run.lua runs them all)
+-- (read in test: this chunk is at 200 locals)
 local function test(name, fn)
+	local only = os.getenv("BHP_TEST_ONLY")
+	if only and only ~= "" and not name:find(only, 1, true) then return end
 	local ok, err = pcall(fn)
 	if ok then
 		passes = passes + 1
@@ -133,17 +138,20 @@ end
 -- (fakeVehicleValues[v], nil: not read)
 fakeVehicleModels = {}
 fakeVehicleValues = {}
+-- a vehicle's lifespan as read.vehicleLife has it (fakeVehicleLife[v]),
+-- given only when the read asks for it (the game shows the lifespan)
+fakeVehicleLife = {}
 function fakeModelsOf(v)
 	if fakeVehicleModels[v] then return fakeVehicleModels[v] end
 	if fakeTramVehicles[v] then return { (fakeTrams[1] and fakeTrams[1].id) or 88 } end
 	return { 77 }
 end
-function fakeRead.lineVehicles(line)
+function fakeRead.lineVehicles(line, life)
 	local out = {}
 	for _, v in ipairs(lineVehicles[line] or {}) do
 		local models = fakeModelsOf(v)
 		out[#out + 1] = { entity = v, name = "Bus " .. v, passengers = 20, capacity = 40, kind = fakeRead.vehicleKind(v),
-			model = models[1], models = models, value = fakeVehicleValues[v] }
+			model = models[1], models = models, value = fakeVehicleValues[v], life = life and fakeVehicleLife[v] or nil }
 	end
 	return out
 end
@@ -388,7 +396,7 @@ test("regression BHP-68: the real game_read lists a node's streets from the stre
 	if not ok then error(err, 0) end
 end)
 
--- the look review: the rows follow the player's font
+-- the rows follow the player's font
 -- setting, read from base's api.util.getFontScaleClass (build 40456)
 test("the real game_read's fontScale: the enum's Small / Medium / Large, the numbers 0 / 1 / 2, small when missing or failing", function()
 	local f = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))
@@ -969,9 +977,12 @@ end)
 ------------------------------------------------------------------------
 local function reset()
 	saveData = {}
+	-- (the ways kept over opens are the GUI state's: a test starts with none)
+	model.forgetWays()
 	sent = {}
 	lineVehicles = {}
 	fakeConsistBase, fakeConsistErr, fakeVehicleModels, fakeVehicleValues = nil, nil, {}, {}
+	fakeVehicleLife = {}
 	fakeLineColors = {}
 end
 
@@ -1775,7 +1786,7 @@ test("spec 3.3 2026-12-12: Undo back to a plan with a stop to place where the st
 		local seq2 = m.replanSeq
 		model.refreshLive(m)
 		eq(m.replanSeq, seq2, "the same try again")
-		-- an action of the player's (review of 79941c3): tried again at the
+		-- an action of the player's: tried again at the
 		-- next live read, the same stops on the same streets
 		truthy(model.exclude(m, "n1"))
 		model.refreshLive(m)
@@ -1813,7 +1824,7 @@ local function logKeys(logs, prefix)
 	return out
 end
 
-test("spec 3.3 2026-12-12 (review of 79941c3): a reading of the streets that comes back empty keeps the streets before: nothing dropped by the replan or by the next option pressed; one warn", function()
+test("spec 3.3 2026-12-12: a reading of the streets that comes back empty keeps the streets before: nothing dropped by the replan or by the next option pressed; one warn", function()
 	reset()
 	local m = assert(model.open(42))
 	model.save(m)
@@ -1836,7 +1847,7 @@ test("spec 3.3 2026-12-12 (review of 79941c3): a reading of the streets that com
 		eq(m.replan, nil, "a stop to place lost its street")
 		eq(m.optionsRev, rev, "the options worked out again")
 		eq(#bhp55Loose(m.state), n, "stops to place dropped")
-		-- the option pressed next (the review: 10 -> 0 with the empty read)
+		-- the option pressed next (10 -> 0 with the empty read)
 		local other = m.state.option == 1 and 2 or 1
 		truthy(model.changeOption(m, other))
 		truthy(#bhp55Loose(m.state) > 0, "the next option placed no new stop")
@@ -1856,7 +1867,7 @@ test("spec 3.3 2026-12-12 (review of 79941c3): a reading of the streets that com
 	truthy(ok, tostring(err))
 end)
 
-test("spec 3.3 2026-12-12 (review of 79941c3): a saved plan opened on a town whose streets came back empty is not placed again (reopen nocandidates, nothing dropped or saved)", function()
+test("spec 3.3 2026-12-12: a saved plan opened on a town whose streets came back empty is not placed again (reopen nocandidates, nothing dropped or saved)", function()
 	reset()
 	local m = assert(model.open(42))
 	model.save(m)
@@ -1879,7 +1890,7 @@ test("spec 3.3 2026-12-12 (review of 79941c3): a saved plan opened on a town who
 	truthy(ok, tostring(err))
 end)
 
-test("spec 3.3 2026-12-12 (review of 79941c3): a replan that places again closes a mark's menu; no candidate: nocandidates in its line; a failure: one warn with the stops' ids and the option; the options failing after a reading: one line, nothing placed", function()
+test("spec 3.3 2026-12-12: a replan that places again closes a mark's menu; no candidate: nocandidates in its line; a failure: one warn with the stops' ids and the option; the options failing after a reading: one line, nothing placed", function()
 	reset()
 	local m = assert(model.open(42))
 	local s = bhp55Loose(m.state)[1]
@@ -1958,8 +1969,8 @@ test("build: busy while it runs, history cleared, counts in the message", functi
 	eq(m.busy, false)
 	eq(planMod.canUndo(m.history), false)
 	truthy(m.message:find("BHP_WHY_NODEPOT", 1, true))
-	-- the lines, the buses, why some were not bought, and Undo last (the
-	-- text review: the Undo sentence sat in the middle)
+	-- the lines, the buses, why some were not bought, and Undo last
+	-- (the Undo sentence sat in the middle)
 	local function at(k) return m.message:find(k, 1, true) or -1 end
 	truthy(at("BHP_BUILT") == 1, m.message)
 	truthy(at("BHP_BUILT_BUSES") > 0 and at("BHP_BUILT_BUSES") < at("BHP_WHY_NODEPOT"), m.message)
@@ -2833,7 +2844,8 @@ local CONSIST_MARKS = { BHP_VEH = "B:{consist}/{n}", BHP_VEH_LOOP = "BL:{consist
 	BHP_VEH_TRAM = "T:{consist}/{n}", BHP_VEH_TRAM_LOOP = "TL:{consist}/{n}",
 	BHP_CONSIST = "{names}({cap})", BHP_CONSIST_RUN = "{name}x{n}",
 	BHP_TIP_BUY_MODEL_BUS = "MB:{consist}/{n}", BHP_TIP_BUY_MODEL_TRAM = "MT:{consist}/{n}",
-	BHP_TIP_ADD = "A:{consist}", BHP_TIP_REPLACE = "R:{consist}", BHP_WHY_NOWIRE = "W:{group}",
+	BHP_TIP_ADD = "A:{consist}", BHP_TIP_REPLACE = "R:{consist}", BHP_TIP_REPLACE_AGED = "RA:{n}/{consist}",
+	BHP_WHY_NOWIRE = "W:{group}",
 	BHP_REPLACE_BODY = "D:{line}/{n}/{consist}/{cost}", BHP_REPLACE_BODY_NOSELL = "S:{line}/{n}/{consist}/{cost}",
 	BHP_REPLACE_PARTIAL = "P:{group}/{done}/{n}", BHP_DID_REPLACE = "OK:{group}/{n}",
 	BHP_DID_ADD_BUS = "AB:{group}", BHP_DID_ADD_TRAM = "AT:{group}" }
@@ -3896,7 +3908,7 @@ local function runJoins()
 end
 -- What base's C++ react_transform takes as a recipe's root and as a
 -- Component's layout: a layout ("Recipe child must be a layout", "Item of
--- Component must be a layout" in the game binary; AoM 01e8015 measured the
+-- Component must be a layout" in the game binary; measured on a
 -- reload with a Component at a plugin's root; BHP-1). A wrapper
 -- recipe of builtin.Window gives the Window back, whose content is checked
 -- the same way. The stub raises where the game would fail the step.
@@ -4112,7 +4124,8 @@ ug_require = function(path)
 	if path:match("react") then return react end
 	return stub()
 end
-api.gui.mouse.Event.Type = { Pressed = 1, Released = 2, Moved = 3, Wheel = 4, DoubleClicked = 5, PressedOutside = 6 }
+api.gui.mouse.Event.Type = { Pressed = 1, Released = 2, Moved = 3, Wheel = 4, DoubleClicked = 5, PressedOutside = 6,
+	Clicked = 7 }
 
 local function find(node, pred, out)
 	out = out or {}
@@ -8299,8 +8312,8 @@ test("ui: the hover label is the name and a person icon with the number; BHP_RAN
 			end
 		end
 		eq(n, 1, tab .. ": one label row")
-		-- right over its mark, on a ground (a look review:
-		-- over the range's top edge it was about 95
+		-- right over its mark, on a ground
+		-- (over the range's top edge it was about 95
 		-- px off and read as another stop's name; no ground)
 		local mx, my = geometry.markAt(s)
 		eq(lb.markX, mx)
@@ -8399,7 +8412,7 @@ test("ui: the hover label is the name and a person icon with the number; BHP_RAN
 	end
 end)
 
--- the choice after a look review (spec 3.3's open point): the
+-- the choice of spec 3.3's open point: the
 -- hub's marks show the range and the name as every stop's; the HUB tag
 -- stays; a hub with no stop of its own (no range) its name only
 test("ui: the mouse over the hub's H or HUB tag shows its range and its name over the mark; no stop: the name only", function()
@@ -8510,7 +8523,7 @@ test("ui: the mouse over the hub's H or HUB tag shows its range and its name ove
 		eq(label(), nil, tab .. ": the name stayed")
 		-- a stop's range left (a row's) goes with its ground circle when
 		-- the HUB tag takes the mouse; a row hovered after it takes the
-		-- hub's name away (review)
+		-- hub's name away
 		local cleared = 0
 		local keep = api.gui.mission
 		api.gui.mission = { setZoneCircle = function() end, removeZone = function() cleared = cleared + 1 end }
@@ -9009,8 +9022,8 @@ test("section: the rows are built of the parts section.rowWidths counts", functi
 					-- (the name: one TextView, or its lines in a column when
 					-- longer than its room; never cut)
 					-- (or its tag on a line of its own under the name: the
-					-- name and the tag in one column, the look review of
-					-- 3bf3ac5 (b)); no empty place of ↑ ↓ (11.26 11a)
+					-- name and the tag in one column); no empty
+					-- place of ↑ ↓ (11.26 11a)
 					local tail = "bhp%-spacer,bhp%-person, bhp%-wait,Button,[%w%-]+$"
 					truthy(sh:find("^bhp%-grip%-none,bhp%-badge.-,TextView,TextView," .. tail)
 						or sh:find("^bhp%-grip%-none,bhp%-badge.-,bhp%-name%-lines,TextView," .. tail)
@@ -9028,10 +9041,10 @@ test("section: the rows are built of the parts section.rowWidths counts", functi
 	end)
 end)
 
--- the look review of 3bf3ac5 (c), as the window draws it: the stops tab's
+-- as the window draws it: the stops tab's
 -- excluded names at the font setting's sizes, never cut, the tag under a
 -- name past its room beside it; the e2e's excludedRows
-test("the look review of 3bf3ac5 (c): the window: the stops tab's excluded list at the font setting's sizes, no \"...\", the tag under a long name; state excludedRows; ja and en", function()
+test("the window: the stops tab's excluded list at the font setting's sizes, no \"...\", the tag under a long name; state excludedRows; ja and en", function()
 	for _, lang in ipairs(testLangs()) do
 		langStrings(lang, function(strs)
 			reset()
@@ -9128,7 +9141,7 @@ test("section: the stops tab lists the excluded stops, one row each, and a long 
 				section.textWidth(kids[3].params.text, section.FONT.annotation), backW), kids[1].params.text)
 		else
 			-- the name's lines and the tag under them in a column, spacer,
-			-- locate, back (the look review of 3bf3ac5 (c)): no "..."
+			-- locate, back: no "..."
 			eq(#kids, 4)
 			eq(kids[1].params.meta.class, "bhp-name-lines")
 			local col = kids[1].params.layout.params.children
@@ -9209,7 +9222,6 @@ local APPROVED_SECTION = {
 	BHP_SEC_NOPATH = { "No path", "経路なし" },
 	BHP_SEC_TIP_NOPATH = { "No path to a stop. Check which stop in the Line Manager.",
 		"停留所までの経路がありません。路線マネージャーで、どの停留所かを確認してください。" },
-	BHP_SEC_TRAM_NODEPOT = { "No tram depot connected", "トラム車庫につながっていません" },
 	BHP_SEC_NO_TURN = { "Nowhere to turn back", "折り返せる所がありません" },
 	-- (4) the end of an out-and-back in the stop list
 	BHP_SEC_TURN_BACK = { "turns back", "折り返し" },
@@ -9225,7 +9237,7 @@ local APPROVED_SECTION = {
 	BHP_SEC_TIP_VEH_CLOSE = { "Hide the vehicles", "車両の一覧を閉じる" },
 }
 
--- the sections' strings put in as working texts, for a text review at the
+-- the sections' strings put in as working texts, to read over at the
 -- next release:
 -- there, but not approved word for word yet
 -- BHP_SEC_TRACK_FAILED_N: the row names what was not laid (the
@@ -9343,6 +9355,14 @@ test("regression 2026-11-30: a tab's sections leave the scroll bar its room and 
 	truthy(section.outerWidth(css["R::Component!bhp-sep"]) <= section.INNER)
 	truthy(section.outerWidth(css["ComboBox!bhp-hubsel"]) <= section.INNER)
 	truthy(section.outerWidth(css["TextView!bhp-wrap"]) <= section.INNER)
+	-- regression: a note's sentence wraps at the card's inside less every
+	-- icon before it; the rows with the alert and the track icon have
+	-- their own class (they ran past the card's right edge)
+	eq(css["TextView!bhp-wrap"].maxSize[1], section.noteWrapWidth({ "alert" }))
+	eq(css["TextView!bhp-wrap2"].maxSize[1], section.noteWrapWidth({ "alert", "track" }))
+	eq(css["TextView!bhp-wrap2"].textAutoWrap, true)
+	eq(section.noteWrapWidth({ "alert", "track" }) + section.iconWidth("alert") + section.iconWidth("track")
+		+ 2 * section.GAP_TIGHT, section.INNER)
 	truthy(section.outerWidth(css["TextView!bhp-card-text"]) <= section.INNER)
 	truthy(section.outerWidth(css["Button!bhp-hubbtn"]) <= section.INNER)
 	-- every rule in the tab's scroll with a width: no wider than the view
@@ -9653,6 +9673,1046 @@ test("2026-12-12 vehicle window: a vehicle row's name is a secondary button that
 	eq(langStrings("en").BHP_TIP_VEH_WINDOW, "Open the vehicle window")
 end)
 
+-- (a block: the main chunk is at LuaJIT's 200 locals)
+do
+-- spec 11.72, its first step: a vehicle row is a BhpVehRow that takes the
+-- right button's Pressed, Released and Clicked (so the planner may stay
+-- open, to be read in the game) and records which row got it; it opens
+-- and changes nothing yet. The scene: one built group, its line 700 with
+-- vehicles 81 and 82, the list open; rows: the BhpVehRow nodes in order
+local function vehRowScene(vehicles)
+	reset()
+	local ui = require(P .. "ui.lua").get()
+	fakeRead.lineVehicles = function() return vehicles end
+	local opened = ui.prepare(42)
+	local m = assert(opened.m)
+	local g = m.state.groups[1]
+	g.built, g.lines = planMod.signature(m.state, g), { 700 }
+	alive[700] = true
+	model.refreshLive(m)
+	m.openVeh[g.id] = { [1] = true }
+	local function draw() return react.render(ui.Planner{ town = 42, opened = opened }) end
+	local tree = draw()
+	return { ui = ui, m = m, g = g, opened = opened, tree = tree, draw = draw, rows = recipes(tree, "BhpVehRow") }
+end
+local TWO_BUSES = { { entity = 81, name = "Bus 81", passengers = 10, capacity = 40, age = "2 年" },
+	{ entity = 82, name = "Bus 82", passengers = 5, capacity = 40 } }
+
+test("spec 11.72 step 1: a vehicle row takes the right button's Pressed, Released and Clicked; the left button, the wheel and the moves stay the card's", function()
+	local savedLV = fakeRead.lineVehicles
+	local ok, err = pcall(function()
+		local s = vehRowScene(TWO_BUSES)
+		eq(#s.rows, 2, "one BhpVehRow a vehicle")
+		eq(s.rows[1].params.vehicle, 81); eq(s.rows[2].params.vehicle, 82)
+		eq(s.rows[1].params.group, s.g.id); eq(s.rows[1].params.k, 1)
+		local Type = api.gui.mouse.Event.Type
+		local h = s.rows[2].hooks.mouse
+		eq(#h, 1, "one mouse handler")
+		for _, t in ipairs({ "Pressed", "Released", "Clicked" }) do
+			eq(h[1]({ type = Type[t], button = 2, x = 30, y = 40 }), true, "right " .. t)
+		end
+		-- the left button as before the row had a handler: not taken, so
+		-- the card under it makes the group current
+		for _, t in ipairs({ "Pressed", "Released", "Clicked", "DoubleClicked" }) do
+			eq(h[1]({ type = Type[t], button = 0, x = 30, y = 40 }), false, "left " .. t)
+		end
+		-- the wheel scrolls the list (a part taking it stops the scroll)
+		eq(h[1]({ type = Type.Wheel, button = 0, yrel = -1 }), false, "the wheel")
+		eq(h[1]({ type = Type.Wheel, button = 2, yrel = -1 }), false, "the wheel, button 2")
+		for _, t in ipairs({ "Moved", "PressedOutside", "DoubleClicked" }) do
+			eq(h[1]({ type = Type[t], button = 2, x = 1, y = 1 }), false, "right " .. t)
+		end
+		eq(h[1]({ type = Type.Pressed, button = 1, x = 1, y = 1 }), false, "the middle button")
+		-- an event whose fields raise and no event at all: not taken, no error
+		local bad = setmetatable({}, { __index = function() error("no such field") end })
+		eq(h[1](bad), false)
+		eq(h[1](nil), false)
+		-- the row is drawn as before inside it: the srow with its six parts
+		local inner = find(s.rows[2].out, function(n) return n.widget == "Component" and n.params and n.params.meta
+			and n.params.meta.class == "bhp-srow, bhp-srow-tight" end)
+		eq(#inner, 1)
+		eq(#inner[1].params.layout.params.children, 6)
+		-- the card still gets the left press and release and picks
+		local cards = recipes(s.tree, "BhpCard")
+		truthy(#cards >= 1)
+	end)
+	fakeRead.lineVehicles = savedLV
+	truthy(ok, err)
+end)
+
+test("spec 11.72 step 1: a right click on a vehicle row is in the mouse trace (part vrow) and in the state's vehMenu, and changes no plan, undo, current group or row mark", function()
+	local savedLV = fakeRead.lineVehicles
+	local mousetrace = require(P .. "mousetrace.lua")
+	local ok, err = pcall(function()
+		local s = vehRowScene(TWO_BUSES)
+		local m = s.m
+		-- a row mark on the first vehicle's row (as from its window)
+		m.jumpMark = { kind = "vehicle", group = s.g.id, vehK = 1, vehicle = 81, n = 1 }
+		s.tree = s.draw()
+		s.rows = recipes(s.tree, "BhpVehRow")
+		local codec = require(P .. "codec.lua")
+		local planBefore = codec.planToText(m.state, { window = true })
+		local undoBefore, redoBefore, current, mark = #m.history.undo, #m.history.redo, m.state.current, m.jumpMark
+		mousetrace.reset()
+		local Type = api.gui.mouse.Event.Type
+		local h = s.rows[2].hooks.mouse[1]
+		h({ type = Type.Pressed, button = 2, x = 30, y = 40 })
+		h({ type = Type.Released, button = 2, x = 31, y = 41 })
+		h({ type = Type.Clicked, button = 2, x = 31, y = 41 })
+		-- a left press on the other row: in the trace, not taken
+		s.rows[1].hooks.mouse[1]({ type = Type.Pressed, button = 0, x = 5, y = 6 })
+		local r = mousetrace.read()
+		local vrow = {}
+		for _, e in ipairs(r.events) do if e.part == "vrow" then vrow[#vrow + 1] = e end end
+		eq(#vrow, 4)
+		for i, t in ipairs({ "Pressed", "Released", "Clicked" }) do
+			eq(vrow[i].type, t); eq(vrow[i].button, 2); eq(vrow[i].took, true)
+			eq(vrow[i].vehicle, 82); eq(vrow[i].group, s.g.id); eq(vrow[i].k, 1)
+		end
+		eq(vrow[1].x, 30); eq(vrow[1].y, 40)
+		eq(vrow[4].vehicle, 81); eq(vrow[4].button, 0); eq(vrow[4].took, false)
+		-- the state: the last right event and the last right press
+		local vm = assert(m.vehMenu, "vehMenu")
+		eq(vm.n, 3)
+		eq(vm.last.vehicle, 82); eq(vm.last.group, s.g.id); eq(vm.last.k, 1); eq(vm.last.type, "Clicked")
+		eq(vm.last.seq, vrow[3].seq)
+		eq(vm.lastPress.vehicle, 82); eq(vm.lastPress.group, s.g.id); eq(vm.lastPress.k, 1)
+		eq(vm.lastPress.x, 30); eq(vm.lastPress.y, 40); eq(vm.lastPress.seq, vrow[1].seq)
+		truthy(type(vm.lastPress.at) == "number", "the press's time")
+		local proto = require(P .. "e2e_proto.lua")
+		local st = proto.state({ town = 42, plan = m.state, ui = { open = true, vehMenu = m.vehMenu } })
+		eq(st.vehMenu.n, 3)
+		eq(st.vehMenu.lastPress.vehicle, 82); eq(st.vehMenu.lastPress.group, s.g.id)
+		eq(st.vehMenu.lastPress.x, 30); eq(st.vehMenu.last.type, "Clicked")
+		truthy(st.vehMenu ~= m.vehMenu and st.vehMenu.lastPress ~= m.vehMenu.lastPress, "a copy")
+		-- nothing else moved
+		eq(codec.planToText(m.state, { window = true }), planBefore, "the plan")
+		eq(#m.history.undo, undoBefore); eq(#m.history.redo, redoBefore)
+		eq(m.state.current, current, "the current group")
+		eq(m.jumpMark, mark, "the row mark")
+		eq(m.jumpMark.vehicle, 81)
+		-- drawn again, the mark is still on the first vehicle's row
+		s.draw()
+		local marked = 0
+		for _, row in ipairs(m.vehRowsDrawn[s.g.id .. ":1"].rows) do
+			if row.mark then marked = marked + 1; eq(row.entity, 81) end
+		end
+		eq(marked, 1)
+		-- with no state read before: no vehMenu in the state
+		eq(proto.state({ town = 42, plan = m.state, ui = { open = true } }).vehMenu, nil)
+		mousetrace.reset()
+	end)
+	fakeRead.lineVehicles = savedLV
+	truthy(ok, err)
+end)
+
+test("spec 11.72 step 1: no vehicle, and the quietest consist alone with none running: no vehicle row, nothing fails", function()
+	local savedLV = fakeRead.lineVehicles
+	local ok, err = pcall(function()
+		local s = vehRowScene({})
+		eq(#s.rows, 0, "no vehicle: no BhpVehRow")
+		eq(#s.m.vehRowsDrawn[s.g.id .. ":1"].rows, 0)
+		eq(#texts(s.tree, "BHP_NO_VEHICLES"), 1, "the list's sentence")
+		-- none running, the consist list the quietest model on sale alone
+		s.m.consists = s.m.consists or {}
+		s.m.consists.bus = { list = { { key = "q1", label = "Quiet bus" } }, chosen = "q1", why = "quietest" }
+		local tree = s.draw()
+		eq(#recipes(tree, "BhpVehRow"), 0)
+		eq(s.m.vehMenu, nil, "nothing recorded")
+		-- a vehicle with no entity read: drawn, its right press recorded with none
+		fakeRead.lineVehicles = function() return { { name = "Bus ?", passengers = 1, capacity = 40 } } end
+		model.refreshLive(s.m)
+		tree = s.draw()
+		local rows = recipes(tree, "BhpVehRow")
+		eq(#rows, 1)
+		eq(rows[1].hooks.mouse[1]({ type = api.gui.mouse.Event.Type.Pressed, button = 2, x = 1, y = 2 }), true)
+		eq(s.m.vehMenu.lastPress.vehicle, nil)
+		eq(s.m.vehMenu.lastPress.group, s.g.id)
+	end)
+	fakeRead.lineVehicles = savedLV
+	truthy(ok, err)
+end)
+end
+
+-- (a block: the main chunk is at LuaJIT's 200 locals)
+do
+-- spec 11.72 step 2: a vehicle row's right-click menu (vehmenu.lua). The
+-- scene, in a planner window opened on town 42: group A (its first group,
+-- out-and-back, line 700: vehicles 81 and 82, A's vehicle list open), B (a
+-- loop both ways: line 710 with 91 92 93, line 711 with 94 95) and C
+-- (line 720: 96), each built; B the current group, C the last. opts:
+-- modeA / modeB / modeC "tram"; single (A alone). base's PopoverWindow and
+-- dialog caught: s.added (the popovers), s.dialogs (the dialogs)
+local vehmenu = require(P .. "vehmenu.lua")
+local terminal = require(P .. "terminal.lua")
+local dlg = require(P .. "replace_dialog.lua")
+local Type = api.gui.mouse.Event.Type
+local function vmScene(opts)
+	opts = opts or {}
+	reset()
+	bridge.reset()
+	terminal.reset()
+	dlg._reset()
+	local s = { added = {}, removed = {}, dialogs = {}, keep = { env = terminal.env, req = ug_require,
+		trams = fakeTramVehicles, rect = fakeRect, vmEnv = {} } }
+	for k, v in pairs(vehmenu.env) do s.keep.vmEnv[k] = v end
+	local env = {}
+	for k, v in pairs(terminal.env) do env[k] = v end
+	env.windows = function()
+		return { addWindow = function(r, key, p) s.added[#s.added + 1] = { r = r, key = key, p = p } end,
+			removeWindow = function(r, key) s.removed[#s.removed + 1] = { r = r, key = key } end }
+	end
+	env.popover = function() return "POPOVER" end
+	env.now = function() return 0 end
+	env.trace = function() end
+	terminal.env = env
+	vehmenu.env.lineVehicles = function(line) return lineVehicles[line] end
+	vehmenu.env.now = function() return 77 end
+	fakeTramVehicles = {}
+	local Dialog = {}
+	ug_require = function(path)
+		if path == "::/gui/menu/dialog_react_util.tl" then return { DialogWindow = Dialog } end
+		return s.keep.req(path)
+	end
+	local wapi = {
+		removeAllWindows = function() end,
+		addSingletonWindow = function() end,
+		moveSingletonWindowToFront = function() end,
+		addWindow = function(r, key, p) s.dialogs[#s.dialogs + 1] = { r = r, key = key, p = p } end,
+		removeWindow = function() end,
+	}
+	s.gc = { windowContainer = { get = function() return { getApi = function() return wapi end } end } }
+	s.ui = require(P .. "ui.lua").get()
+	s.ui.open(s.gc, 42, "window")
+	s.opened = s.ui.current().opened
+	local m = s.opened.m
+	s.m = m
+	m.tab = "lines"
+	local A = m.state.groups[1]
+	if opts.modeA then planMod.setMode(m.state, A.id, opts.modeA) end
+	local ids = planMod.groupStops(m.state, A.id)
+	if not opts.single then
+		truthy(#ids >= 3, "three stops in the first group")
+		truthy(planMod.newGroupFrom(m.state, ids[#ids].id, opts.modeB))
+		truthy(planMod.newGroupFrom(m.state, ids[#ids - 1].id, opts.modeC))
+	end
+	local B, C = m.state.groups[2], m.state.groups[3]
+	s.A, s.B, s.C = A, B, C
+	local function built(g, lines, kind)
+		if not g then return end
+		planMod.setKind(m.state, g.id, kind)
+		g.lines = lines
+		for _, l in ipairs(lines) do alive[l] = true end
+		g.built = planMod.signature(m.state, g)
+	end
+	built(A, { 700 }, "p2p")
+	built(B, { 710, 711 }, "loop")
+	built(C, { 720 }, "p2p")
+	lineVehicles[700], lineVehicles[710], lineVehicles[711], lineVehicles[720] = { 81, 82 }, { 91, 92, 93 }, { 94, 95 }, { 96 }
+	if opts.modeA == "tram" then fakeTramVehicles[81], fakeTramVehicles[82] = true, true end
+	if opts.modeB == "tram" then for _, v in ipairs({ 91, 92, 93, 94, 95 }) do fakeTramVehicles[v] = true end end
+	if opts.modeC == "tram" then fakeTramVehicles[96] = true end
+	model.refreshLive(m)
+	m.openVeh[A.id] = { [1] = true }
+	m.state.current = (B or A).id
+	function s.draw()
+		s.tree = react.render(s.ui.Planner{ town = 42, opened = s.opened })
+		s.rows = recipes(s.tree, "BhpVehRow")
+		return s.tree
+	end
+	s.draw()
+	-- a right press on the row of vehicle e
+	function s.press(e)
+		for _, r in ipairs(s.rows) do
+			if r.params.vehicle == e then return r.hooks.mouse[1]({ type = Type.Pressed, button = 2, x = 5, y = 6 }) end
+		end
+		error("no row of " .. tostring(e))
+	end
+	-- the open menu's lines by key (state), and the drawn ones' press
+	function s.items()
+		local st = vehmenu.read(m)
+		local by = {}
+		for _, it in ipairs(st.menu and st.menu.items or {}) do by[it.key] = it end
+		return by, st
+	end
+	function s.pick(key)
+		local p = s.added[#s.added].p
+		for _, it in ipairs(p.params.items) do
+			if it.key == key then return it.pick() end
+		end
+		error("no drawn line " .. key)
+	end
+	function s.back()
+		terminal.env, ug_require, fakeTramVehicles, fakeRect = s.keep.env, s.keep.req, s.keep.trams, s.keep.rect
+		for k, v in pairs(s.keep.vmEnv) do vehmenu.env[k] = v end
+		terminal.reset()
+		dlg._reset()
+	end
+	return s
+end
+local function inScene(opts, fn)
+	local s
+	local ok, err = pcall(function()
+		s = vmScene(opts)
+		fn(s, s.m)
+	end)
+	if s then s.back() end
+	truthy(ok, err)
+end
+
+test("spec 11.72 U1 U13: a right press opens base's PopoverWindow at the name's bottom left with sell, replace and the two sends; which sends are shown", function()
+	inScene(nil, function(s, m)
+		-- the name button laid out: the menu at its bottom left
+		-- (base's node refs have hasExpired, as the terminal button reads)
+		local keepUse = react.useNodeRef
+		react.useNodeRef = function()
+			local r = keepUse()
+			r.hasExpired = function() return false end
+			return r
+		end
+		fakeRect = function(widget, params)
+			if widget == "Button" and type(params) == "table" and type(params.meta) == "table"
+				and params.meta.tooltip == "BHP_TIP_VEH_WINDOW" then
+				return { 0.1, 0.5, 0.3, 0.55 }
+			end
+		end
+		local okD, errD = pcall(s.draw)
+		react.useNodeRef = keepUse
+		truthy(okD, errD)
+		eq(s.press(82), true, "taken")
+		eq(#s.added, 1)
+		local a = s.added[1]
+		eq(a.r, "POPOVER")
+		eq(a.p.recipe, terminal.hostRecipe)
+		eq(a.p.params.bhpInner, vehmenu.menuRecipe)
+		eq(a.p.windowClass, vehmenu.WINDOW_CLASS)
+		near(a.p.x, 0.1); near(a.p.y, 0.55)
+		local by, st = s.items()
+		eq(st.open, true)
+		eq(st.menu.vehicle, 82); eq(st.menu.group, s.A.id); eq(st.menu.k, 1)
+		near(st.menu.at.x, 0.1); near(st.menu.at.y, 0.55)
+		eq(by.sell.shown, true); eq(by.sell.disabled, false); eq(by.sell.text, "BHP_VMENU_SELL")
+		eq(by.replace.shown, true); eq(by.replace.disabled, false)
+		eq(by.sendCurrent.shown, true); eq(by.sendCurrent.dest.group, s.B.id)
+		eq(by.sendLast.shown, true); eq(by.sendLast.dest.group, s.C.id)
+		eq(by.sendLast.dest.line, 720)
+		-- drawn: the four lines in the menu's order, as buttons
+		local host = react.render(a.p.recipe(a.p.params))
+		local menu = recipes(host, "BhpVehMenu")
+		eq(#menu, 1)
+		local buttons = widgets(menu[1].out, "Button")
+		eq(#buttons, 4)
+		for i, key in ipairs({ "BHP_VMENU_SELL", "BHP_VMENU_REPLACE", "BHP_VMENU_SEND_CURRENT", "BHP_VMENU_SEND_LAST" }) do
+			eq(#texts(buttons[i], key), 1, key)
+		end
+		-- the stop rows' Select Terminals does not read it as its own
+		eq(terminal.read().open, false)
+		-- the place not read: the popover's default
+		fakeRect = s.keep.rect
+		s.draw()
+		s.press(82)
+		eq(s.added[2].p.x, terminal.X); eq(s.added[2].p.y, terminal.Y)
+		-- the current group is the vehicle's own: no "（選択中）"
+		m.state.current = s.A.id
+		s.press(82)
+		by = s.items()
+		eq(by.sendCurrent.shown, false); eq(by.sendLast.shown, true)
+		-- the current group is the last one: "（選択中）" alone
+		m.state.current = s.C.id
+		s.press(82)
+		by = s.items()
+		eq(by.sendCurrent.shown, true); eq(by.sendCurrent.dest.group, s.C.id); eq(by.sendLast.shown, false)
+		-- the last group with no line yet: no "（新規作成）" (not the one before)
+		m.state.current = s.B.id
+		s.C.built, s.C.lines = nil, {}
+		s.press(82)
+		by = s.items()
+		eq(by.sendCurrent.shown, true); eq(by.sendLast.shown, false)
+		-- the current group with no line: no "（選択中）"
+		s.B.built, s.B.lines = nil, {}
+		s.press(82)
+		by = s.items()
+		eq(by.sendCurrent.shown, false); eq(by.sendLast.shown, false)
+		eq(by.sell.shown, true); eq(by.replace.shown, true)
+	end)
+	-- the vehicle's own group is the last one
+	inScene(nil, function(s, m)
+		m.openVeh[s.C.id] = { [1] = true }
+		s.draw()
+		s.press(96)
+		local by = s.items()
+		eq(by.sendCurrent.shown, true); eq(by.sendCurrent.dest.group, s.B.id)
+		eq(by.sendLast.shown, false)
+	end)
+	-- a town with one group: no send at all
+	inScene({ single = true }, function(s, m)
+		s.press(81)
+		local by = s.items()
+		eq(by.sendCurrent.shown, false); eq(by.sendLast.shown, false)
+		eq(#s.added[1].p.params.items, 2, "sell and replace drawn")
+	end)
+	-- no base's PopoverWindow: nothing opens, why read; the builds' list is
+	-- not asked (an unknown build opens it)
+	inScene(nil, function(s, m)
+		terminal.env.build = function() return 1 end
+		eq(select(1, controls.openVehMenu(m, s.A.id, 1, 82, nil, nil, {})), true, "an unknown build")
+		eq(#s.added, 1)
+		terminal.env.popover = function() return nil end
+		local ok, why = controls.openVehMenu(m, s.A.id, 1, 81, nil, nil, {})
+		eq(ok, false); eq(why, "noPopover")
+		eq(vehmenu.read(m).notOpened.why, "noPopover")
+		eq(#s.added, 1)
+		-- nor for a vehicle not on that list, nor with no entity
+		terminal.env.popover = function() return "POPOVER" end
+		eq(select(2, controls.openVehMenu(m, s.A.id, 1, 91, nil, nil, {})), "gone")
+		eq(select(2, controls.openVehMenu(m, s.A.id, 1, nil, nil, nil, {})), "noVehicle")
+	end)
+end)
+
+test("spec 11.72 U2: grey lines and their reasons (busy, protected, bus and tram, catenary, not built, no consist), the tooltips", function()
+	inScene(nil, function(s, m)
+		-- another job running: all four grey
+		m.busy = true
+		s.press(82)
+		local by = s.items()
+		for _, key in ipairs(vehmenu.ITEMS) do
+			eq(by[key].disabled, true, key); eq(by[key].why, "busy", key); eq(by[key].tip, "BHP_TIP_BUSY", key)
+		end
+		m.busy = false
+		-- base's protected entities, read through the gameCtx: the vehicle
+		local prot = {}
+		local gameCtx = { filters = { get = function() return { protectedEntities = prot } end } }
+		prot[82] = true
+		controls.openVehMenu(m, s.A.id, 1, 82, nil, nil, { gameCtx = gameCtx })
+		by = s.items()
+		for _, key in ipairs(vehmenu.ITEMS) do eq(by[key].why, "protected", key) end
+		eq(by.sell.tip, "BHP_VMENU_TIP_PROTECTED")
+		eq(vehmenu.read(m).menu.protectedRead, true)
+		-- not readable (no gameCtx, or one without filters): not greyed
+		controls.openVehMenu(m, s.A.id, 1, 82, nil, nil, { gameCtx = { windowContainer = {} } })
+		by = s.items()
+		eq(by.sell.disabled, false)
+		eq(vehmenu.read(m).menu.protectedRead, false)
+		-- the line protected whole (true): that send grey; by its stops (a
+		-- table): not
+		prot[82] = nil
+		prot[711] = true
+		controls.openVehMenu(m, s.A.id, 1, 82, nil, nil, { gameCtx = gameCtx })
+		by = s.items()
+		eq(by.sendCurrent.why, "protectedLine"); eq(by.sendCurrent.tip, "BHP_VMENU_TIP_PROTECTED_LINE")
+		eq(by.sendLast.disabled, false); eq(by.sell.disabled, false)
+		prot[711] = { line = { stationGroups = {} } }
+		controls.openVehMenu(m, s.A.id, 1, 82, nil, nil, { gameCtx = gameCtx })
+		eq(s.items().sendCurrent.disabled, false)
+		-- no consist to buy: replace grey with the list's sentence
+		local keepC = m.consists.bus
+		m.consists.bus = { list = {}, chosen = nil }
+		s.press(82)
+		by = s.items()
+		eq(by.replace.why, "empty"); eq(by.replace.tip, "BHP_NO_BUS_CONSIST")
+		m.consists.bus = keepC
+		-- the vehicle's own group switched to tram, not built: replace grey
+		planMod.setMode(m.state, s.A.id, "tram")
+		s.press(82)
+		eq(s.items().replace.why, "mode")
+		planMod.setMode(m.state, s.A.id, "bus")
+		-- the destination switched, not built
+		planMod.setMode(m.state, s.C.id, "tram")
+		s.press(82)
+		by = s.items()
+		eq(by.sendLast.why, "mode"); eq(by.sendLast.tip, "BHP_TIP_BUILD_FIRST")
+		planMod.setMode(m.state, s.C.id, "bus")
+		-- a tram on the bus group's line (one put there in the line manager):
+		-- replace and a send to a bus group grey
+		fakeTramVehicles[82] = true
+		model.refreshLive(m)
+		s.press(82)
+		by = s.items()
+		eq(by.replace.why, "kind"); eq(by.replace.tip, "BHP_VMENU_TIP_REPLACE_KIND")
+		eq(by.sendLast.why, "onlyBus"); eq(by.sendLast.tip, "BHP_VMENU_TIP_ONLY_BUS")
+		eq(by.sell.disabled, false)
+	end)
+	-- a bus to a tram group
+	inScene({ modeB = "tram" }, function(s, m)
+		s.press(82)
+		local by = s.items()
+		eq(by.sendCurrent.why, "onlyTram"); eq(by.sendCurrent.tip, "BHP_VMENU_TIP_ONLY_TRAM")
+		eq(by.sendLast.disabled, false)
+		-- an enabled send says where it goes: the line and its vehicles now
+		eq(by.sendLast.tip, "BHP_VMENU_TIP_SEND")
+	end)
+end)
+
+test("spec 11.72 U2: the catenary: a tram that needs it is greyed for a line model.noWireOf counts streets on; a changed group's drawn way is read, a built marked one's game way", function()
+	inScene({ modeA = "tram", modeB = "tram", modeC = "tram" }, function(s, m)
+		local keepRI, keepWS = model.routeInfo, model.wireStreets
+		local ok, err = pcall(function()
+			-- the tram consist on the lines needs the catenary
+			for _, row in ipairs(m.consists.tram.list) do row.needsWire = true end
+			-- C's drawn way: one street with track and no catenary
+			m.streetById = m.streetById or {}
+			m.streetById[5001] = { id = 5001, track = "plain" }
+			model.routeInfo = function(m2, g2)
+				local info = keepRI(m2, g2)
+				if g2 ~= s.C then return info end
+				local c = {}
+				for key, v in pairs(info) do c[key] = v end
+				c.legs = { { { source = "bhp", w = { edges = { 5001 } } } } }
+				return c
+			end
+			-- C built by the planner's own way and left alone, the standard
+			-- search on: its game line's way (none read here: nothing lacks it)
+			s.C.routeMark = true
+			m.vanillaOn = true
+			s.press(82)
+			eq(s.items().sendLast.disabled, false, "the game line's way")
+			-- C changed since: the way drawn for it
+			s.C.built = s.C.built .. ",zz"
+			eq(planMod.status(m.state, s.C), "changed")
+			s.press(82)
+			local by = s.items()
+			eq(by.sendLast.why, "destNowire"); eq(by.sendLast.tip, "BHP_VMENU_TIP_SEND_NOWIRE")
+			-- a consist that runs without it: not greyed
+			for _, row in ipairs(m.consists.tram.list) do row.needsWire = false end
+			s.press(82)
+			eq(s.items().sendLast.disabled, false)
+			-- the vehicle's own replace: a changed group whose route needs the
+			-- catenary put up waits for the build (as the line row's)
+			for _, row in ipairs(m.consists.tram.list) do row.needsWire = true end
+			model.wireStreets = function() return { {} } end
+			s.press(82)
+			eq(s.items().replace.why, nil, "built as planned: replace puts it up")
+			s.A.built = s.A.built .. ",zz"
+			s.press(82)
+			eq(s.items().replace.why, "nowire"); eq(s.items().replace.tip, "BHP_TIP_NOWIRE")
+		end)
+		model.routeInfo, model.wireStreets = keepRI, keepWS
+		if not ok then error(err, 0) end
+	end)
+end)
+
+test("spec 11.72 U3: a loop both ways gets it on its line with fewer vehicles, read at the press; as many: clockwise; one line: that one", function()
+	inScene(nil, function(s, m)
+		s.press(82)
+		local by = s.items()
+		eq(by.sendCurrent.dest.line, 711); eq(by.sendCurrent.dest.k, 2); eq(by.sendCurrent.dest.lane, "ccw")
+		eq(by.sendCurrent.dest.n, 2)
+		eq(by.sendCurrent.dest.counts[1], 3); eq(by.sendCurrent.dest.counts[2], 2)
+		eq(by.sendLast.dest.line, 720); eq(by.sendLast.dest.lane, nil); eq(by.sendLast.dest.n, 1)
+		lineVehicles[711] = { 94, 95, 97 }
+		s.press(82)
+		by = s.items()
+		eq(by.sendCurrent.dest.line, 710, "as many: clockwise"); eq(by.sendCurrent.dest.lane, "cw")
+		-- counted again at the press: 710 has one now
+		lineVehicles[710] = { 91 }
+		s.pick("sendCurrent")
+		local st = vehmenu.read(m)
+		eq(st.lastSent.to, 710); eq(st.lastSent.toK, 1)
+		eq(sent[#sent].kind, "setline"); eq(sent[#sent].v, 82); eq(sent[#sent].line, 710)
+	end)
+end)
+
+test("spec 11.72 U4 U5: sell sends one vehicle with no confirmation; a send its line; a refusal opens the failures' dialog, with the game's reason; a success says nothing", function()
+	inScene(nil, function(s, m)
+		local keepSell = api.cmd.makeVehicleSellCmd
+		local keepSend = api.cmd.sendCommand
+		local answer = {}
+		local ok, err = pcall(function()
+			api.cmd.makeVehicleSellCmd = function(list) return { kind = "sell", list = list } end
+			api.cmd.sendCommand = function(cmd, cb)
+				if answer[cmd.kind] ~= nil then
+					sent[#sent + 1] = cmd
+					return cb({}, answer[cmd.kind])
+				end
+				return keepSend(cmd, cb)
+			end
+			local n0 = #sent
+			s.press(82)
+			s.pick("sell")
+			eq(#sent, n0 + 1, "one command")
+			eq(sent[#sent].kind, "sell")
+			eq(#sent[#sent].list, 1, "one vehicle"); eq(sent[#sent].list[1], 82)
+			local st = vehmenu.read(m)
+			eq(st.lastSent.item, "sell"); eq(st.lastSent.vehicle, 82); eq(st.lastSent.ok, true); eq(st.lastSent.line, 700)
+			eq(st.open, false, "closed"); eq(st.closed.why, "picked")
+			eq(m.dialog, nil, "no dialog for a success")
+			eq(#s.dialogs, 0, "no confirmation")
+			-- the game refuses: the failures' dialog
+			answer.sell = false
+			s.press(81)
+			s.pick("sell")
+			st = vehmenu.read(m)
+			eq(st.lastSent.ok, false); eq(st.lastSent.why, "refused")
+			eq(m.dialog.kind, "fail"); eq(m.dialog.text, "BHP_VMENU_SELL_FAILED")
+			-- no sell command in the build's api: not raised, the dialog
+			api.cmd.makeVehicleSellCmd = false
+			m.dialog = nil
+			s.press(81)
+			s.pick("sell")
+			eq(vehmenu.read(m).lastSent.why, "nocmd"); eq(m.dialog.text, "BHP_VMENU_SELL_FAILED")
+			-- a send: makeVehicleSetLineCmd with the destination, stop 0
+			m.dialog = nil
+			s.press(81)
+			s.pick("sendLast")
+			eq(sent[#sent].kind, "setline"); eq(sent[#sent].v, 81); eq(sent[#sent].line, 720)
+			st = vehmenu.read(m)
+			eq(st.lastSent.item, "sendLast"); eq(st.lastSent.to, 720); eq(st.lastSent.toGroup, s.C.id); eq(st.lastSent.ok, true)
+			eq(m.dialog, nil)
+			-- refused, the game's reason in base's words under it
+			answer.setline = false
+			api.engine.util.line.getFailedPathReason = function(v, line, full)
+				eq(v, 81); eq(line, 720); eq(full, true)
+				return { reason = 3 }
+			end
+			api.type.Failure.Reason = { NoElectric = 3, NoTram = 4 }
+			s.press(81)
+			s.pick("sendLast")
+			st = vehmenu.read(m)
+			eq(st.lastSent.ok, false); eq(st.lastSent.reason, "Missing electric tracks.")
+			eq(m.dialog.text, "BHP_VMENU_SEND_FAILED\nMissing electric tracks.")
+			-- no reason read: the sentence alone
+			api.engine.util.line.getFailedPathReason = function() return { reason = 99 } end
+			s.press(81)
+			s.pick("sendLast")
+			eq(m.dialog.text, "BHP_VMENU_SEND_FAILED")
+		end)
+		api.cmd.makeVehicleSellCmd, api.cmd.sendCommand = keepSell, keepSend
+		if not ok then error(err, 0) end
+	end)
+end)
+
+test("spec 11.72 U6: replace: the line row's dialog for one vehicle (n 1, its difference); that one replaced whatever its consist and age, none other; the catenary first; a consist chosen since refuses", function()
+	inScene(nil, function(s, m)
+		local keepPrep, keepWire = model.tramPrep, model.consistWire
+		local ok, err = pcall(function()
+			fakeVehicleValues[82] = 300
+			model.refreshLive(m)
+			local row = model.chosen(m, "bus")
+			row.price = 1000
+			-- 82 runs the consist chosen already, and is young: still replaced
+			eq(require(P .. "consist.lua").key(model.liveVehicles(m, s.A)[2].models), row.key)
+			s.press(82)
+			s.pick("replace")
+			eq(#s.dialogs, 1, "the dialog")
+			local d = dlg.shown()
+			eq(d.n, 1); eq(d.cost, 700); eq(d.costKind, "diff")
+			eq(#d.vehicles, 1); eq(d.vehicles[1], 82)
+			eq(m.lastBuy.action, "dialog"); eq(m.lastBuy.dialog.n, 1); eq(m.lastBuy.dialog.vehicles[1], 82)
+			eq(vehmenu.read(m).lastSent.item, "replace"); eq(vehmenu.read(m).lastSent.dialog, true)
+			-- 入れ替える: makeVehicleReplaceCmd for 82 alone
+			local gb = require(P .. "game_build.lua")
+			local keepRV = gb.replaceVehicle
+			local reps = {}
+			gb.replaceVehicle = function(v, r, done)
+				reps[#reps + 1] = v
+				done(true, nil, {})
+			end
+			local okC, errC = pcall(dlg.confirm)
+			gb.replaceVehicle = keepRV
+			truthy(okC, errC)
+			eq(table.concat(reps, ","), "82", "that one only")
+			eq(m.lastBuy.action, "replace")
+			-- with a fake build: the order, a tram consist that needs the
+			-- catenary through tramPrep first; the one chosen since refuses
+			local order = {}
+			local fake = { replaceVehicle = function(v, r, done) order[#order + 1] = "replace:" .. v; done(true, nil, {}) end }
+			local shown = { consist = row.key, vehicles = { 81 } }
+			truthy(model.replaceOne(m, fake, s.A.id, 1, 81, function() end, shown))
+			eq(table.concat(order, " "), "replace:81")
+			eq(m.messageKind, "done", "nothing shown")
+			order = {}
+			eq(select(2, model.replaceOne(m, fake, s.A.id, 1, 81, function() end, { consist = "other" })), "changed")
+			eq(#order, 0); eq(m.dialog.text, "BHP_REPLACE_CHANGED")
+			-- not on the line any more
+			eq(select(2, model.replaceOne(m, fake, s.A.id, 1, 99, function() end, shown)), "gone")
+			eq(#order, 0)
+			-- a refusal: the menu's own sentence
+			fake.replaceVehicle = function(v, r, done) done(false, "refused", {}) end
+			truthy(model.replaceOne(m, fake, s.A.id, 1, 81, function() end, shown))
+			eq(m.dialog.text, "BHP_VMENU_REPLACE_FAILED")
+			-- tram: the catenary first
+			fake.replaceVehicle = function(v, r, done) order[#order + 1] = "replace:" .. v; done(true, nil, {}) end
+			planMod.setMode(m.state, s.A.id, "tram")
+			s.A.built = planMod.signature(m.state, s.A)
+			fakeTramVehicles[81] = true
+			model.consistWire = function() return true end
+			model.tramPrep = function(m2, bm, g, k, action, dialog, refresh, cont)
+				order[#order + 1] = "prep:" .. action .. ":" .. k
+				cont(nil, nil)
+			end
+			order = {}
+			truthy(model.replaceOne(m, fake, s.A.id, 1, 81, function() end, { consist = (model.chosen(m, "tram") or {}).key }))
+			eq(table.concat(order, " "), "prep:replace:1 replace:81")
+		end)
+		model.tramPrep, model.consistWire = keepPrep, keepWire
+		if not ok then error(err, 0) end
+	end)
+end)
+
+test("spec 11.72 U7 U12: a press sends nothing once the vehicle left its line or another job started; the menu closes when the vehicle left the list", function()
+	inScene(nil, function(s, m)
+		local n0 = #sent
+		s.press(82)
+		lineVehicles[700] = { 81 }
+		s.pick("sendLast")
+		eq(#sent, n0, "nothing sent")
+		local st = vehmenu.read(m)
+		eq(st.lastSent.why, "gone"); eq(st.lastSent.sent, nil); eq(st.open, false)
+		-- the live read without it: the menu closes
+		lineVehicles[700] = { 81, 82 }
+		model.refreshLive(m)
+		s.draw()
+		s.press(82)
+		eq(vehmenu.read(m).open, true)
+		lineVehicles[700] = { 81 }
+		model.refreshLive(m)
+		st = vehmenu.read(m)
+		eq(st.open, false); eq(st.closed.why, "vehicleGone")
+		eq(s.removed[#s.removed].key, s.added[#s.added].key, "its window by its key")
+		-- a build started after it opened: nothing sent, the reason
+		lineVehicles[700] = { 81, 82 }
+		model.refreshLive(m)
+		s.draw()
+		s.press(81)
+		m.busy = true
+		s.pick("sell")
+		eq(#sent, n0)
+		st = vehmenu.read(m)
+		eq(st.lastSent.why, "busy"); eq(st.open, true, "a grey line keeps it")
+		m.busy = false
+		-- a line not shown
+		local r = controls.vehMenuPick(m, "nothing", {})
+		eq(r.ran, false); eq(r.why, "notShown")
+		eq(controls.vehMenuPick(m, "sell", nil).ran, true)
+		eq(controls.vehMenuPick(m, "sell", nil).why, "noMenu", "closed after it")
+	end)
+end)
+
+test("spec 11.72 U8 U10 U11: the row mark stays at the open, goes when another row's line runs; one window: another row, Select Terminals, the tab, the list, the planner, base's removal", function()
+	inScene(nil, function(s, m)
+		-- the mark on 81's row
+		m.state.current = s.A.id
+		controls.markRow(m, { kind = "vehicle", group = s.A.id, vehK = 1, vehicle = 81 })
+		s.draw()
+		-- the mark's ref on the row, the menu's on the name: one ref, one part
+		local mark = s.ui.nodes().markRef:get()
+		truthy(mark and mark.widget == "Component" and mark.params.meta.class:find("bhp-row-mark", 1, true), "the mark on the row")
+		s.press(82)
+		eq(m.jumpMark and m.jumpMark.vehicle, 81, "opening keeps it")
+		-- U10: another row while it is open: that row's, one window
+		s.press(81)
+		eq(#s.added, 2)
+		eq(s.removed[#s.removed].key, s.added[1].key, "the first closed by its key")
+		eq(vehmenu.read(m).menu.vehicle, 81)
+		eq(terminal.current.vehicle, 81)
+		-- a line of the marked row's own menu keeps the mark
+		s.pick("sendLast")
+		eq(m.jumpMark and m.jumpMark.vehicle, 81, "its own row")
+		-- another row's line takes it
+		s.press(82)
+		s.pick("sendLast")
+		eq(m.jumpMark, nil, "another row")
+		eq(m.jumpMarkGone.by, "vehMenu")
+		-- U11: the tab
+		s.press(82)
+		controls.setTab(m, "stops")
+		eq(vehmenu.read(m).open, false); eq(vehmenu.read(m).closed.why, "tab")
+		controls.setTab(m, "lines")
+		-- the list closed
+		s.press(82)
+		controls.toggleVehicles(m, s.A.id, 1)
+		eq(vehmenu.read(m).closed.why, "listClosed")
+		controls.toggleVehicles(m, s.A.id, 1)
+		s.draw()
+		-- a stop row's Select Terminals (the same slot) takes its place, and back
+		s.press(82)
+		local me = terminal.current
+		terminal.close("again")
+		eq(vehmenu.read(m).open, false); eq(vehmenu.read(m).closed.why, "again")
+		eq(terminal.read().open, false)
+		-- base's removeAllWindows: the host's unmount
+		s.press(82)
+		local a = s.added[#s.added]
+		local host = react.render(a.p.recipe(a.p.params))
+		recipes(host, "BhpTermHost")[1].hooks.unmount[1]()
+		eq(vehmenu.read(m).open, false); eq(vehmenu.read(m).closed.why, "unmounted")
+		truthy(me ~= terminal.current)
+		-- base's own close (a click outside, Esc)
+		s.press(82)
+		s.added[#s.added].p.onClose()
+		eq(vehmenu.read(m).closed.why, "onClose")
+		-- the planner closed
+		s.press(82)
+		s.ui.current().onClose()
+		eq(vehmenu.read(m).open, false); eq(vehmenu.read(m).closed.why, "planner")
+		eq(terminal.current, nil)
+	end)
+end)
+
+test("vehicle menu: a send whose group changed since the open sends nothing; replace greys as the line row's 入れ替え; one warn a reason; no count, no ? in the tip", function()
+	-- the group chosen now changed after the open: (選択中) pointed at B
+	inScene(nil, function(s, m)
+		local n0 = #sent
+		s.press(82)
+		eq(s.items().sendCurrent.dest.group, s.B.id)
+		m.state.current = s.C.id
+		s.pick("sendCurrent")
+		eq(#sent, n0, "nothing sent to C")
+		local st = vehmenu.read(m)
+		eq(st.lastSent.why, "changed"); eq(st.open, false); eq(m.dialog, nil)
+		-- the newest group changed after the open: (新規作成) pointed at C
+		m.state.current = s.B.id
+		s.press(82)
+		eq(s.items().sendLast.dest.group, s.C.id)
+		local ids = planMod.groupStops(m.state, s.B.id)
+		truthy(planMod.newGroupFrom(m.state, ids[#ids].id))
+		local D = m.state.groups[#m.state.groups]
+		D.lines = { 730 }
+		alive[730], lineVehicles[730] = true, {}
+		D.built = planMod.signature(m.state, D)
+		s.pick("sendLast")
+		eq(#sent, n0, "nothing sent to D")
+		eq(vehmenu.read(m).lastSent.why, "changed")
+		-- the same group: sent, the line counted again at the press
+		-- (newGroupFrom chose D)
+		m.state.current = s.B.id
+		s.press(82)
+		lineVehicles[710] = { 91 }
+		s.pick("sendCurrent")
+		eq(sent[#sent].line, 710)
+	end)
+	-- replace: the line row's own reasons (the quietest consist on sale
+	-- chosen: none the lists take runs), with its tooltip
+	inScene(nil, function(s, m)
+		local row = model.chosen(m, "bus")
+		row.quietest = true
+		s.press(82)
+		local by = s.items()
+		local lr
+		for _, r in ipairs(model.lineRows(m, s.A)) do if r.k == 1 then lr = r end end
+		eq(lr.replace.why, "novehicles")
+		eq(by.replace.why, "novehicles")
+		eq(by.replace.tip, model.replaceTip(m, s.A, lr))
+		eq(by.replace.tip, "BHP_TIP_REPLACE_NONE")
+		eq(by.sell.disabled, false)
+		row.quietest = nil
+		-- "same" (all run the consist chosen): one vehicle is replaced all
+		-- the same
+		eq(model.lineRows(m, s.A)[1].replace.why, "same")
+		s.press(82)
+		eq(s.items().replace.disabled, false)
+	end)
+	-- a menu that did not open: one warn for each reason
+	inScene(nil, function(s, m)
+		local logs = {}
+		vehmenu.env.log = function(key, msg, level) logs[#logs + 1] = { key = key, level = level } end
+		vehmenu._resetWarned()
+		terminal.env.popover = function() return nil end
+		controls.openVehMenu(m, s.A.id, 1, 82, nil, nil, {})
+		controls.openVehMenu(m, s.A.id, 1, 81, nil, nil, {})
+		eq(#logs, 1, "once for noPopover")
+		eq(logs[1].level, "warn"); truthy(tostring(logs[1].key):find("noPopover", 1, true), logs[1].key)
+		terminal.env.popover = function() return "POPOVER" end
+		local keep = vehmenu.menuRecipe
+		vehmenu.menuRecipe = nil
+		controls.openVehMenu(m, s.A.id, 1, 82, nil, nil, {})
+		controls.openVehMenu(m, s.A.id, 1, 82, nil, nil, {})
+		vehmenu.menuRecipe = keep
+		eq(#logs, 2, "once for noMenu")
+		-- a vehicle gone is no failure: no warn
+		controls.openVehMenu(m, s.A.id, 1, 91, nil, nil, {})
+		eq(#logs, 2)
+	end)
+	-- the destination's count not read: the line's name alone
+	inScene(nil, function(s, m)
+		vehmenu.env.lineVehicles = function(line) if line == 720 then error("not read") end return lineVehicles[line] end
+		m.live.names = m.live.names or {}
+		m.live.names[720] = "Line C"
+		s.press(82)
+		local by = s.items()
+		eq(by.sendLast.dest.n, nil)
+		eq(by.sendLast.tip, "Line C")
+		eq(by.sendCurrent.tip, "BHP_VMENU_TIP_SEND", "a count read: the sentence")
+	end)
+end)
+
+test("vehicle menu: the stop rows' toggle and close are their own kind's; protectedOf(nil) asks nothing", function()
+	inScene(nil, function(s, m)
+		s.press(82)
+		-- a stop row's toggle with no row never takes the vehicle menu
+		eq(terminal.toggleOff(s.A.id, nil), false)
+		eq(vehmenu.read(m).open, true)
+		-- base's own close of the vehicle menu leaves nothing a stop row's
+		-- button would toggle on
+		s.added[#s.added].p.onClose()
+		eq(terminal.toggleOff(s.A.id, nil), false)
+	end)
+	local asked = 0
+	local keep = vehmenu.env.protected
+	vehmenu.env.protected = function() asked = asked + 1 return {} end
+	eq(vehmenu.protectedOf(nil), nil)
+	eq(asked, 0)
+	vehmenu.env.protected = keep
+end)
+
+test("spec 11.72 look: the menu opens down from the name's bottom left on an opaque ground (base's line manager popover); its drawn box and the row's are read; the test's 入れ替える closes the dialog as the click does", function()
+	inScene(nil, function(s, m)
+		s.press(82)
+		local a = s.added[#s.added]
+		local cls = ", " .. tostring(a.p.windowClass) .. ","
+		truthy(cls:find(", management,", 1, true), a.p.windowClass)
+		truthy(cls:find(", bhp-vehmenu,", 1, true), a.p.windowClass)
+		truthy(cls:find(", bhp-term-menu,", 1, true), a.p.windowClass)
+		-- base's Window!popover hangs above its point (anchorPoint 0, 1) on the
+		-- see-through window ground; the vehicle menu: from its top left, base's
+		-- line manager popover ground
+		local css = cssRules()
+		local r = assert(css["Window!popover!bhp-vehmenu"], "the vehicle menu's rule")
+		eq(table.concat(r.anchorPoint, ","), "0,0")
+		eq(table.concat(r.backgroundColor1, ","), table.concat({ 0.204, 0.235, 0.271, 1 }, ","), "BaseLight, opaque")
+		eq(r.backgroundColor1[4], 1)
+		eq(table.concat(r.borderColor, ","), table.concat({ 0.384, 0.616, 0.851, 1 }, ","), "AccentLight")
+		-- the stop rows' Select Terminals keeps its own class
+		eq(terminal.WINDOW_CLASS, "select-terminal, management")
+		-- the box drawn: read by the menu's own step
+		local keepSelf = react.useSelfRef
+		local keepRect = fakeRect
+		react.useSelfRef = function() return { get = function() return fakeNode("self:BhpVehMenu") end } end
+		fakeRect = function(widget) if widget == "self:BhpVehMenu" then return { 0.1, 0.55, 0.3, 0.7 } end end
+		local okR, errR = pcall(function()
+			local host = react.render(a.p.recipe(a.p.params))
+			local menu = recipes(host, "BhpVehMenu")[1]
+			truthy(#menu.hooks.onstep >= 1, "a step")
+			for _, f in ipairs(menu.hooks.onstep) do f() end
+		end)
+		react.useSelfRef, fakeRect = keepSelf, keepRect
+		truthy(okR, errR)
+		local d = vehmenu.read(m).menu.drawn
+		near(d.x, 0.1); near(d.y, 0.55); near(d.w, 0.2); near(d.h, 0.15)
+	end)
+	-- the row's box (the name's button) at the open
+	inScene(nil, function(s, m)
+		local keepUse = react.useNodeRef
+		react.useNodeRef = function()
+			local r = keepUse()
+			r.hasExpired = function() return false end
+			return r
+		end
+		fakeRect = function(widget, params)
+			if widget == "Button" and type(params) == "table" and type(params.meta) == "table"
+				and params.meta.tooltip == "BHP_TIP_VEH_WINDOW" then
+				return { 0.1, 0.5, 0.3, 0.55 }
+			end
+		end
+		local okD, errD = pcall(s.draw)
+		react.useNodeRef = keepUse
+		truthy(okD, errD)
+		s.press(82)
+		local row = vehmenu.read(m).menu.row
+		near(row.x, 0.1); near(row.y, 0.5); near(row.w, 0.2); near(row.h, 0.05)
+		-- the e2e's open through the row's opener reads it too
+		m.vehMenuRows[81].open()
+		truthy(vehmenu.read(m).menu.row ~= nil)
+	end)
+	-- 入れ替える through the test's confirm takes the dialog's window away
+	-- as base's button does (dialog_react_util.tl: onClose, then onClick)
+	inScene(nil, function(s, m)
+		local gone = {}
+		local w = s.gc.windowContainer.get().getApi()
+		w.removeWindow = function(r, key) gone[#gone + 1] = key end
+		local gb = require(P .. "game_build.lua")
+		local keepRV = gb.replaceVehicle
+		gb.replaceVehicle = function(v, r, done) done(true, nil, {}) end
+		s.press(82)
+		s.pick("replace")
+		local before = #gone
+		local okC, errC = pcall(dlg.confirm)
+		gb.replaceVehicle = keepRV
+		truthy(okC, errC)
+		local closed = false
+		for i = before + 1, #gone do if gone[i] == dlg.KEY then closed = true end end
+		truthy(closed, "the dialog's window removed")
+		eq(dlg.shown(), nil)
+	end)
+end)
+
+test("regression BHP-128: the menu's drawn box is read from the game's Vec2f (userdata, not a table); a step that cannot read it leaves drawnWhy", function()
+	-- the game's getPosition answers a Vec2f (react.d.tl ReactNodeRef): to
+	-- Lua a userdata with x and y, never a table
+	local function vec2f(x, y)
+		local u = newproxy(true)
+		getmetatable(u).__index = function(_, k) if k == "x" then return x elseif k == "y" then return y end end
+		return u
+	end
+	local function node(pos) return { getPosition = function(_, gx, gy) return pos(gx, gy) end } end
+	-- one step of the open menu with useSelfRef giving ref; the state after
+	local function stepWith(s, m, ref)
+		local keepSelf = react.useSelfRef
+		react.useSelfRef = function() return ref end
+		local okR, errR = pcall(function()
+			local a = s.added[#s.added]
+			local host = react.render(a.p.recipe(a.p.params))
+			local menu = recipes(host, "BhpVehMenu")[1]
+			truthy(#menu.hooks.onstep >= 1, "a step")
+			for _, f in ipairs(menu.hooks.onstep) do f() end
+		end)
+		react.useSelfRef = keepSelf
+		truthy(okR, errR)
+		return vehmenu.read(m).menu
+	end
+	inScene(nil, function(s, m)
+		s.press(82)
+		local d = stepWith(s, m, { hasExpired = function() return false end, get = function()
+			return node(function(gx, gy) return vec2f(0.1 + gx * 0.2, 0.55 + gy * 0.15) end)
+		end })
+		truthy(d.drawn, "drawn from a Vec2f")
+		near(d.drawn.x, 0.1); near(d.drawn.y, 0.55); near(d.drawn.w, 0.2); near(d.drawn.h, 0.15)
+		eq(d.drawnWhy, nil)
+	end)
+	local cases = {
+		{ "noRef", false },
+		{ "expired", { hasExpired = function() return true end, get = function() error("read an expired ref") end } },
+		{ "noNode", { hasExpired = function() return false end, get = function() return nil end } },
+		{ "getPosition: not laid out", { get = function() return node(function() error("not laid out", 0) end) end } },
+		{ "noNumbers", { get = function() return node(function() return vec2f(nil, 0.5) end) end } },
+	}
+	for _, c in ipairs(cases) do
+		inScene(nil, function(s, m)
+			s.press(82)
+			local d = stepWith(s, m, c[2] or nil)
+			eq(d.drawn, nil, c[1])
+			eq(d.drawnWhy, c[1])
+		end)
+	end
+	-- a good read after a failed one clears the why
+	inScene(nil, function(s, m)
+		s.press(82)
+		stepWith(s, m, { get = function() return nil end })
+		local d = stepWith(s, m, { get = function() return node(function(gx, gy) return vec2f(gx, gy) end) end })
+		truthy(d.drawn, "drawn")
+		eq(d.drawnWhy, nil)
+	end)
+end)
+
+test("spec 11.72 U9: the menu's words in every language; the step 1 record still kept", function()
+	local keys = { "BHP_VMENU_TIP_SEND", "BHP_VMENU_SELL_FAILED", "BHP_VMENU_SEND_FAILED", "BHP_VMENU_REPLACE_FAILED" }
+	for _, k in pairs(vehmenu.TEXT) do keys[#keys + 1] = k end
+	for _, k in pairs(vehmenu.WHY_TIP) do keys[#keys + 1] = k end
+	for _, lang in ipairs({ "en", "ja", "de", "nl", "pl", "ru", "fr", "es", "it", "pt_BR", "ko", "zh_CN", "zh_TW" }) do
+		local strs = langStrings(lang)
+		for _, k in ipairs(keys) do truthy(type(strs[k]) == "string" and strs[k] ~= "", lang .. " " .. k) end
+	end
+	eq(langStrings("ja").BHP_VMENU_SELL, "売却する")
+	eq(langStrings("ja").BHP_VMENU_REPLACE, "この車両を買い替え")
+	eq(langStrings("ja").BHP_VMENU_SEND_CURRENT, "（選択中）{group} に送る")
+	eq(langStrings("ja").BHP_VMENU_SEND_LAST, "（新規作成）{group} に送る")
+	inScene(nil, function(s, m)
+		s.press(82)
+		eq(m.vehMenu.n, 1); eq(m.vehMenu.lastPress.vehicle, 82)
+	end)
+end)
+end
+
 test("regression BHP-89: openVehicleWindow sends through a fireEvent that is callable but no Lua function; nil is refused with why and fireType kept, a warn in the trace, the save data's errors and one log line", function()
 	-- e2e 31c (build 40460): the name's press answered nofire, the press
 	-- refused react.fireEvent (api.gui.react.fireEvent) on type(...) ~=
@@ -9817,7 +10877,7 @@ test("regression 2026-11-30: the legend and the marks' actions have no □ and t
 	truthy(langStrings("ja").BHP_ACT_MENU:find("右クリック: メニュー", 1, true))
 	-- each legend word is short: in en and ja one line of the bar, all of
 	-- a tab's entries within the map's width with their swatches; another
-	-- language's words are not cut to fit (the translation review): there
+	-- language's words are not cut to fit: there
 	-- the legend may take its second line (section.legendRows), which must
 	-- hold the rest, at every font setting
 	local W = require(P .. "geometry.lua").BASE_WIDTH
@@ -9957,7 +11017,7 @@ test("fix 6-4: the build's dialog: no space after 。 in ja, one between sentenc
 	end)
 	_ = keep
 	truthy(ok, tostring(err))
-	-- a _ that gives "" (the review: en would run its sentences together)
+	-- a _ that gives "" (en would run its sentences together)
 	-- or a space trimmed: the sentence before decides too
 	_ = function(k) if k == "BHP_SENTENCE_SEP" then return "" end return k end
 	ok, err = pcall(function()
@@ -10091,7 +11151,7 @@ test("spec 11.3: the track legend has no dark colour, orange or yellow and keeps
 	eq(langStrings("ja").BHP_TRACK_LEGEND, nil, "the sentence is gone")
 end)
 
--- the look review (en, large: an excluded stop's
+-- (en, large: an excluded stop's
 -- row and a line row ran past the card): the sizes of base's
 -- font_scaling.css.lua per setting, the line rows' values below at large
 test("section: the font settings' sizes, their names from getFontScaleClass's value; the worst rows' halves fit at every size", function()
@@ -10121,7 +11181,7 @@ test("section: the font settings' sizes, their names from getFontScaleClass's va
 	eq(section.fontScaleName(newproxy(true), nil), "small")
 	-- (the "large only" rule, section.lineValuesBelow, is gone: the line
 	-- rows' values go below by width, section.lineValuesWrap, tested in
-	-- "the look review of 9f9967c 1")
+	-- "section.lineValuesWrap: ...")
 	eq(section.lineValuesBelow, nil, "the large-only rule is back")
 	-- the rows at each setting and language: the worst line row's two
 	-- halves each fit the card at every size (what lineValuesWrap falls
@@ -10172,17 +11232,17 @@ test("section: the font settings' sizes, their names from getFontScaleClass's va
 		-- least LANE_W: the worst row was en 366 / 389 / 404, ja 375 / 399 /
 		-- 415; since spec 11.40 3 the occupancy's button adds its arrow and
 		-- padding, 24: en 390 / 413 / 428, ja 399 / 423 / 439, so ja large's
-		-- worst row goes below by width, as the look review's rule says)
+		-- worst row goes below by width, as the rule says)
 		if lang == "en" then
 			truthy(section.rowWidths(str, "large", agesOf(lang)).lineRow <= section.INNER, lang .. " large: the worst row past the card")
 		end
 	end
 end)
 
--- the look review of 9f9967c, 1: a line row's values go under its buttons
+-- a line row's values go under its buttons
 -- by the row's estimated width (past INNER, 432), at every font size; a
 -- loop both ways' two rows together
-test("the look review of 9f9967c 1: section.lineValuesWrap: past the card at small wraps, within it at large does not; two rows together; rows with no values", function()
+test("section.lineValuesWrap: past the card at small wraps, within it at large does not; two rows together; rows with no values", function()
 	eq(section.INNER, 432)
 	-- a one-way line's row, short values: fits at large (no "large only")
 	local short = { vehicles = "2", headway = "272 s", occ = "50%" }
@@ -10245,12 +11305,12 @@ test("the look review of 9f9967c 1: section.lineValuesWrap: past the card at sma
 	truthy(section.lineRowWidth(newproxy(true), "small") > 0)
 end)
 
--- the look review of 3bf3ac5 (b): a stop's name and its tags on one line
+-- a stop's name and its tags on one line
 -- when the whole name fits beside them, else the tags under the name; the
 -- name wraps only when it is wider than the row without the tags; never
 -- cut. (The six characters' rule of 6c1d910 is gone: a name wrapped
 -- beside its tags made the small font's row higher than the large one's.)
-test("the look review of 3bf3ac5 (b): section.stopRowLayout: one line when the name fits beside the tags, else the tags under an unwrapped name; the boundary; ja and en; nil and empty names", function()
+test("section.stopRowLayout: one line when the name fits beside the tags, else the tags under an unwrapped name; the boundary; ja and en; nil and empty names", function()
 	local S = section.fonts("small")
 	local L = section.fonts("large")
 	eq(section.nameMinWidth, nil, "the six characters' rule is gone")
@@ -10359,10 +11419,10 @@ test("the look review of 3bf3ac5 (b): section.stopRowLayout: one line when the n
 	eq(section.stopRowLayout("Bay", "x").room, section.stopRowLayout("Bay", "x", nil, S).room)
 end)
 
--- the look review of 3bf3ac5 (b): the small font's row is never higher than
+-- the small font's row is never higher than
 -- a larger one's (the six characters' rule wrapped a name beside its tags
 -- at small into more lines than the large font's name over its tags)
-test("the look review of 3bf3ac5 (b): a stop row's lines at small are no more than at medium, no more than at large; ja and en, with and without the excluded word", function()
+test("a stop row's lines at small are no more than at medium, no more than at large; ja and en, with and without the excluded word", function()
 	local function count(lay)
 		return #lay.lines + (lay.below and #lay.tagLines or 0)
 	end
@@ -10412,10 +11472,10 @@ test("the look review of 3bf3ac5 (b): a stop row's lines at small are no more th
 	truthy(count(small) <= count(large), count(small) .. " > " .. count(large))
 end)
 
--- the look review of 3bf3ac5 (c): the stops tab's excluded list as the
+-- the stops tab's excluded list as the
 -- lines tab's stop rows: no "...", the tag under the name when the whole
 -- name does not fit beside it, the name wrapped only past the whole room
-test("the look review of 3bf3ac5 (c): section.excludedRowLayout: the stops tab's excluded names never cut; the tag under a long name; the font setting's sizes; ja and en; nil and empty", function()
+test("section.excludedRowLayout: the stops tab's excluded names never cut; the tag under a long name; the font setting's sizes; ja and en; nil and empty", function()
 	for _, lang in ipairs(testLangs()) do
 		local str = langStrings(lang)
 		for _, scale in ipairs({ "small", "medium", "large" }) do
@@ -10453,9 +11513,9 @@ test("the look review of 3bf3ac5 (c): section.excludedRowLayout: the stops tab's
 	end
 end)
 
--- the look review of 9f9967c, 4: the excluded stop's × on the map and in
+-- the excluded stop's × on the map and in
 -- the legend are the same icon at the same share of their squares
-test("the look review of 9f9967c 4: section.xMark: about 0.7 of the square, an even margin; the legend's 14 and the map's 16", function()
+test("section.xMark: about 0.7 of the square, an even margin; the legend's 14 and the map's 16", function()
 	local px, mg = section.xMark(14)
 	eq(px, 10)
 	eq(mg, 2)
@@ -10503,7 +11563,7 @@ test("section: wrapLines breaks at the last space or hyphen, CJK between charact
 	eq(table.concat(section.wrapLines(name, B, 0), "|"), name)
 	eq(table.concat(section.wrapLines(name, B, nil), "|"), name)
 	eq(#section.wrapLines(newproxy(true), B, 10) >= 1, true)
-	-- regression (review 2026-12-08): a short word, a space, then a word
+	-- a short word, a space, then a word
 	-- that with the next character no longer fits: no line wider than the room
 	for _, s in ipairs({ "a bbbbbbbbbbbbbbbbbbbbb中中", "i WWWWWWWWWWWWWWW中x" }) do
 		local w = s:match("^(.- [^中]+)")
@@ -10512,7 +11572,7 @@ test("section: wrapLines breaks at the last space or hyphen, CJK between charact
 		each(lines, room)
 		eq((table.concat(lines):gsub(" ", "")), (s:gsub(" ", "")), s)
 	end
-	-- hyphens (the look review of 3bf3ac5 (b)): a break after the last
+	-- hyphens: a break after the last
 	-- hyphen that fits, the hyphen kept at its line's end, nothing lost
 	local hy = "Saint-Pierre-des-Corps"
 	room = section.textWidth("Saint-Pierre-", B)
@@ -10553,7 +11613,7 @@ test("section: widths: nil, empty, ASCII, CJK, fit cuts with ...", function()
 	eq(section.fit("Yarmouth", 14, 0), "")
 	eq(section.fit(nil, 14, 50), "")
 	-- the widest choice sets W, the same for every button of the group
-	-- the kinds are icons (24): W 32, H 30 (the look review's 32 x 30); bus and
+	-- the kinds are icons (24): W 32, H 30; bus and
 	-- tram are base's HUD 24 ones, so the same 32 x 30 (the icons of the
 	-- first row differed in size)
 	eq(section.segWidth("kind"), 32)
@@ -10803,13 +11863,13 @@ test("spec 3.6 11.11: row 1 ends with the stops; the Line Manager is in each lin
 	eq(opened2[1][2], 701)
 end)
 
--- the look review (en, large: the CW row's "2.7km
+-- (en, large: the CW row's "2.7km
 -- ⏱4.4 min 100%" ran past the card's right edge): at the large font a
 -- line row's length, headway and occupancy go on a line of their own, at
 -- the right; small and medium keep one line
 test("regression: a line row's values below its buttons when past the card (en: one line at small, below at large); state valuesBelow", function()
-	-- (the strings drawn: the rule is by the rows' widths now, the look
-	-- review of 9f9967c; the keys would be wider than any word)
+	-- (the strings drawn: the rule is by the rows' widths now; the keys
+	-- would be wider than any word)
 	langStrings("en", function(strs)
 	reset()
 	local ui = require(P .. "ui.lua").get()
@@ -10917,7 +11977,7 @@ test("regression: a line row's values below its buttons when past the card (en: 
 	eq(nValues, 2, "large: a values line under each row")
 	m.live.vehicles[g.id] = vs
 	m.live.freqs[701] = 272
-	-- a group with no lines drawn: no valuesBelow (review)
+	-- a group with no lines drawn: no valuesBelow
 	g.built, g.lines = nil, nil
 	lineRowsOf("large")
 	eq(m.valuesBelowDrawn[g.id], nil, "a group with no line rows keeps an old value")
@@ -10938,11 +11998,11 @@ test("regression: a line row's values below its buttons when past the card (en: 
 	end)
 end)
 
--- the look review of 9f9967c, 1, as the window draws it: the line rows'
+-- as the window draws it: the line rows'
 -- values go below by width, at small too, and stay on one line at large
 -- when they fit; both rows of a loop both ways together; state
 -- valuesWidth
-test("the look review of 9f9967c 1: the window: a row past the card wraps at small, a row within it stays at large, both rows together; state valuesWidth", function()
+test("the window: a row past the card wraps at small, a row within it stays at large, both rows together; state valuesWidth", function()
 	langStrings("en", function(strs)
 	reset()
 	local ui = require(P .. "ui.lua").get()
@@ -11107,7 +12167,7 @@ test("spec 11.39 8, 10: model.lineRows: the line's name and the direction's tool
 		end
 		fake.lengths = nil
 		eq(model.lineRows(m, g)[1].roundM, nil, "no lengths")
-		-- a leg with no way: the length a guess, no round (review of 9c5a286)
+		-- a leg with no way: the length a guess, no round
 		fake.lengths = { 1000, 1000 }
 		eq(model.lineRows(m, g)[1].roundM, 1000, "a good length")
 		fake.noWayLegs = 1
@@ -11307,7 +12367,7 @@ test("spec 11.39 ui: the direction's icon with the line's name, the name's toolt
 	end)
 end)
 
-test("translation review: section.laneColumn: LANE_W, or the wider word at the body font up to LANE_W_MAX; laneWidth and lineRowWidth take it; en and ja 46 at every font", function()
+test("section.laneColumn: LANE_W, or the wider word at the body font up to LANE_W_MAX; laneWidth and lineRowWidth take it; en and ja 46 at every font", function()
 	eq(section.laneColumn("CW", "CCW"), section.LANE_W)
 	eq(section.laneColumn("右回り", "左回り"), section.LANE_W)
 	eq(section.laneColumn(nil, nil), section.LANE_W)
@@ -13243,7 +14303,7 @@ test("ui: the bars: range and zoom above, legend and undo/redo below; the legend
 		eq(table.concat(sw, ","),
 			"bhp-key-R,bhp-key-C,bhp-key-I,bhp-key-existing,bhp-key-nogroup,bhp-key-new,bhp-key-excluded")
 		-- the excluded swatch's ×: base's window close icon, no text ×
-		-- (the look review, S09: the text sat about
+		-- (the text sat about
 		-- 4.5 px low)
 		eq(#texts(items[7], "×"), 0, "a text × on the excluded swatch")
 		local xImg = widgets(items[7], "ImageView")
@@ -13638,7 +14698,7 @@ test("BHP-112: a press of 「おすすめの順に並べ直す」 that does noth
 	eq(model.autoOrder(m, g.id), false)
 	eq(m.orderForce and m.orderForce[g.id], nil)
 	-- an out-and-back's press records nothing and leaves no press behind,
-	-- so a later turn to a loop is no "reorder" (the review of 33353cc)
+	-- so a later turn to a loop is no "reorder"
 	local tr = require(P .. "trace.lua")
 	tr.reset()
 	planMod.setKind(m.state, 0, "p2p")
@@ -13733,7 +14793,7 @@ test("regression BHP-8: a built loop's route is drawn over the streets, not unde
 	eq(clear, 1)
 end)
 
-test("review BHP-8: the current group's route is drawn over the other groups' routes", function()
+test("the current group's route is drawn over the other groups' routes", function()
 	reset()
 	local ui = require(P .. "ui.lua").get()
 	local m = uTown({ A, B }, "p2p")
@@ -14627,7 +15687,7 @@ test("BHP-62: a size that changes on every read stops at SCROLL_TRIES (3)", func
 		eq(m.scrollTried.calls[4].what, "no more calls")
 		eq(#m.scrollTried.calls, 4)
 		eq(m.scrollTo.done, true)
-		-- each reason that held is named (BHP-62's review: "resized" alone
+		-- each reason that held is named ("resized" alone
 		-- hid that it was not in the list)
 		eq(m.scrollTried.calls[2].again, "not in the list+resized")
 		eq(m.scrollTried.calls[4].capped, "not in the list+resized")
@@ -16276,7 +17336,7 @@ test("hand order: a built group becomes changed, and the build rewrites its line
 	truthy(update, "the line was not rewritten")
 	-- hub (station group 200), A, B, back to A: the hand order, not the roads'
 	eq(table.concat(update.line.seq, ","), "200,401,402,401")
-	-- the review of tp-fix: the stop list's numbers are the places of the
+	-- the stop list's numbers are the places of the
 	-- line makeLine got (model.buildSeqs, the same seq), each stop's first
 	eq(table.concat(seqs[1], ","), table.concat(update.line.seq, ","), "buildSeqs is the seq the build sends")
 	eq(idss[1][1], false, "the hub's place")
@@ -16418,7 +17478,7 @@ do
 				end
 				truthy(#texts(tree, "BHP_TAG_HUB") >= 1, "the hub row is drawn")
 				truthy(#texts(tree, "BHP_ORDER_HAND") >= 1, "the order row is drawn")
-				-- the row's parts are made in the row's own draw (review: base's
+				-- the row's parts are made in the row's own draw (base's
 				-- react makes a node in the recipe that calls the builtin)
 				local a1, a2 = rows[1].params.make(false), rows[1].params.make(true)
 				truthy(a1 ~= a2 and a1.params.layout ~= a2.params.layout, "the same parts drawn twice")
@@ -16490,7 +17550,7 @@ do
 			eq(guideOf(second).on, true)
 			eq(guideOf(second).v, 1, "going down: the bottom edge")
 			-- the game handing the res name back changed: still ours by the
-			-- data's mark (review: a type compared as text would drop it)
+			-- data's mark (a type compared as text would drop it)
 			mounted = {}
 			local renamed = { { type = "gui/bus_hub_planner/dnd_bhp_stop.res#7", data = items[1].data } }
 			local r1 = alone(ui, rows[1])
@@ -17162,7 +18222,7 @@ do
 			truthy(cleared.n > n0, "the ground circle removed")
 			eq(controls.rowHoverRead(m).over, nil)
 			-- a drag that ends over a map mark (its onHover came during the
-			-- drag): that mark's range stays (review)
+			-- drag): that mark's range stays
 			mouseOn(rows[2], Type.Entered)
 			mounted = {}
 			r = alone(ui, rows[2])
@@ -17504,7 +18564,7 @@ do
 			part = alone(ui, rows[2])
 			eq(gripOf(part)[1].params.meta.class, "bhp-grip, bhp-grip-off", "back to the darker grey")
 			eq(rec.gripHot, nil)
-			-- (review) a part made again by a redraw starts unlit: the row
+			-- a part made again by a redraw starts unlit: the row
 			-- the model has the mouse over lights it; a part left lit while
 			-- the model has the mouse over another row is not
 			mounted = {}
@@ -18866,7 +19926,7 @@ do
 		truthy(said, "the node without a config is not in the log: " .. table.concat(lines, "; "))
 	end)
 
-	test("review: a stop on a street with laid track makes the tram-only way through the node again", function()
+	test("a stop on a street with laid track makes the tram-only way through the node again", function()
 		local tramTwo = { { false, WALK }, { false, { 2, 3, 5 } }, { true, { 2, 3, 5 } }, { true, WALK } }
 		local configs = { { entity = 71, comp = { laneConnections = {
 			{ segment0 = -1, lane0 = 1, segment1 = 8, lane1 = 2, withRoad = true, withTram = false },
@@ -18902,7 +19962,7 @@ do
 		end
 	end)
 
-	test("review: a build that lays no track says nothing about track", function()
+	test("a build that lays no track says nothing about track", function()
 		local m = tramTown()
 		controls.setMode(m, 0, "tram")
 		-- every street the group runs along has track already
@@ -19463,7 +20523,7 @@ do
 			}
 			truthy(model.addConsist(m, fake, 0, 1, function() end))
 			eq(table.concat(order, " "), "lay:electric buy:90", "the catenary, then the consist chosen")
-			-- review of 93d89e8, 2: another consist chosen while the track is
+			-- another consist chosen while the track is
 			-- laid: the one of the press is bought (the track was laid for it)
 			choose(true)
 			order = {}
@@ -19516,7 +20576,7 @@ do
 			gap = 0
 			-- track laid before it with a street failed, bought all the
 			-- same (tramPrep's cont, layFailed): the answer partial, the
-			-- failures' dialog, as a build's (review of ui-fix4)
+			-- failures' dialog, as a build's
 			choose(false)
 			order = {}
 			model.buyOne(m, fake, planMod.group(m.state, 0), 1, function() end, "T", nil, nil, true)
@@ -19566,6 +20626,71 @@ do
 			eq(#order, 0)
 		end)
 		model.noWireOf, model.trackJobs = keepNo, keepJobs
+		_ = saved
+		truthy(ok, tostring(err))
+	end)
+
+	-- a tram line whose vehicles all run the consist chosen, one past its
+	-- lifespan: 入れ替え puts the catenary up first (tramPrep), then
+	-- replaces that one only
+	test("replace with ageing on: a tram line of the consist chosen, one past its lifespan, a consist that needs the catenary: the catenary first, then that one replaced", function()
+		local lifespan = require(P .. "lifespan.lua")
+		local m = tramTown(function(e) e.track = "plain" end)
+		controls.setMode(m, 0, "tram")
+		local g = m.state.groups[1]
+		g.built, g.lines, g.veh = planMod.signature(m.state, g), { 9451 }, 2
+		alive[9451] = true
+		lineVehicles[9451] = { 9461, 9462 }
+		for _, v in ipairs({ 9461, 9462 }) do
+			fakeTramVehicles[v] = true
+			fakeVehicleModels[v] = { 90 }
+		end
+		fakeVehicleLife[9461] = { purchase = 0, lifespan = 20, age = "21 years", reached = true }
+		fakeVehicleLife[9462] = { purchase = 0, lifespan = 20, age = "10 years", reached = false }
+		local keepNo, keepJobs, keepParams = model.noWireOf, model.trackJobs, lifespan.env.modParams
+		lifespan.env.modParams = function() return true, { [lifespan.MOD] = { vehicle_aging = 2 } } end
+		model.noWireOf = function() return { { id = 77001, node0 = 1, node1 = 2, track = "plain" } } end
+		model.trackJobs = function(...)
+			local j = keepJobs(...)
+			j.wireGap = 0
+			return j
+		end
+		local saved = _
+		_ = function(k) return k end
+		local ok, err = pcall(function()
+			model.refreshLive(m)
+			eq(m.aom.state, "on")
+			m.consists.tram = { list = { { key = "90", models = { 90 }, label = "halle", needsWire = true, price = 10 } },
+				chosen = "90", why = "user" }
+			local r = model.lineRows(m, g)[1]
+			eq(r.replace.disabled, false)
+			eq(r.replace.other, 0)
+			eq(r.replace.aged, 1)
+			truthy(r.wire >= 1, "the catenary to put up")
+			eq(model.replaceTip(m, g, r), "BHP_TIP_REPLACE_AGED\nBHP_TIP_WIRE_FIRST")
+			local order = {}
+			local fake = {
+				buyReason = build.buyReason, hubTrack = function() order[#order + 1] = "hub" end,
+				layAll = function(jobs, progress, done)
+					local j = jobs()
+					order[#order + 1] = "lay:" .. tostring(j.want)
+					done({ want = "electric", total = 1, laid = 1, failed = {}, cost = 30, noWay = 0, wireTotal = 1,
+						wired = 1, wireCost = 30 })
+				end,
+				replaceVehicle = function(v, row, done)
+					order[#order + 1] = "replace:" .. v
+					done(true, nil, {})
+				end,
+			}
+			truthy(model.replaceLine(m, fake, 0, 1, function() end, nil))
+			eq(table.concat(order, " "), "lay:electric replace:9461", "the catenary, then the one past its lifespan")
+			eq(m.lastBuy.wire.laid, 1)
+			eq(m.lastBuy.targets.other, 0)
+			eq(m.lastBuy.targets.aged, 1)
+		end)
+		model.noWireOf, model.trackJobs, lifespan.env.modParams = keepNo, keepJobs, keepParams
+		-- (the tram marks outlive reset: taken back for the tests after)
+		fakeTramVehicles[9461], fakeTramVehicles[9462] = nil, nil
 		_ = saved
 		truthy(ok, tostring(err))
 	end)
@@ -19629,7 +20754,7 @@ do
 			eq(model.trackText({ total = 1, laid = 1, failed = {}, cost = 5, wireTotal = 1, wired = 1, wireCost = 5 }),
 				"BHP_WIRE_LAID n=1 c=" .. money(5), "only the catenary")
 			eq(model.trackText({ total = 0, laid = 0, failed = {}, cost = 0 }), nil)
-			-- review of 93d89e8: only the catenary, not put up: no "0 streets laid"
+			-- only the catenary, not put up: no "0 streets laid"
 			eq(model.trackText({ total = 1, laid = 0, failed = { {} }, cost = 0, wireTotal = 1, wired = 0, wireCost = 0 }),
 				"BHP_TRACK_FAILED_ONLY n={n} c={cost}", "a catenary not put up is told as failed")
 			eq(model.trackText({ total = 2, laid = 1, failed = { {} }, cost = 9, wireTotal = 2, wired = 1, wireCost = 9 }),
@@ -19805,7 +20930,7 @@ do
 		eq(seg[1].params.selected, 2, "tram chosen")
 		-- built, and a street failed at a build in this window: the planner
 		-- does not build a built group again, so the card counts the failed
-		-- streets and says nothing is to lay (the text review)
+		-- streets and says nothing is to lay
 		local g = m.state.groups[1]
 		g.built = planMod.signature(m.state, g)
 		local e = model.track(m).groups[g.id].streets[1]
@@ -19877,6 +21002,20 @@ do
 				return #find(rows[1], function(n) return n.widget == "ImageView" and n.params.path == path end)
 			end
 			eq(#texts(rows[1], "BHP_SEC_TRACK_FAILED_N"), 1, "the short word")
+			-- with the track icon drawn the row has two icons, so its text
+			-- wraps at the two-icon width
+			if section.icon("track") then
+				local seen = 0
+				for _, n in ipairs(texts(rows[1], "BHP_SEC_TRACK_FAILED_N")) do
+					if n.widget == "TextView" then
+						seen = seen + 1
+						local cls = tostring(n.params.meta and n.params.meta.class)
+						truthy(cls:find("bhp-wrap2", 1, true), cls)
+						truthy(not cls:find("bhp-wrap,", 1, true), cls)
+					end
+				end
+				eq(seen, 1, "the row's text")
+			end
 			return has(section.ICON.track[1]), has(section.ICON.alert[1]), tree
 		end
 		local ok, err = pcall(function()
@@ -20169,7 +21308,7 @@ do
 		eq(count("BHP_SEC_TRACK_TOLAY"), 1, "changed: to lay")
 	end)
 
-	test("a tram group's card names the tram consist chosen, its 1 編成増やす says it, and says when no tram depot reaches the line", function()
+	test("a tram group's card names the tram consist chosen, its 1 編成増やす says it, and no row says whether a tram depot reaches the line (only a purchase asks)", function()
 		reset()
 		local uiMod = require(P .. "ui.lua").get()
 		local savedTr = _
@@ -20188,8 +21327,9 @@ do
 			controls.setMode(m, 0, "tram")
 			tree = react.render(uiMod.Planner{ town = 42, opened = opened })
 			eq(#texts(tree, "BHP_VEH_TRAM_LOOP " .. tramLabel .. "x"), 1, "a tram group: the tram consist chosen")
-			eq(#texts(tree, "BHP_TRAM_NODEPOT"), 0, "not built: no depot notice")
-			-- built, short of trams, no tram depot on its line
+			-- built, short of trams, no tram depot on its line, with trams or
+			-- not: the window asks the game for no depot (only a purchase does,
+			-- and its message tells), and the section has no row of it
 			g.built, g.lines, g.veh = planMod.signature(m.state, g), { 9101, 9102 }, 1
 			alive[9101], alive[9102] = true, true
 			local keepDepot = build.depotFor
@@ -20198,45 +21338,32 @@ do
 				asked[#asked + 1] = kind
 				return nil
 			end
-			model.refreshLive(m, build)
-			tree = react.render(uiMod.Planner{ town = 42, opened = opened })
-			eq(#texts(tree, "BHP_TRAM_NODEPOT"), 1, "the card says the tram depot is missing")
-			-- regression BHP-9: the notice wraps inside the group (it ran past it)
-			-- the short word on screen, the sentence in its row's tooltip
-			local note = texts(tree, "BHP_SEC_TRAM_NODEPOT")[1]
-			truthy(note and note.widget == "TextView", "no short depot notice")
-			truthy(tostring(note.params.meta.class):find("bhp-wrap", 1, true), "the depot notice does not wrap: "
-				.. tostring(note.params.meta.class))
-			truthy(tostring(note.params.meta.class):find("warning", 1, true), "the depot notice is not yellow")
-			eq(asked[1], "tram")
-			-- a depot comes: the notice goes at the next search, not every 2 s
 			local keepTime = api.util.getApplicationTime
 			local now = 1000
 			api.util.getApplicationTime = function() return now end
-			m.depotSeen = nil
-			model.refreshLive(m, build)
-			build.depotFor = function() asked[#asked + 1] = "again"; return 600 end
-			asked = {}
-			now = 1002
-			model.refreshLive(m, build)
-			eq(#asked, 0, "searched again within " .. model.DEPOT_EVERY .. " s")
-			now = 1000 + model.DEPOT_EVERY
-			model.refreshLive(m, build)
-			eq(#asked, 1)
-			api.util.getApplicationTime = keepTime
-			tree = react.render(uiMod.Planner{ town = 42, opened = opened })
-			eq(#texts(tree, "BHP_TRAM_NODEPOT"), 0)
-			-- trams on every line: the depot is searched all the same (11.11:
-			-- no planned count to be short of), and its notice comes back
+			local function noRow(what)
+				tree = react.render(uiMod.Planner{ town = 42, opened = opened })
+				for _, n in ipairs(find(tree, function(x) return x.widget == "TextView" end)) do
+					truthy(not tostring(n.params.text):find("NODEPOT", 1, true), what .. ": a depot row " .. tostring(n.params.text))
+				end
+			end
+			for _, t in ipairs({ 1000, 1002, 1000 + model.DEPOT_EVERY, 1000 + 3 * model.DEPOT_EVERY }) do
+				now = t
+				model.refreshLive(m, build)
+			end
+			eq(#asked, 0, "no depot search in the live reads")
+			eq(m.liveTimes.counts.depotSearches, 0)
+			eq(m.live.noDepot, nil, "no noDepot in the live read")
+			local ws = model.warnState(m, g)
+			for _, name in ipairs(ws.on) do truthy(name ~= "lineNoDepot", "no lineNoDepot warning") end
+			noRow("short of trams")
 			lineVehicles[9101], lineVehicles[9102] = { 1 }, { 2 }
 			fakeTramVehicles[1], fakeTramVehicles[2] = true, true
-			m.depotSeen = nil
-			asked = {}
-			build.depotFor = function(line, x, y, kind) asked[#asked + 1] = kind end
+			now = now + model.DEPOT_EVERY
 			model.refreshLive(m, build)
-			eq(asked[1], "tram", "a tram group with trams asks for its depot too")
-			tree = react.render(uiMod.Planner{ town = 42, opened = opened })
-			eq(#texts(tree, "BHP_TRAM_NODEPOT"), 1, "whatever the count")
+			eq(#asked, 0, "with trams: no search either")
+			noRow("with trams")
+			api.util.getApplicationTime = keepTime
 			build.depotFor = keepDepot
 			-- each line's 1 編成増やす names the tram consist it buys (11.11)
 			tree = react.render(uiMod.Planner{ town = 42, opened = opened })
@@ -20820,8 +21947,8 @@ test("tram track: the build's jobs lay the depot's way and the turns with the li
 	lay = idSet(jobs.lay)
 	truthy(lay[4404], "the depot's way")
 	truthy(not lay[4402], "the lines' own street is not laid again")
-	truthy(not lay[4403] and not lay[4401], "nor the stops' streets a turn starts on (review M2)")
-	-- review M2: + lays no catenary over a street with plain track (a group
+	truthy(not lay[4403] and not lay[4401], "nor the stops' streets a turn starts on")
+	-- + lays no catenary over a street with plain track (a group
 	-- built before 1910 is not built again)
 	fakeStreets = trackTown().streets
 	fakeStreets[4].track = "plain"
@@ -20855,7 +21982,7 @@ test("tram track: 1 編成増やす on a built tram line lays the depot's way fi
 	truthy(m.message:find("BHP_TRACK_LAID", 1, true) == 1, m.message)
 	truthy(m.message:find("BHP_DID_ADD_TRAM", 1, true), m.message)
 	eq(model.isBusy(m), false)
-	-- review M1: with nothing to lay, + buys at once and reads no streets
+	-- with nothing to lay, + buys at once and reads no streets
 	local keepTrack = model.track
 	model.track = function(mm)
 		local t = keepTrack(mm)
@@ -20920,7 +22047,7 @@ test("refreshLive: a depot built while the window is open is read and the street
 	m.depotsAt = model.now()
 	model.refreshLive(m)
 	eq(model.track(m).groups[g.id].depot.id, 7700, "read at most every DEPOT_EVERY seconds")
-	-- review M4: not while a build or + runs (its steps read the ways)
+	-- not while a build or + runs (its steps read the ways)
 	m.busy, m.depotsAt = true, -100
 	local reads2 = 0
 	fakeRead.townStreets = function() reads2 = reads2 + 1 end
@@ -21268,7 +22395,7 @@ test("hub track: a hub that takes trams, or a station without the param, sends n
 	eq(#made + #cmds, 0)
 end)
 
-test("hub track: refused is a failure; taken but the modes read late is done (review M2)", function()
+test("hub track: refused is a failure; taken but the modes read late is done", function()
 	local a = realHubTrack("electric", { con = 39005, success = false })
 	eq(a.ok, false)
 	eq(a.why, "Construction not possible")
@@ -21278,13 +22405,13 @@ test("hub track: refused is a failure; taken but the modes read late is done (re
 	eq(a.cost, 12000)
 end)
 
-test("hub track: the sentences tell a station that cannot be given track from a refusal (review M3)", function()
+test("hub track: the sentences tell a station that cannot be given track from a refusal", function()
 	local m = terminalOut("p2p")
 	eq(model.hubTrackText(m, { ok = false, why = "noparam" }), "BHP_HUB_NOTRAM")
 	eq(model.hubTrackText(m, { ok = false, why = "refused" }), "BHP_HUB_TRACK_FAILED")
 	eq(model.hubTrackText(m, { ok = false, why = "Construction not possible" }), "BHP_HUB_TRACK_FAILED")
 	eq(model.hubTrackText(m, { ok = true, why = "already" }), nil)
-	-- already: read as taking trams (the player laid it since), not asked again (review L2)
+	-- already: read as taking trams (the player laid it since), not asked again
 	model.hubTrackDone(m, { ok = true, why = "already" })
 	eq(model.hubNoTram(m), false)
 	fakeDepots = {}
@@ -21410,7 +22537,7 @@ test("hub track: the hub cannot be given tram track: nothing is made for the tra
 	fakeDepots = {}
 end)
 
-test("hub track: the hub cannot be given tram track: a built tram group that changed is not rewritten (review L3)", function()
+test("hub track: the hub cannot be given tram track: a built tram group that changed is not rewritten", function()
 	local m, g = terminalOut("p2p")
 	m.snap.hubs[1].tramUpgrade = true
 	g.built, g.lines = "an older plan", { 994 }
@@ -21459,7 +22586,7 @@ test("hub track: a hub that takes trams, or a train station, is not touched", fu
 	build.hubTrack = keep
 	eq(called, 0, "a train station")
 	eq(#buys, 2)
-	-- review L3: a build of bus groups alone, with a built tram group, does
+	-- a build of bus groups alone, with a built tram group, does
 	-- not rebuild the hub
 	local m3, g3 = terminalOut("loop")
 	planMod.setKind(m3.state, g3.id, "p2p")
@@ -21595,7 +22722,7 @@ test("spec 5.6 11.12: the hub's catenary: only for a consist that needs it, the 
 	choose(false)
 	m.year = 1950
 	eq(model.hubNoTram(m), false, "trams stop there")
-	eq(model.hubUpgrade(m), nil, "1950, a consist that runs without it: the station is left (review of 93d89e8)")
+	eq(model.hubUpgrade(m), nil, "1950, a consist that runs without it: the station is left")
 	eq(model.hubNoWire(m), false, "and its trams are bought")
 	m.year = 1905
 	eq(model.hubUpgrade(m), nil, "1905, a horse car: nothing")
@@ -21662,7 +22789,7 @@ test("spec 5.6 11.12: the hub's catenary: only for a consist that needs it, the 
 	order = {}
 	model.addConsist(m, fake, g.id, 1, function() end)
 	eq(order[1], "hub:electric", "asked again")
-	-- review of 93d89e8: a failed run of another hub, or of this one that
+	-- a failed run of another hub, or of this one that
 	-- got the catenary since, does not stop the build's trams
 	h.tramWired = true
 	eq(model.wireBlock(m, g), false, "wired since")
@@ -21673,7 +22800,7 @@ test("spec 5.6 11.12: the hub's catenary: only for a consist that needs it, the 
 	fakeDepots = {}
 end)
 
--- spec 5.6 11.12 (review of 93d89e8): a hub station whose tram track has
+-- spec 5.6 11.12: a hub station whose tram track has
 -- no catenary and that cannot be rebuilt: a consist that needs it is not
 -- bought nor replaced in, told as the hub's
 test("spec 5.6 11.12: a hub that cannot be given the catenary: + and 入れ替え buy nothing for a consist that needs it", function()
@@ -21735,7 +22862,7 @@ test("spec 5.6 11.12: a hub that cannot be given the catenary: + and 入れ替�
 	eq(model.hubNoWire(m), false)
 	truthy(model.addConsist(m, fake, g.id, 1, function() end))
 	eq(order[#order], "buy")
-	-- review of 93d89e8, 7: 入れ替え whose hub (a bus station without
+	-- 入れ替え whose hub (a bus station without
 	-- track) could not be given it: recorded as the replace's own
 	h.tramReady, h.tramWired, h.tramUpgrade = false, nil, true
 	fake.hubTrack = function(group, want, done)
@@ -21750,7 +22877,7 @@ test("spec 5.6 11.12: a hub that cannot be given the catenary: + and 入れ替�
 	eq(m.lastBuy.action, "replace")
 	eq(m.lastBuy.items[1].why, "hubtrack")
 	eq(model.isBusy(m), false)
-	-- review of 93d89e8, 8: an error while working the track out ends the
+	-- an error while working the track out ends the
 	-- press: not busy, the error recorded
 	h.tramReady, h.tramWired = true, true
 	local keepDepots = model.refreshDepots
@@ -21802,7 +22929,7 @@ test("spec 5.6 11.12: the build's hub step rebuilds a station without catenary f
 		eq(#asked, 0, "no catenary laid: the station is left")
 		truthy(r)
 		order = {}
-		-- review of 93d89e8: from 1910 with a consist that runs without it,
+		-- from 1910 with a consist that runs without it,
 		-- the station trams stop at is left as it is
 		r = run("electric", false)
 		eq(#asked, 0, "1910+, no consist that needs it: not rebuilt")
@@ -22157,7 +23284,7 @@ test("BHP-14: a bus station that cannot be given tram track: nothing for the tra
 	fakeDepots = {}
 end)
 
-test("BHP-14: a build that stops at a bus group's stop after the tram groups were skipped tells why (review L1)", function()
+test("BHP-14: a build that stops at a bus group's stop after the tram groups were skipped tells why", function()
 	local m = tramAndBus()
 	m.snap.hubs[1].tramUpgrade = false
 	local keep = { build.placeStop, build.hubTrack }
@@ -22183,7 +23310,7 @@ test("BHP-14: a build of the tram group alone from a hub that cannot be given tr
 	for _, c in ipairs(cases) do
 		local m, g = terminalOut("p2p")
 		m.snap.hubs[1].tramUpgrade, m.snap.hubs[1].tramNoRebuild = c.upgrade, c.noRebuild
-		-- a change to undo (review: the build made nothing, so Undo keeps it)
+		-- a change to undo (the build made nothing, so Undo keeps it)
 		local controls = require(P .. "controls.lua")
 		truthy(controls.setMode(m, g.id, "bus") and controls.setMode(m, g.id, "tram"), "two changes")
 		local depth = #(m.history.undo or {})
@@ -22446,7 +23573,7 @@ do
 			eq(e.data.level, "warn")
 			eq(e.data.what, "getBestLineAssignment (the stops' platforms; each stop set to 0/0 instead)")
 			-- the game answers but gives a stop no platform: that stop on
-			-- 0 / 0 as before, and said (review)
+			-- 0 / 0 as before, and said
 			withGame(world(), { { station = 0, terminal = 2 } }, function()
 				local line = realMakeLine({ 100, 200 }, nil, "bus")
 				eq(line.stops[2].station, 0)
@@ -23313,7 +24440,7 @@ do
 		if not ok then error(err, 0) end
 	end)
 
-	-- BHP-101 (a review of aa8110a): a line written back keeps the line's
+	-- BHP-101: a line written back keeps the line's
 	-- own cargo filters and reservation priority, as base's line manager
 	-- copies them on an update (manager_window.tl 6755-6756, line_util.tl
 	-- 120-121); a new line sets neither (the game's defaults)
@@ -23484,7 +24611,7 @@ do
 				build.setStopPlatform(77, 0, { alternatives = {} }, "bus", function(ok) got = { ok = ok } end)
 				eq(alts(sent[1].line.stops[1]), "")
 				-- one alternative added or taken off: on the line's list as read
-				-- when sent, not the popover's read (review of dbe0187: two adds
+				-- when sent, not the popover's read (two adds
 				-- in a row, before the popover read the line again, lost the
 				-- first)
 				sent = {}
@@ -24562,7 +25689,7 @@ test("spec 11.5: the stops tab draws a disc for the range of every stop not excl
 	end)
 end)
 
-test("spec 11.5: at most 200 discs, the hovered stop's among them (review of 11.5: 201 with the hover)", function()
+test("spec 11.5: at most 200 discs, the hovered stop's among them", function()
 	reset()
 	local ui = require(P .. "ui.lua").get()
 	local opened = ui.prepare(42)
@@ -24642,7 +25769,7 @@ test("e2e: hover puts a stop under the mouse (its disc at 0.4 in fillstate, the 
 		eq(m.hover, nil)
 		react.render(ui.Planner{ town = 42, opened = opened })
 		eq(bridge.dump({ op = "fillstate" }).result.drawn.n, 0)
-		-- hub = on (the choice after a look review): the hub's
+		-- hub = on: the hub's
 		-- stop as its mark's hover; a hub with no stop: its name only
 		truthy(proto.check("hover", { hub = "on" }))
 		eq(proto.check("hover", { hub = "x" }), nil)
@@ -25676,7 +26803,7 @@ do
 		eq(b1[2].meta.class, "disabled")
 		eq(b1[2].content.params.meta.enabled, false, "the icon greyed")
 		-- every grey button: its name, then the reason on the next line
-		-- (the look review: the grey トラム had no name)
+		-- the grey トラム had no name)
 		eq(b1[2].meta.tooltip, "BHP_MODE_TRAM\nBHP_TIP_MODE_LOCKED")
 		eq(b1[1].meta.class, nil, "the pressable one has no class disabled")
 		local undoB = #m.history.undo
@@ -25874,7 +27001,7 @@ do
 			lineVehicles[901] = { 4801 }
 			model.refreshLive(m)
 			m.openVeh[g.id] = { [1] = true }
-			react.render(ui.Planner{ town = 43, opened = { serial = 901, m = m } })
+			local tree = react.render(ui.Planner{ town = 43, opened = { serial = 901, m = m } })
 			local rows = m.vehRowsDrawn[g.id .. ":1"].rows
 			eq(#rows, 1)
 			local rep, e = call(ext, "vehwindow", { vehicle = 4801 })
@@ -25903,8 +27030,97 @@ do
 			eq(st.lastVehWindow.entity, 4801)
 			eq(st.lastVehWindow.seq, m.lastVehWindow.seq)
 			eq(st.lastVehWindow.fireType, "function")
+			-- spec 11.72 step 1: a right press on the row, read through
+			-- the bridge's state (no vehMenu before it)
+			eq(st.vehMenu, nil)
+			local vrows = recipes(tree, "BhpVehRow")
+			eq(#vrows, 1)
+			eq(vrows[1].hooks.mouse[1]({ type = api.gui.mouse.Event.Type.Pressed, button = 2, x = 11, y = 12 }), true)
+			-- past the window's last written state: the state asks it again
+			clock = clock + 100
+			st, se = call(ext, "state", {})
+			truthy(st, se)
+			eq(st.vehMenu.n, 1)
+			eq(st.vehMenu.lastPress.vehicle, 4801); eq(st.vehMenu.lastPress.group, g.id)
+			eq(st.vehMenu.lastPress.x, 11); eq(st.vehMenu.lastPress.y, 12)
+			eq(st.vehMenu.last.type, "Pressed")
+			eq(#fired, 1, "the right press sent nothing")
 		end)
 		react.fireEvent = savedFire
+		lineVehicles[901] = nil
+		truthy(ok, err)
+	end)
+
+	test("spec 11.72 e2e vehmenu / vehmenuclose: the row's menu opened as its right press, a line pressed as its click, the state's vehMenu", function()
+		freshBridge()
+		local ext = loadExt()
+		local m, g = scene()
+		local ui = require(P .. "ui.lua").get()
+		local terminal = require(P .. "terminal.lua")
+		local vehmenu = require(P .. "vehmenu.lua")
+		local keepEnv, keepLV, keepSell = terminal.env, vehmenu.env.lineVehicles, api.cmd.makeVehicleSellCmd
+		local added = {}
+		local ok, err = pcall(function()
+			terminal.reset()
+			local env = {}
+			for k, v in pairs(keepEnv) do env[k] = v end
+			env.windows = function()
+				return { addWindow = function(r, key, p) added[#added + 1] = { key = key, p = p } end,
+					removeWindow = function() end }
+			end
+			env.popover = function() return "POPOVER" end
+			env.trace = function() end
+			terminal.env = env
+			vehmenu.env.lineVehicles = function(line) return lineVehicles[line] end
+			api.cmd.makeVehicleSellCmd = function(list) return { kind = "sell", list = list } end
+			lineVehicles[901] = { 4801, 4802 }
+			model.refreshLive(m)
+			m.openVeh[g.id] = { [1] = true }
+			react.render(ui.Planner{ town = 43, opened = { serial = 901, m = m } })
+			-- not drawn: an error
+			local none, why = call(ext, "vehmenu", { vehicle = 4999 })
+			eq(none, nil)
+			truthy(tostring(why):find("not drawn", 1, true), why)
+			-- its list closed, or opened again and not drawn since: not drawn
+			controls.toggleVehicles(m, g.id, 1)
+			none, why = call(ext, "vehmenu", { vehicle = 4801 })
+			eq(none, nil)
+			truthy(tostring(why):find("not drawn", 1, true), why)
+			controls.toggleVehicles(m, g.id, 1)
+			none, why = call(ext, "vehmenu", { vehicle = 4801 })
+			eq(none, nil, "not drawn since")
+			react.render(ui.Planner{ town = 43, opened = { serial = 901, m = m } })
+			-- open only, at a place given
+			local r1, e1 = call(ext, "vehmenu", { vehicle = 4801, x = 0.25, y = 0.4 })
+			truthy(r1, e1)
+			eq(r1.opened, true); eq(r1.changed, true)
+			eq(r1.vehMenu.open, true); eq(r1.vehMenu.menu.vehicle, 4801)
+			near(r1.vehMenu.menu.at.x, 0.25); near(r1.vehMenu.menu.at.y, 0.4)
+			eq(#added, 1)
+			eq(r1.vehMenu.menu.items[1].key, "sell")
+			-- the state's vehMenu (past the window's last written state)
+			clock = clock + 100
+			local st = assert(call(ext, "state", {}))
+			eq(st.vehMenu.open, true); eq(st.vehMenu.menu.vehicle, 4801); eq(st.vehMenu.opens, 1)
+			eq(st.vehMenu.menu.items[2].key, "replace")
+			-- closed
+			local c = assert(call(ext, "vehmenuclose", {}))
+			eq(c.changed, true); eq(c.vehMenu.open, false); eq(c.vehMenu.closed.why, "vehmenuclose")
+			eq(assert(call(ext, "vehmenuclose", {})).changed, false)
+			-- a line not shown (one group: no send): nothing sent, why
+			local n0 = #sent
+			local r2 = assert(call(ext, "vehmenu", { vehicle = 4801, item = "sendLast" }))
+			eq(r2.picked.ran, false); eq(r2.picked.why, "notShown"); eq(#sent, n0)
+			-- sell: one command for that one, the game's answer
+			local r3 = assert(call(ext, "vehmenu", { vehicle = 4802, item = "sell" }))
+			eq(r3.picked.ran, true)
+			eq(sent[#sent].kind, "sell"); eq(sent[#sent].list[1], 4802); eq(#sent[#sent].list, 1)
+			eq(r3.vehMenu.lastSent.item, "sell"); eq(r3.vehMenu.lastSent.ok, true); eq(r3.vehMenu.open, false)
+			-- a bad item: refused by the protocol
+			eq(call(ext, "vehmenu", { vehicle = 4801, item = "close" }), nil)
+		end)
+		terminal.env, vehmenu.env.lineVehicles, api.cmd.makeVehicleSellCmd = keepEnv, keepLV, keepSell
+		terminal.reset()
 		lineVehicles[901] = nil
 		truthy(ok, err)
 	end)
@@ -26254,6 +27470,70 @@ do
 		clock = clock + 1
 		bridge.poll({})
 		eq(saveData[proto.DUMP_KEY].cleared, true)
+	end)
+
+	test("e2e reads: a second read while one waits says so and leaves the first one's ask", function()
+		reset()
+		bridge.reset()
+		local ext = loadExt()
+		scene()
+		bridge.planner = nil
+		saveData[proto.ASK_KEY] = nil
+		-- the first waits (no window polls); the second comes at once
+		local first = newCtx()
+		ext.commands.series.run({ kind = "otherLine" }, first)
+		local ask1 = saveData[proto.ASK_KEY]
+		truthy(ask1 and ask1.done ~= true and ask1.op == "series", "the first read's ask")
+		for _, name in ipairs({ "paths", "series", "state" }) do
+			local second = newCtx()
+			local r, err = ext.commands[name].run(name == "series" and { kind = "otherLine" } or {}, second)
+			if second.deferred then r, err = second.finished and second.finished.res, second.finished and second.finished.err end
+			eq(r, nil, name)
+			truthy(tostring(err):find("another read (series) is in progress", 1, true), name .. ": " .. tostring(err))
+			eq(saveData[proto.ASK_KEY].seq, ask1.seq, name .. " took the first read's ask")
+		end
+		-- the first runs out with its own reason, its ask marked done
+		local f
+		for _ = 1, 60 do
+			clock = clock + bridge.POLL
+			local cbs = first.callbacks
+			first.callbacks = {}
+			for _, cb in ipairs(cbs) do cb({}, true) end
+			f = first.finished
+			if f then break end
+		end
+		truthy(f, "the first read never finished")
+		truthy(tostring(f.err):find("no answer from the planner", 1, true), tostring(f.err))
+		eq(saveData[proto.ASK_KEY].seq, ask1.seq)
+		eq(saveData[proto.ASK_KEY].done, true)
+		-- a read that finishes after another ask took the key leaves that ask
+		local late = newCtx()
+		ext.commands.paths.run({}, late)
+		local mine = saveData[proto.ASK_KEY].seq
+		saveData[proto.ASK_KEY] = { seq = mine + 1, op = "series", args = {}, wall = 5000 }
+		for _ = 1, 60 do
+			clock = clock + bridge.POLL
+			local cbs = late.callbacks
+			late.callbacks = {}
+			for _, cb in ipairs(cbs) do cb({}, true) end
+			if late.finished then break end
+		end
+		truthy(late.finished, "the late read never finished")
+		eq(saveData[proto.ASK_KEY].seq, mine + 1)
+		eq(saveData[proto.ASK_KEY].done, nil, "the later ask was marked done by the earlier read")
+		-- an ask left not done long ago (a read cut off) is not in the way
+		saveData[proto.ASK_KEY] = { seq = 3, op = "series", args = {}, wall = 5000 - 60 }
+		local r, err = noWindow(ext, "series", { kind = "otherLine" })
+		eq(r, nil)
+		truthy(err:find("no answer from the planner", 1, true), err)
+		-- nor is one whose time is not a number (missing, a text, userdata)
+		for _, wall in ipairs({ false, "5000", newproxy and newproxy() or {} }) do
+			saveData[proto.ASK_KEY] = { seq = 4, op = "series", args = {}, wall = wall or nil }
+			r, err = noWindow(ext, "series", { kind = "otherLine" })
+			eq(r, nil, tostring(wall))
+			truthy(not err:find("in progress", 1, true), tostring(wall) .. ": " .. err)
+			truthy(err:find("no answer from the planner", 1, true), err)
+		end
 	end)
 
 	test("e2e reads: while the window writes its state, state, linestops and track ask nothing", function()
@@ -27364,8 +28644,8 @@ do
 		eq(byStop.n2.excl.lines, 1)
 		for id, r in pairs(byStop) do if id ~= "n2" then eq(r.excl, nil, id) end end
 		-- a long name: past its room beside the word and the tag, so the
-		-- word and the tag go on a line under it (the look review of
-		-- 3bf3ac5 (b)), the name wrapped in the whole room, every word
+		-- word and the tag go on a line under it, the
+		-- name wrapped in the whole room, every word
 		-- kept, no "..."
 		n2.name = string.rep("Yarmouth Central ", 5) .. "End"
 		parts = assert(rowOf("n2")).params.make(false)
@@ -27390,7 +28670,7 @@ do
 			truthy(section.textWidth(l, section.FONT.body) <= room or not l:find("^[\1-\127\194-\244][\128-\191]*.", 1), l .. " wider than " .. room)
 		end
 		-- not excluded any more: no word; the long name wrapped too, never
-		-- cut (the look review of 9f9967c: no stop row's name is cut)
+		-- cut (no stop row's name is cut)
 		n2.excluded, n2.lineIn = false, nil
 		parts = assert(rowOf("n2")).params.make(false)
 		eq(#find(parts, function(x) return x.widget == "TextView" and x.params.text == strs.BHP_TAG_EXCLUDED end), 0)
@@ -27445,7 +28725,7 @@ do
 		eq(hubKinds, 2, "both kinds of hub")
 	end)
 
-	-- the look review (en, large: an excluded stop's
+	-- (en, large: an excluded stop's
 	-- row ran past the list, its pin and down arrow squeezed at the right
 	-- edge): the name's room and its lines worked out at the sizes drawn
 	test("regression: an excluded stop's name wraps to the room at the font setting's sizes, small, medium and large, ja and en", function()
@@ -27479,7 +28759,7 @@ do
 				end
 				-- a name that fits beside the word and the tag at small and
 				-- not at large: there the word and the tag go under it, the
-				-- name on one line (the look review of 3bf3ac5 (b))
+				-- name on one line
 				-- (ja one character longer since the waiting people left the
 				-- tags for their column, spec 3.6 11b; both longer since 11.26 11a
 				-- took ↑ ↓ and gave the name their 56 px; ja two shorter since
@@ -27525,7 +28805,7 @@ do
 				eq(big.name.tagsBelow, true, lang .. " large: the word and tag kept beside")
 				eq(big.name.lines, 1, lang .. " large: the name wrapped")
 				-- a row not excluded: its long name wrapped in its room at the
-				-- size drawn, never cut (the look review of 9f9967c)
+				-- size drawn, never cut
 				n2.excluded, n2.lineIn = false, nil
 				m.fontScale = "large"
 				n2.name = string.rep(lang == "en" and "Yarmouth Market " or "ヤーマス市場", 4)
@@ -27551,10 +28831,10 @@ do
 		if not ok then error(err, 0) end
 	end)
 
-	-- the look review of 3bf3ac5 (b), as the window draws it: the tags
+	-- as the window draws it: the tags
 	-- under the name when the whole name does not fit beside them; the name
 	-- not wrapped while it fits the whole row, never cut; state rows[].name
-	test("the look review of 3bf3ac5 (b): the window: a stop row's tags go under a name that does not fit beside them, the name on one line; state rows[].name; ja and en", function()
+	test("the window: a stop row's tags go under a name that does not fit beside them, the name on one line; state rows[].name; ja and en", function()
 		-- the waiting people read (the long tag below is the waiting one)
 		local keepLW, keepRI = model.liveWaiting, model.routeInfo
 		model.liveWaiting = function() return { n1 = 3, n2 = 3 } end
@@ -27755,7 +29035,7 @@ do
 					end
 				end
 				truthy(hubs >= 1, lang .. ": no hub row")
-				-- the tags' line keeps the row's tight gap (review: "Excluded"
+				-- the tags' line keeps the row's tight gap ("Excluded"
 				-- and the tags would touch with no spacing)
 				local css = cssRules()
 				eq(css["R::Component!bhp-tags-below > BoxLayout"].innerSpacing[1], section.GAP_TIGHT, "the tags' gap")
@@ -29667,7 +30947,7 @@ test("wpdelete now: busy until the answer, a second press does nothing; refused:
 	end, { [901] = { groups = { 310, 311, 312, 313 }, veh = { bus = 1, tram = 0, other = 0 } } }, 901, wpGame())
 end)
 
--- BHP-101 (a review of aa8110a): editLine answers at once (before
+-- BHP-101: editLine answers at once (before
 -- anything is sent: the line moved, not read, the command not made):
 -- dropWaypoint says not sent and why, and so does the e2e's wpdeleteone
 test("BHP-101: an editLine that answers at once with a failure: dropWaypoint returns false and that state (wpdeleteone sent false); at once with ok: true", function()
@@ -30190,7 +31470,7 @@ test("spec 11.30: rows of the way out only: an out-and-back's far end and way ba
 			eq(model.waypointAt(m, g, "g312", 2).visit, 4)
 			-- reordered (the hub, 311, 312): before the build, the rows are
 			-- those of the line the build sends (spec 3.6): 312 now the far
-			-- end, its waypoints no row; numbers one by one (review, 2026-12-09)
+			-- end, its waypoints no row; numbers one by one (2026-12-09)
 			truthy(controls.moveStop(m, g.id, "g311", -1))
 			model.refreshLive(m)
 			react.render(ui.Planner{ town = 42, opened = opened })
@@ -31531,8 +32811,8 @@ test("spec 11.5: a stop read with cx, cy is counted, marked, its disc, label and
 			local label
 			for _, k in ipairs(m.mapMarkers) do if k.key == "hoverlabel" then label = k end end
 			truthy(label, "no label")
-			-- right over its mark at cx, cy (a look review:
-			-- no more over the range's top edge)
+			-- right over its mark at cx, cy
+			-- (no more over the range's top edge)
 			eq(label.markX, 860)
 			eq(label.markY, 900)
 			near(label.x, 860, 1e-6)
@@ -31853,7 +33133,7 @@ test("spec 11.5 追記: a stop's areas count its range (either circle, once; 175
 			local label
 			for _, k in ipairs(m.mapMarkers) do if k.key == "hoverlabel" then label = k end end
 			truthy(label, "no label")
-			-- over its mark (a look review), not 175 m up
+			-- over its mark, not 175 m up
 			eq(label.markX, 325)
 			eq(label.markY, 600)
 			near(label.x, 325, 1e-6)
@@ -33038,8 +34318,7 @@ test("regression BHP-47: the chooser sits in the plain square's box, the row's p
 end)
 end
 
--- a look review (B_lines_built_crop.png): on the
--- current group's card (AccentVeryDark) the segments' buttons not chosen
+-- on the current group's card (AccentVeryDark) the segments' buttons not chosen
 -- were dark blocks, base's ToggleButton!unchecked BaseMedium, which on the
 -- other cards is their own ground. On the current card they keep the
 -- card's ground; chosen, disabled, pressed, the
@@ -33093,7 +34372,7 @@ test("list 2026-11-30 C: a rotated out-and-back of the game and a line through a
 		eq(s314.lineIn, true)
 		eq(planMod.status(again.state, b), "built")
 		eq(planMod.buildable(again.state, b), true)
-		-- review: a stop excluded as cargo's only is no exclusion by hand: a
+		-- a stop excluded as cargo's only is no exclusion by hand: a
 		-- line through it is no group
 		local s313 = planMod.stop(again.state, "g313")
 		s313.excluded, s313.cargoOut = true, true
@@ -33949,7 +35228,7 @@ test("spec 3.7 11.12: + puts the catenary on the line's streets the trams run, i
 	if not ok then error(err, 0) end
 end)
 
--- review of 93d89e8, 1: the streets read again within the press (the hub
+-- the streets read again within the press (the hub
 -- rebuilt, the depots changed) leave the line's ways not asked yet, so the
 -- count of streets to put the catenary on is 0 then; + lays all the same
 -- (the jobs ask the base game), with the real layAll
@@ -34004,7 +35283,7 @@ test("spec 3.7 11.12: + after the streets were read again within the press puts 
 	if not ok then error(err, 0) end
 end)
 
--- review of 93d89e8, 3: a construction's own street on the line's way (the
+-- a construction's own street on the line's way (the
 -- hub station's) is not counted nor laid: the planner cannot lay it again
 test("spec 5.6 11.12: a station's own street on the line is not a street to put the catenary on", function()
 	local m, g, terms, byEntity = uturnGroup("tram")
@@ -34030,7 +35309,7 @@ test("spec 5.6 11.12: a station's own street on the line is not a street to put 
 	if not ok then error(err, 0) end
 end)
 
--- review of 93d89e8, 11: the way to the depot with track and no catenary is
+-- the way to the depot with track and no catenary is
 -- in + 's jobs for a consist that needs it; from 1910 with one that runs
 -- without it, the row's buttons put no catenary on track (+ lays the bare
 -- ways only), and 入れ替え lays nothing at all
@@ -34099,7 +35378,7 @@ test("spec 3.7 11.12: the depot's plain way gets the catenary from + for a consi
 	if not ok then error(err, 0) end
 end)
 
--- review of 93d89e8, 11: a changed group (one way -> both ways) gets the
+-- a changed group (one way -> both ways) gets the
 -- catenary from the build on its streets with track without it
 test("spec 4.5 11.12: a built loop turned both ways: the build puts the catenary on its plain streets", function()
 	local m, g, terms, byEntity = uturnGroup("tram")
@@ -34555,7 +35834,7 @@ test("BHP-71 compare: no way to set against (none on either side) is none, never
 	eq(r.result, "none")
 end)
 
-test("BHP-71 compare (review): planned streets gone without a known new id (a station rebuilt) are none goneIds, not off; a live street missed is still off", function()
+test("BHP-71 compare: planned streets gone without a known new id (a station rebuilt) are none goneIds, not off; a live street missed is still off", function()
 	-- the hub's station rebuilt for its track: its inside streets 12439,
 	-- 12447 under new ids the build did not keep
 	local function kind(id)
@@ -34711,7 +35990,7 @@ test("BHP-71 trace: the search after a build sets the made line against the plan
 			return nodesOf
 		end
 		-- the window's 2 seconds search the made line while the build goes on
-		-- (review of BHP-71): no check yet
+		-- no check yet
 		model.prepareWays(m)
 		eq(#trace.read({ kind = "ways.compare" }).entries, 0)
 		-- the build ends (model.build's end starts the check): the line is
@@ -34993,8 +36272,8 @@ test("the real read.findPath: plain steps, the node it arrives at, false, nil, a
 		truthy(e.data.msg:find("ways: 4 path searches over 50 ms (max 60 ms; lanes BUS 2, search BUS 2)", 1, true), e.data.msg)
 		eq(real.slowReport("ways"), 0, "counted again from 0")
 		-- with the setting on: the one kept goes out, then one line a
-		-- recalculation, each its own entry with its own values (review:
-		-- not counted on the first one)
+		-- recalculation, each its own entry with its own values
+		-- (not counted on the first one)
 		trace.setEcho(true)
 		eq(#printed, 1)
 		real.findPath({ nA }, { nB }, "BUS")
@@ -35391,10 +36670,9 @@ test("list 2026-11-30, 4: the lines tab draws no mark of an excluded stop, also 
 	truthy(k.sn3 and k.sn3.class:find("bhp-stop-excluded", 1, true), "the stops tab shows the excluded stop on a line")
 end)
 
--- the look review of 9f9967c, 4 (U7: the legend and the map show the same
--- thing): the excluded stop's mark on the map is the dark mark with base's
+-- the legend and the map show the same thing: the excluded stop's mark on the map is the dark mark with base's
 -- window close icon in its middle, as the legend's swatch, not a text ×
-test("the look review of 9f9967c 4: the map's excluded mark draws symbol_close_18 in its middle at the legend's share, NeutralVeryLight; series xIcon", function()
+test("the map's excluded mark draws symbol_close_18 in its middle at the legend's share, NeutralVeryLight; series xIcon", function()
 	reset()
 	local m = uTown({ A, B, C }, "p2p")
 	local s2 = planMod.stop(m.state, "n2")
@@ -37872,10 +39150,11 @@ test("layoutrect: the columns measured on the shown tab, read with no request (t
 			-- (REC_REFS: rec, recrow, recpctrow, rectag1 and four a leg of
 			-- section.REC_REF_LEGS, spec 11.40 S14), the first row's way
 			-- back's bars, and per later row up to section.REC_REF_ROWS its
-			-- row and five a leg (2026-12-12: every row measured)
+			-- row and five a leg (2026-12-12: every row measured); and the
+			-- one ref of the row a window's button marked
 			eq(section.REC_REF_ROWS, 6)
 			eq(n1, 17 + 3 + 40 + 9 + 4 + 4 * section.REC_REF_LEGS + section.REC_REF_LEGS
-				+ (section.REC_REF_ROWS - 1) * (1 + 5 * section.REC_REF_LEGS),
+				+ (section.REC_REF_ROWS - 1) * (1 + 5 * section.REC_REF_LEGS) + 1,
 				"the columns' refs (a tab's five parts per tab), the sections', row1's and the field's")
 			m.tab = "lines"
 			eq(count(), n1)
@@ -40515,7 +41794,6 @@ end)()
 		occgui.reset()
 	end)
 
-	-- the S9-S12 review's fixes
 
 	-- a deep copy of the entry as it is now (a save file's)
 	local function occSnap(g)
@@ -40526,7 +41804,7 @@ end)()
 		return { v = d.v, lines = lines, meta = meta }
 	end
 
-	test("spec 11.40 S9 review: a save written here before a load and one after it with the same token and writes are told apart (seq)", function()
+	test("spec 11.40 S9: a save written here before a load and one after it with the same token and writes are told apart (seq)", function()
 		local g, w = occSave(), occWorld()
 		occgui.reset({ env = w.env, gui = g.gui, token = "T1" })
 		occFrames(w, 6)
@@ -40555,7 +41833,7 @@ end)()
 		occgui.reset()
 	end)
 
-	test("spec 11.40 S9 review: after a load occ's writes, bytes and checksum are the save data's (the same as written before it)", function()
+	test("spec 11.40 S9: after a load occ's writes, bytes and checksum are the save data's (the same as written before it)", function()
 		local g, w = occSave(), occWorld()
 		occgui.reset({ env = w.env, gui = g.gui, token = "T1" })
 		occFrames(w, 6)
@@ -40579,7 +41857,7 @@ end)()
 		occgui.reset()
 	end)
 
-	test("spec 11.40 S9 review: the write's time counts the meta's read (readMeta ms kept); a broken entry is written over with no pass", function()
+	test("spec 11.40 S9: the write's time counts the meta's read (readMeta ms kept); a broken entry is written over with no pass", function()
 		local g, w = occSave(), occWorld()
 		occgui.reset({ env = w.env, gui = g.gui, token = "T1" })
 		occFrames(w, 6)
@@ -40603,7 +41881,7 @@ end)()
 		occgui.reset()
 	end)
 
-	test("spec 11.40 S9 review: with no clock the record is still written (the frames for the time)", function()
+	test("spec 11.40 S9: with no clock the record is still written (the frames for the time)", function()
 		local g, w = occSave(), occWorld()
 		w.env.now = function() return nil end
 		w.lines[100].vehicles = {}
@@ -40616,7 +41894,7 @@ end)()
 		occgui.reset()
 	end)
 
-	test("spec 11.40 S9 review: off, another save loaded is still told and read (on again, its warnings once more)", function()
+	test("spec 11.40 S9: off, another save loaded is still told and read (on again, its warnings once more)", function()
 		local g, w = occSave(), occWorld()
 		occgui.reset({ env = w.env, gui = g.gui, token = "T1" })
 		occFrames(w, 6)
@@ -40991,7 +42269,7 @@ end)()
 		occgui.reset()
 	end)
 
-	test("spec 11.40 S10 review: occ's readBack decodes nothing; occgui failing to load stops the occ commands only", function()
+	test("spec 11.40 S10: occ's readBack decodes nothing; occgui failing to load stops the occ commands only", function()
 		local g, w = occWritten()
 		local ext = loadExt()
 		local keep, decodes = occlog.decode, 0
@@ -42524,7 +43802,7 @@ end)()
 		eq(section.recordStepWidth(1000), section.REC_W_MAX)
 		eq(section.recordKeyWidth(12), section.recordStepWidth(section.REC_KEY_ICON))
 		eq(section.recordKeyWidth(17, { "Back", "Out" }), section.recordStepWidth(section.textWidth("Back", 17)))
-		-- the key's words past REC_W_MAX (the translation review: they had
+		-- the key's words past REC_W_MAX (they had
 		-- been shortened to fit 48): the column takes them, up to
 		-- REC_KEY_W_MAX; a tag stays within REC_W_MAX
 		local kw = section.recordKeyWidth(17, { "Andata", "Ritorno" })
@@ -42554,7 +43832,7 @@ end)()
 		local c4 = section.recordCellWidth(4, 40, 20)
 		eq(section.recordPerRow(4, 40, 20, c4, c4), 4, "expected 4: a 5th argument (the full passes) must not narrow the column")
 		-- the leg column's least (16) and the bar's own least (8) are two
-		-- constants (the review of 64018f6: a rename had set the first to 8)
+		-- constants (a rename had set the first to 8)
 		eq(section.REC_BAR_MIN, 16)
 		eq(section.REC_BAR_LEAST, 8)
 		-- (BHP-87: a shared cell's least and width are its bhp-reclegw-<w>,
@@ -42683,7 +43961,7 @@ end)()
 
 	test("regression BHP-87: 7 legs one way (4 + 3) and an out-and-back over two rows: every row's share cells as wide as and over their bars' cells; one fixed width for every leg cell, whatever it holds", function()
 		langStrings("ja", function()
-			-- a played line (5b158db): 7 legs, "100%" in each, 4 + 3
+			-- a line of a played game: 7 legs, "100%" in each, 4 + 3
 			local rr = rows(7, { 100, 100, 100, 100, 100, 100, 100 })
 			for i, st in ipairs(rr.stops) do st.wait = 20 + i end
 			local m, g, tree = fieldScene(rr)
@@ -42966,7 +44244,7 @@ end)()
 		end
 		m.recFieldsDrawn["3:1"].rows = section.REC_REF_ROWS + 2
 		eq(bridge.recRead(m, { recM = m, rec = rec }, "px", nil, 2).rowsNotMeasured, 2)
-		-- BHP-87 as measured at 5b158db: the second row's share cells 9 UI
+		-- BHP-87 as measured in a played game: the second row's share cells 9 UI
 		-- px wider than their legs and further right the further right
 		m.recFieldsDrawn["3:1"].rows = 2
 		for i = 1, 3 do
@@ -43803,7 +45081,7 @@ test("spec 11.28: the card's 両回りループ grey with the reason, chosen whe
 		eq(ctlH.kindLeaveStep(m), false)
 		eq(#model.onewayDrawn(m), 1, "another button's leave took them")
 		-- the redraw's new button's Entered before the old one's Exited
-		-- (whether the game sends them so is not known, review): the leave
+		-- (whether the game sends them so is not known): the leave
 		-- of the same group clears at the step, as a stop row's would
 		-- without its token; an Entered after it keeps them again
 		hoverG(true)
@@ -43965,7 +45243,7 @@ test("spec 11.28 hover (a): a group not current hovered draws its own one-way st
 		eq((oneways()), 0)
 		eq(table.concat(m.barsDrawn.legendHidden, ","), "oneway")
 		-- both groups on one-way streets, other ones: from g1's button to
-		-- g2's (no leave between, review) the map draws g2's instead
+		-- g2's (no leave between) the map draws g2's instead
 		local st2 = assert(m.snap.streets[2], "a second street")
 		m.streetById[st2.id] = st2
 		local keepDir2 = st2.dir
@@ -44088,10 +45366,10 @@ end)
 -- spec 3.3 2026-12-12) and the stops tab's seven fit on one line at any
 -- setting in en and ja (the stops tab's at en large by 5 px); the lines
 -- tab's with track failed or one-way do not at some, and take two lines
--- there (the look review, spec 3.3, 11.28 14 (c), section.legendRows): the
+-- there (spec 3.3, 11.28 14 (c), section.legendRows): the
 -- entries past the first line on the second, in order, Undo / Redo staying
 -- on the first.
-test("the look review of 11.28 14 (c): the legend on two lines where it does not fit (en and ja: the lines tab with track failed or one-way only; other languages the stops tab too); en's and ja's stops tab's seven and lines tab's four one line at every setting; the width as the merge's estimate", function()
+test("spec 11.28 14 (c): the legend on two lines where it does not fit (en and ja: the lines tab with track failed or one-way only; other languages the stops tab too); en's and ja's stops tab's seven and lines tab's four one line at every setting; the width as the merge's estimate", function()
 	local presentMod = require(P .. "present.lua")
 	local swW = {}
 	for _, e in ipairs(presentMod.legendSwatches()) do swW[e.class] = e.size[1] end
@@ -44196,7 +45474,7 @@ end)
 -- spacer, Undo, Redo) and its second (the rest), the map LEGEND_ROW2 lower
 -- so the window keeps its height; at small one line and the map as before;
 -- the e2e's bars.legendRows, legendRow2
-test("the look review of 11.28 14 (c): the window: the legend's second line, Undo / Redo on the first, the map lower by it; state bars.legendRows, legendRow2; one line at small", function()
+test("spec 11.28 14 (c): the window: the legend's second line, Undo / Redo on the first, the map lower by it; state bars.legendRows, legendRow2; one line at small", function()
 	reset()
 	local ui = require(P .. "ui.lua").get()
 	local opened = ui.prepare(42)
@@ -44316,7 +45594,7 @@ test("the look review of 11.28 14 (c): the window: the legend's second line, Und
 			eq(css["R::Component!bhp-bar-two > BoxLayout"].innerSpacing[2], 0)
 			-- the window's resize while on two lines (a higher window, as
 			-- wide: a wider one gives the legend room on one line): the
-			-- follow keeps the drawn map's scale, 24 lower (review)
+			-- follow keeps the drawn map's scale, 24 lower
 			local resizeM = require(P .. "resize.lua")
 			local hBefore = m.view.h
 			truthy(resizeM.applyTo(m, section.resizeLayout(0, 40, geometry.BASE_WIDTH, geometry.BASE_HEIGHT)))
@@ -44330,7 +45608,7 @@ test("the look review of 11.28 14 (c): the window: the legend's second line, Und
 			maps = find(tree, function(x) return x.widget == "FloatingLayout" and classOf(x):find("bhp-map", 1, true) end)
 			eq(classOf(maps[1]), "bhp-map, bhp-map-free2")
 			eq(geometry.HEIGHT, L.mapH - section.LEGEND_ROW2)
-			-- the StyleSheet's size the lower one too (review: the window
+			-- the StyleSheet's size the lower one too (the window
 			-- would grow by the second line)
 			local sh = maps[1].params.meta.styleSheet
 			truthy(sh and sh.size, "no StyleSheet size on the map")
@@ -44343,7 +45621,7 @@ test("the look review of 11.28 14 (c): the window: the legend's second line, Und
 			eq(css["R::Component!bhp-bar-two"].gravity[1], -1)
 			-- wider by the legend's overflow: one line again, the map as laid out
 			-- (the Chart measured at the lower height is measured again,
-			-- not fitted to: review)
+			-- not fitted to)
 			m.resize.layout = section.resizeLayout(200, 40, geometry.BASE_WIDTH, geometry.BASE_HEIGHT)
 			local marker = { px = { chart = { w = 840, h = 536 } } }
 			m.mapRects = marker
@@ -44368,8 +45646,8 @@ test("the look review of 11.28 14 (c): the window: the legend's second line, Und
 			draw("large")
 			eq(m.barsDrawn.legendRows, 1)
 			eq(geometry.HEIGHT, geometry.BASE_HEIGHT)
-			-- a language whose words do not fit one line (the translation
-			-- review: they had been shortened to fit): the stops tab's
+			-- a language whose words do not fit one line (they
+			-- had been shortened to fit): the stops tab's
 			-- legend takes two lines by the same rule, the map lower by it
 			local keepNoLine = strs.BHP_LEG_NOLINE
 			strs.BHP_LEG_NOLINE = "Fermate senza nessuna linea"
@@ -45006,7 +46284,7 @@ test("say by kind: edits and successes not shown; the build's cost on its button
 		eq(st.messageKind, "partial")
 		eq(st.dialog.kind, "partial")
 		eq(st.dialog.open, true)
-		-- built: nothing spent shows no "$0" (review)
+		-- built: nothing spent shows no "$0"
 		eq(model.builtLabel(m), "BHP_BUILT_DONE")
 		-- 閉じる: gone
 		p.onClose()
@@ -45026,7 +46304,7 @@ test("say by kind: edits and successes not shown; the build's cost on its button
 		eq(dlg.noticeShown(), nil)
 		eq(bridge.run({ seq = 92, op = "dialogclose", args = {} }).changed, false, "none open")
 		-- the window's own refresh opens it (Planner's refresh, as a
-		-- button's press or a command's answer calls it; review)
+		-- button's press or a command's answer calls it)
 		model.say(m, "F", "lines", "fail")
 		local zin = find(draw(), function(x) return x.widget == "Button" and x.params and x.params.meta
 			and x.params.meta.tooltip == "BHP_ZOOM_IN" end)
@@ -45202,7 +46480,7 @@ test("regression BHP-67: no node made and left out of the tree on the planner's 
 		local off = 0
 		for _, mk in ipairs(m.mapMarkers) do if not mk.shown then off = off + 1 end end
 		truthy(off > 0, "zoomed in, no mark off the map: the test does not test it")
-		-- the menu of each stop, also those off the map (review)
+		-- the menu of each stop, also those off the map
 		local menus = 0
 		for _, s in ipairs(m.state.stops) do
 			m.menu = nil
@@ -45214,7 +46492,7 @@ test("regression BHP-67: no node made and left out of the tree on the planner's 
 		truthy(menus > 1, "no menus to look at")
 		m.menu = nil
 		-- a built loop at the large font (its values on a line below) with a
-		-- line without vehicles (no values: no spacer for them; review)
+		-- line without vehicles (no values: no spacer for them)
 		m.tab = "lines"
 		planMod.setKind(m.state, g.id, "loop")
 		g.built, g.lines = planMod.signature(m.state, g), { 700, 701 }
@@ -45228,7 +46506,7 @@ test("regression BHP-67: no node made and left out of the tree on the planner's 
 		eq(m.valuesBelowDrawn[g.id], true, "the values not below: the test does not test it")
 		m.fontScale = nil
 		-- a tram group with a street it failed to lay (its note's row with
-		-- the track icon, not a plain one first; review)
+		-- the track icon, not a plain one first)
 		g.built, g.lines = nil, {}
 		m.live = { vehicles = {}, waiting = {}, noDepot = {}, warnings = {} }
 		inGame(m)
@@ -46175,7 +47453,7 @@ test("spec 11.51 status (open): a tram group read with the mark compared with Cu
 	end
 end)
 
-test("spec 11.36 store (review): a build stopped after a line was made keeps that line's route; the game not asked keeps the rows; lines read in part are not written over", function()
+test("spec 11.36 store: a build stopped after a line was made keeps that line's route; the game not asked keeps the rows; lines read in part are not written over", function()
 	reset()
 	trace.reset()
 	local keepLog = fakeRead.log
@@ -46230,6 +47508,658 @@ test("spec 11.36 store (review): a build stopped after a line was made keeps tha
 	eq(next(r2.lines), nil)
 	fakeRead.log = keepLog
 	alive[first] = nil
+end)
+end)()
+
+------------------------------------------------------------------------
+-- the groups' order kept in the save per line: groups stay in the order
+-- they were made in across saves
+------------------------------------------------------------------------
+;(function()
+local trace = require(P .. "trace.lua")
+local orderstore = require(P .. "orderstore.lua")
+local linegroups = require(P .. "linegroups.lua")
+local OKEY = orderstore.KEY
+local logged = {}
+local function warns(key)
+	local n = 0
+	for _, e in ipairs(logged) do
+		if e.key == key and e.level == "warn" then n = n + 1 end
+	end
+	return n
+end
+local function catchLog()
+	local keep = fakeRead.log
+	logged = {}
+	fakeRead.log = function(key, msg, level, data)
+		logged[#logged + 1] = { key = key, msg = msg, level = level, data = data }
+	end
+	return function() fakeRead.log = keep end
+end
+-- the town's stops the lines below run through (in the game)
+local EXTRA = {
+	{ entity = 310, x = 480, y = 500 }, { entity = 311, x = 700, y = 500 }, { entity = 312, x = 700, y = 700 },
+	{ entity = 330, x = 300, y = 300 }, { entity = 331, x = 300, y = 600 },
+	{ entity = 332, x = 600, y = 300 }, { entity = 333, x = 600, y = 600 },
+	{ entity = 334, x = 200, y = 200 }, { entity = 335, x = 200, y = 700 },
+}
+local BUS = { bus = 1, tram = 0, other = 0 }
+local TRAM = { bus = 0, tram = 1, other = 0 }
+-- opens town 42 with the game's lines given (each alive while it runs)
+local function openWith(lines)
+	local m
+	for l in pairs(lines) do alive[l] = true end
+	withLines(lines, function() m = assert(model.open(42)) end, EXTRA)
+	return m
+end
+-- the first line of each group, in the window's order
+local function firsts(m)
+	local out = {}
+	for _, g in ipairs(m.state.groups) do out[#out + 1] = tostring(g.lines[1]) end
+	return table.concat(out, ",")
+end
+local function groupOf(m, line)
+	for _, g in ipairs(m.state.groups) do
+		for _, l in ipairs(g.lines or {}) do
+			if l == line then return g end
+		end
+	end
+	return nil
+end
+local function clearAlive(lines)
+	for l in pairs(lines) do alive[l] = nil end
+end
+
+test("group order store: a number per line id kept as text, next only grows; another v, nil, empty and junk dropped; gone lines swept", function()
+	reset()
+	trace.reset()
+	local back = catchLog()
+	local ok, err = pcall(function()
+		-- nil, and the value of a key never written: an empty store, no why
+		local ost, why, dropped = orderstore.fromSave(nil)
+		eq(next(ost.lines), nil)
+		eq(ost.nextNo, 1)
+		eq(why, nil)
+		eq(dropped, 0)
+		ost, why = orderstore.fromSave({})
+		eq(why, nil, "never written")
+		eq(ost.nextNo, 1)
+		-- not a table, another v (a number is not the text), a userdata
+		ost, why = orderstore.fromSave("1")
+		truthy(why:find("not a table", 1, true), why)
+		ost, why = orderstore.fromSave({ v = "2", next = "9", lines = { ["7"] = "3" } })
+		eq(why, "version 2")
+		eq(next(ost.lines), nil, "another v: its rows not read")
+		eq(ost.nextNo, 1)
+		ost, why = orderstore.fromSave({ v = 1, lines = { ["7"] = "3" } })
+		eq(why, "version 1")
+		eq(next(ost.lines), nil)
+		ost, why = orderstore.fromSave(newproxy(true))
+		truthy(why ~= nil, "a userdata that cannot be read")
+		eq(next(ost.lines), nil)
+		-- junk rows left out and counted; a cycle does not loop
+		local cyc = { ["7"] = "3", ["8"] = "x", [9] = "1", ["10"] = "0", ["11"] = io.stdout, ["12"] = "2.5" }
+		cyc.self = cyc
+		ost, why, dropped = orderstore.fromSave({ v = "1", next = "5", lines = cyc })
+		eq(why, nil)
+		eq(ost.lines["7"], 3)
+		eq(ost.lines["8"], nil)
+		eq(ost.lines["10"], nil)
+		eq(ost.lines["12"], nil)
+		eq(dropped, 6)
+		eq(ost.nextNo, 5)
+		-- next below a number given, or junk: past the highest
+		ost = orderstore.fromSave({ v = "1", next = "2", lines = { ["7"] = "4" } })
+		eq(ost.nextNo, 5)
+		ost, why, dropped = orderstore.fromSave({ v = "1", next = {}, lines = { ["7"] = "4" } })
+		eq(ost.nextNo, 5)
+		eq(dropped, 1)
+		-- the save's form: text keys and values, v, next
+		local t = orderstore.toSave({ lines = { ["7"] = 3, x = 1, ["8"] = "2", ["9"] = 0 }, nextNo = 2 })
+		eq(t.v, "1")
+		eq(t.lines["7"], "3")
+		eq(t.lines.x, nil)
+		eq(t.lines["8"], nil)
+		eq(t.lines["9"], nil)
+		eq(t.next, "4", "never at or below a number given")
+		eq(orderstore.toSave(nil).next, "1")
+		eq(orderstore.toSave(nil).v, "1")
+		-- the lines gone are swept, a line the game could not be asked about kept
+		ost = { lines = { ["7"] = 1, ["8"] = 2, ["9"] = 3 }, nextNo = 4 }
+		local gone, unasked = orderstore.sweep(ost, function(id)
+			if id == 9 then error("restricted") end
+			return id == 7
+		end)
+		eq(gone, 1)
+		eq(unasked, 1)
+		eq(ost.lines["7"], 1)
+		eq(ost.lines["8"], nil)
+		eq(ost.lines["9"], 3)
+		eq(ost.nextNo, 4, "a gone number is not given again")
+		-- a line's number; nil for none and for what is no line id
+		eq(orderstore.lineNo(ost, 7), 1)
+		eq(orderstore.lineNo(ost, 8), nil)
+		eq(orderstore.lineNo(ost, "7"), nil)
+		eq(orderstore.lineNo(nil, 7), nil)
+		-- the open's numbers: a group with none takes the next in the order
+		-- given, each line with none its group's
+		ost = { lines = { ["7"] = 3 }, nextNo = 5 }
+		local groups = { { lines = { 7, 12 }, orderNo = 3 }, { lines = { 9 } }, { lines = { 10, 11 } } }
+		eq(orderstore.assign(ost, groups), 4)
+		eq(groups[2].orderNo, 5)
+		eq(groups[3].orderNo, 6)
+		eq(ost.lines["12"], 3, "a line joined to a numbered group takes its number")
+		eq(ost.lines["9"], 5)
+		eq(ost.lines["10"], 6)
+		eq(ost.lines["11"], 6)
+		eq(ost.nextNo, 7)
+		eq(orderstore.assign(ost, groups), 0, "nothing new the second time")
+		eq(orderstore.assign(ost, nil), 0)
+		-- the e2e's view
+		local v = orderstore.view(ost)
+		eq(v.lines["9"], 5)
+		eq(v.next, 7)
+		eq(orderstore.view(nil), nil)
+	end)
+	back()
+	if not ok then error(err, 0) end
+end)
+
+test("group order store: the save not read, or read in part, is not written over at the open nor after a build; a failed write warns", function()
+	reset()
+	trace.reset()
+	local back = catchLog()
+	local keepEnv = orderstore.env
+	local ok, err = pcall(function()
+		local writes = 0
+		-- the save data could not be asked
+		orderstore.env = setmetatable({ get = function() return false, "API is currently restricted" end,
+			set = function() writes = writes + 1 return true end }, { __index = keepEnv })
+		local ost, readOk = orderstore.load()
+		eq(readOk, false)
+		eq(next(ost.lines), nil)
+		eq(warns("order:read"), 1)
+		eq(orderstore.write({ { group = 0, lines = { 7 } } }, function() return nil end), nil)
+		eq(writes, 0, "not written over")
+		-- the lines read in part (pairs fails half way)
+		orderstore.env = setmetatable({ get = function() return true, { v = "1", next = "3", lines = io.stdout } end,
+			set = function() writes = writes + 1 return true end }, { __index = keepEnv })
+		ost, readOk = orderstore.load()
+		eq(readOk, false)
+		eq(warns("order:form"), 1)
+		eq(orderstore.write({ { group = 0, lines = { 7 } } }, function() return nil end), nil)
+		eq(writes, 0, "not written over")
+		-- the open in a town with lines: the groups keep the order of their
+		-- ids and nothing is written
+		local lines = { [702] = { groups = { 330, 331 }, veh = BUS }, [701] = { groups = { 332, 333 }, veh = BUS } }
+		local m = openWith(lines)
+		eq(m.orderRead, false)
+		eq(firsts(m), "701,702")
+		eq(m.state.groups[1].orderNo, nil)
+		eq(writes, 0, "the open wrote nothing")
+		clearAlive(lines)
+		-- a write that fails: a warn, nothing kept
+		orderstore.env = setmetatable({ set = function() return false, "no" end }, { __index = keepEnv })
+		saveData[OKEY] = nil
+		alive[7] = true
+		eq(orderstore.write({ { group = 0, lines = { 7 } } }, function() return nil end), nil)
+		eq(warns("order:write"), 1)
+		alive[7] = nil
+	end)
+	orderstore.env = keepEnv
+	back()
+	if not ok then error(err, 0) end
+end)
+
+test("group order: the save not read at the open but read at a build: a rebuilt group takes the lowest number its lines had in the save, a line made again too", function()
+	reset()
+	trace.reset()
+	local back = catchLog()
+	local keepEnv = orderstore.env
+	local ok, err = pcall(function()
+		local failGet = true
+		orderstore.env = setmetatable({ get = function()
+			if failGet then return false, "API is currently restricted" end
+			return keepEnv.get()
+		end }, { __index = keepEnv })
+		local lines = { [702] = { groups = { 330, 331 }, veh = BUS }, [701] = { groups = { 332, 333 }, veh = BUS },
+			[703] = { groups = { 334, 335 }, veh = BUS } }
+		saveData[OKEY] = { v = "1", next = "5", lines = { ["703"] = "1", ["702"] = "2", ["701"] = "4" } }
+		local m = openWith(lines)
+		eq(m.orderRead, false)
+		local g701, g702, g703 = groupOf(m, 701), groupOf(m, 702), groupOf(m, 703)
+		eq(g702.orderNo, nil, "not read at the open")
+		-- read again at the build
+		failGet = false
+		model.storeOrder(m, { { group = g702.id, lines = { 702 } } })
+		eq(g702.orderNo, 2, "the number the save had, not the next")
+		eq(saveData[OKEY].lines["702"], "2")
+		eq(saveData[OKEY].next, "5", "no number given")
+		-- a line removed and made again: the group's line at the open had 4
+		alive[701] = nil
+		alive[996] = true
+		model.storeOrder(m, { { group = g701.id, lines = { 996 } } })
+		eq(g701.orderNo, 4)
+		eq(saveData[OKEY].lines["996"], "4")
+		eq(saveData[OKEY].lines["701"], nil, "the gone line swept")
+		eq(saveData[OKEY].next, "5")
+		-- two lines of a group with two numbers: the lowest
+		alive[997] = true
+		saveData[OKEY].lines["997"] = "3"
+		model.storeOrder(m, { { group = g703.id, lines = { 997, 703 } } })
+		eq(g703.orderNo, 1)
+		eq(saveData[OKEY].lines["997"], "1")
+		-- a new group still takes the next
+		local gn = planMod.newGroupRecord(m.state, "p2p")
+		alive[998] = true
+		model.storeOrder(m, { { group = gn.id, lines = { 998 } } })
+		eq(gn.orderNo, 5)
+		eq(saveData[OKEY].next, "6")
+		for _, l in ipairs({ 996, 997, 998 }) do alive[l] = nil end
+		clearAlive(lines)
+	end)
+	orderstore.env = keepEnv
+	back()
+	if not ok then error(err, 0) end
+end)
+
+test("group order: the open's write that fails takes back the numbers it gave in the window too; the e2e's state says the write failed; the next open gives them again", function()
+	reset()
+	trace.reset()
+	local back = catchLog()
+	local keepEnv = orderstore.env
+	local ok, err = pcall(function()
+		local failSet = true
+		orderstore.env = setmetatable({ set = function(t)
+			if failSet then return false, "no" end
+			return keepEnv.set(t)
+		end }, { __index = keepEnv })
+		local lines = { [702] = { groups = { 330, 331 }, veh = BUS }, [701] = { groups = { 332, 333 }, veh = BUS },
+			[703] = { groups = { 334, 335 }, veh = BUS } }
+		-- 703 numbered already, the other two not
+		saveData[OKEY] = { v = "1", next = "2", lines = { ["703"] = "1" } }
+		local m = openWith(lines)
+		eq(m.orderRead, true)
+		eq(warns("order:write"), 1)
+		eq(firsts(m), "703,701,702", "the numbered one first, the others by line id")
+		eq(groupOf(m, 703).orderNo, 1, "a number the save had is kept")
+		eq(groupOf(m, 701).orderNo, nil, "the number given is taken back")
+		eq(groupOf(m, 702).orderNo, nil)
+		eq(m.orderStore.lines["701"], nil); eq(m.orderStore.lines["702"], nil)
+		eq(m.orderStore.lines["703"], 1)
+		eq(m.orderStore.nextNo, 2, "the next number as before")
+		eq(m.orderWrite.what, "open"); eq(m.orderWrite.ok, false); eq(m.orderWrite.put, 2)
+		-- the e2e's state
+		local st = proto.state({ town = 42, plan = m.state, ui = { open = true, orderStore = orderstore.view(m.orderStore),
+			orderRead = m.orderRead, orderWrite = m.orderWrite } })
+		eq(st.orderStore.write.ok, false); eq(st.orderStore.write.what, "open"); eq(st.orderStore.write.put, 2)
+		-- a build after it: its new group does not take a number the window
+		-- still holds
+		local gn = planMod.newGroupRecord(m.state, "p2p")
+		alive[990] = true
+		model.storeOrder(m, { { group = gn.id, lines = { 990 } } })
+		eq(m.orderWrite.what, "build"); eq(m.orderWrite.ok, false)
+		eq(gn.orderNo, nil, "the build's write failed too")
+		alive[990] = nil
+		-- the write works again: the next open gives them
+		failSet = false
+		m = openWith(lines)
+		eq(firsts(m), "703,701,702")
+		eq(saveData[OKEY].lines["701"], "2"); eq(saveData[OKEY].lines["702"], "3")
+		eq(m.orderWrite.ok, true); eq(m.orderWrite.put, 2)
+		st = proto.state({ town = 42, plan = m.state, ui = { open = true, orderStore = orderstore.view(m.orderStore),
+			orderRead = m.orderRead, orderWrite = m.orderWrite } })
+		eq(st.orderStore.write.ok, true)
+		-- nothing to write: no write, the answer says none
+		m = openWith(lines)
+		eq(m.orderWrite, nil)
+		clearAlive(lines)
+	end)
+	orderstore.env = keepEnv
+	back()
+	if not ok then error(err, 0) end
+end)
+
+test("regression: a build that removes a group's line and makes a new group's line on the same id gives the new group the next number, not the removed line's", function()
+	reset()
+	trace.reset()
+	local back = catchLog()
+	local keepEnv = orderstore.env
+	local ok, err = pcall(function()
+		local lines = { [701] = { groups = { 330, 331 }, veh = BUS }, [702] = { groups = { 332, 333 }, veh = BUS } }
+		saveData[OKEY] = { v = "1", next = "3", lines = { ["701"] = "1", ["702"] = "2" } }
+		local m = openWith(lines)
+		eq(m.orderRead, true)
+		local ga = groupOf(m, 701)
+		eq(ga.orderNo, 1); eq(groupOf(m, 702).orderNo, 2)
+		-- the build makes A's line again as 703; the game gives 701 to the
+		-- new group C's line
+		alive[703] = true
+		local gc = planMod.newGroupRecord(m.state, "p2p")
+		-- as the build does before the store: the new group holds its line
+		gc.lines = { 701 }
+		model.storeOrder(m, { { group = ga.id, lines = { 703 } }, { group = gc.id, lines = { 701 } } })
+		eq(ga.orderNo, 1)
+		eq(gc.orderNo, 3, "the next number")
+		eq(saveData[OKEY].lines["703"], "1")
+		eq(saveData[OKEY].lines["701"], "3")
+		eq(saveData[OKEY].next, "4")
+		-- the same with the open not reading the save: A finds its place by
+		-- the line it had at the open, C still takes the next
+		local failGet = true
+		orderstore.env = setmetatable({ get = function()
+			if failGet then return false, "API is currently restricted" end
+			return keepEnv.get()
+		end }, { __index = keepEnv })
+		alive[703] = nil
+		saveData[OKEY] = { v = "1", next = "3", lines = { ["701"] = "1", ["702"] = "2" } }
+		m = openWith(lines)
+		eq(m.orderRead, false)
+		ga = groupOf(m, 701)
+		eq(ga.orderNo, nil)
+		failGet = false
+		alive[703] = true
+		gc = planMod.newGroupRecord(m.state, "p2p")
+		gc.lines = { 701 }
+		model.storeOrder(m, { { group = ga.id, lines = { 703 } }, { group = gc.id, lines = { 701 } } })
+		eq(ga.orderNo, 1)
+		eq(gc.orderNo, 3, "the next number")
+		eq(saveData[OKEY].lines["701"], "3")
+		alive[703] = nil
+		clearAlive(lines)
+	end)
+	orderstore.env = keepEnv
+	back()
+	if not ok then error(err, 0) end
+end)
+
+test("group order: the open's write failed and a build's works: the groups of the open with no number take theirs first, in the window's order, then the new group", function()
+	reset()
+	trace.reset()
+	local back = catchLog()
+	local keepEnv = orderstore.env
+	local ok, err = pcall(function()
+		local failSet = true
+		orderstore.env = setmetatable({ set = function(t)
+			if failSet then return false, "no" end
+			return keepEnv.set(t)
+		end }, { __index = keepEnv })
+		local lines = { [702] = { groups = { 330, 331 }, veh = BUS }, [701] = { groups = { 332, 333 }, veh = BUS },
+			[703] = { groups = { 334, 335 }, veh = BUS } }
+		saveData[OKEY] = { v = "1", next = "2", lines = { ["703"] = "1" } }
+		local m = openWith(lines)
+		eq(firsts(m), "703,701,702")
+		eq(groupOf(m, 701).orderNo, nil); eq(groupOf(m, 702).orderNo, nil)
+		failSet = false
+		local gn = planMod.newGroupRecord(m.state, "p2p")
+		alive[990] = true
+		model.storeOrder(m, { { group = gn.id, lines = { 990 } } })
+		eq(m.orderWrite.ok, true)
+		eq(groupOf(m, 701).orderNo, 2, "before the new group")
+		eq(groupOf(m, 702).orderNo, 3)
+		eq(gn.orderNo, 4)
+		eq(saveData[OKEY].lines["701"], "2"); eq(saveData[OKEY].lines["702"], "3")
+		eq(saveData[OKEY].lines["990"], "4"); eq(saveData[OKEY].next, "5")
+		-- the next open reads the window's order
+		lines[990] = { groups = { 310, 311 }, veh = BUS }
+		m = openWith(lines)
+		eq(firsts(m), "703,701,702,990")
+		alive[990] = nil
+		clearAlive(lines)
+	end)
+	orderstore.env = keepEnv
+	back()
+	if not ok then error(err, 0) end
+end)
+
+test("group order: the groups are read by the numbers their lines keep, those with none after them by line id; without numbers by line id as before", function()
+	local input = {
+		lines = { [5] = { groups = { 1, 2 }, veh = BUS }, [9] = { groups = { 3, 4 }, veh = BUS },
+			[7] = { groups = { 5, 6 }, veh = BUS } },
+		town = { [1] = true, [2] = true, [3] = true, [4] = true, [5] = true, [6] = true },
+		stopId = function(sg) return "s" .. sg end,
+	}
+	local function order(res)
+		local out = {}
+		for _, g in ipairs(res.groups) do out[#out + 1] = tostring(g.lines[1]) .. ":" .. tostring(g.orderNo) end
+		return table.concat(out, ",")
+	end
+	eq(order(linegroups.read(input)), "5:nil,7:nil,9:nil", "no numbers given: by line id")
+	input.orderOf = function() return nil end
+	eq(order(linegroups.read(input)), "5:nil,7:nil,9:nil", "none numbered: by line id")
+	local nums = { [9] = 1, [5] = 2 }
+	input.orderOf = function(l) return nums[l] end
+	eq(order(linegroups.read(input)), "9:1,5:2,7:nil", "by number, the one with none behind")
+	nums = { [9] = 2, [5] = 2, [7] = 1 }
+	eq(order(linegroups.read(input)), "7:1,5:2,9:2", "the same number: by line id")
+end)
+
+test("group order: a trams' loop numbered 1 and a bus line numbered 2 are read with the trams first, though the bus line has the lowest id", function()
+	reset()
+	local lines = {
+		[48376] = { groups = { 310, 311, 312 }, veh = TRAM }, [46898] = { groups = { 310, 312, 311 }, veh = TRAM },
+		[45661] = { groups = { 330, 331 }, veh = BUS },
+	}
+	-- before the numbers: the bus first (its id the lowest)
+	local m = openWith(lines)
+	eq(#m.state.groups, 2)
+	eq(m.state.groups[1].lines[1], 45661, "by line id")
+	clearAlive(lines)
+	saveData[OKEY] = { v = "1", next = "3", lines = { ["48376"] = "1", ["46898"] = "1", ["45661"] = "2" } }
+	m = openWith(lines)
+	clearAlive(lines)
+	local g1 = m.state.groups[1]
+	eq(g1.id, 0, "group 1")
+	eq(g1.mode, "tram")
+	eq(#g1.lines, 2)
+	eq(g1.orderNo, 1)
+	eq(m.state.groups[2].lines[1], 45661)
+	eq(m.state.groups[2].id, 1, "the bus is group 2")
+	eq(m.state.groups[2].orderNo, 2)
+end)
+
+test("group order: with no numbers yet the groups take them in line id order, written at once; the next open reads the same order; a line with none goes behind and is written", function()
+	reset()
+	trace.reset()
+	local lines = { [702] = { groups = { 330, 331 }, veh = BUS }, [701] = { groups = { 332, 333 }, veh = BUS } }
+	local m = openWith(lines)
+	eq(firsts(m), "701,702")
+	eq(saveData[OKEY].v, "1")
+	eq(saveData[OKEY].lines["701"], "1")
+	eq(saveData[OKEY].lines["702"], "2")
+	eq(saveData[OKEY].next, "3")
+	eq(m.state.groups[1].orderNo, 1)
+	eq(m.state.groups[2].orderNo, 2)
+	local before = saveData[OKEY]
+	m = openWith(lines)
+	eq(firsts(m), "701,702", "the same order the second time")
+	truthy(saveData[OKEY] == before, "nothing new: not written")
+	-- a line made in the Line Manager, its id lower than both: behind them
+	lines[650] = { groups = { 334, 335 }, veh = BUS }
+	m = openWith(lines)
+	eq(firsts(m), "701,702,650")
+	eq(m.state.groups[3].id, 2)
+	eq(saveData[OKEY].lines["650"], "3")
+	eq(saveData[OKEY].next, "4")
+	-- a line with no number joined with a numbered one into a loop both
+	-- ways: the group keeps its place, the new line gets its number
+	clearAlive(lines)
+	local loop = { [720] = { groups = { 310, 311, 312 }, veh = BUS }, [690] = { groups = { 310, 312, 311 }, veh = BUS },
+		[701] = lines[701] }
+	saveData[OKEY] = { v = "1", next = "9", lines = { ["720"] = "4", ["701"] = "8" } }
+	m = openWith(loop)
+	clearAlive(loop)
+	eq(#m.state.groups, 2)
+	eq(#m.state.groups[1].lines, 2, "the loop first, by its number 4")
+	eq(m.state.groups[1].orderNo, 4)
+	eq(saveData[OKEY].lines["690"], "4")
+	eq(saveData[OKEY].next, "9", "no new number given")
+	eq(#trace.read({ kind = "order.store", n = 10 }).entries > 0, true, "the open's write in the record")
+end)
+
+test("group order: the open's write touches the order's key only: no plan saved, every group built with no changes, no Undo step", function()
+	reset()
+	local lines = { [702] = { groups = { 330, 331 }, veh = BUS }, [701] = { groups = { 332, 333 }, veh = BUS } }
+	local m = openWith(lines)
+	clearAlive(lines)
+	truthy(saveData[OKEY] ~= nil, "the order written")
+	eq(saveData[store.MOD_ID], nil, "the plan's key not written")
+	for _, g in ipairs(m.state.groups) do
+		eq(planMod.status(m.state, g), "built")
+		eq(table.concat(planMod.originDiff(m.state, g), ","), "")
+	end
+	eq(#m.history.undo, 0)
+	eq(planMod.canUndo(m.history), false)
+end)
+
+test("group order: of groups numbered 1, 2 and 3, the second's line gone: the other two are groups 1 and 2, the line's row swept", function()
+	reset()
+	local lines = { [903] = { groups = { 330, 331 }, veh = BUS }, [902] = { groups = { 332, 333 }, veh = BUS },
+		[901] = { groups = { 334, 335 }, veh = BUS } }
+	saveData[OKEY] = { v = "1", next = "4", lines = { ["903"] = "1", ["901"] = "2", ["902"] = "3" } }
+	local m = openWith(lines)
+	clearAlive(lines)
+	eq(firsts(m), "903,901,902")
+	lines[901] = nil
+	m = openWith(lines)
+	clearAlive(lines)
+	eq(firsts(m), "903,902")
+	eq(m.state.groups[1].id, 0, "group 1")
+	eq(m.state.groups[2].id, 1, "the third is group 2 now")
+	eq(m.orderStore.lines["901"], nil, "swept at the open")
+	eq(m.orderStore.nextNo, 4, "its number not given again")
+end)
+
+test("group order: a stop two lines stop at is coloured by the group placed first by the numbers", function()
+	reset()
+	-- 801 has the lower id, 802 the lower number; both stop at 330
+	local lines = { [801] = { groups = { 330, 331 }, veh = BUS }, [802] = { groups = { 330, 332 }, veh = BUS } }
+	saveData[OKEY] = { v = "1", next = "3", lines = { ["802"] = "1", ["801"] = "2" } }
+	local m = openWith(lines)
+	clearAlive(lines)
+	eq(firsts(m), "802,801")
+	local s = nil
+	for _, st in ipairs(m.state.stops) do
+		if st.entity == 330 then s = st end
+	end
+	truthy(s, "the shared stop")
+	eq(s.group, groupOf(m, 802).id, "the first group's")
+	truthy(s.alsoIn and s.alsoIn[groupOf(m, 801).id], "in the other too")
+end)
+
+test("group order: a build numbers its new groups in the order they were built; a rebuilt group keeps its number (a second line, a loop made out-and-back, a line made again); a group built later goes behind", function()
+	reset()
+	local lines = { [702] = { groups = { 330, 331 }, veh = BUS }, [701] = { groups = { 332, 333 }, veh = BUS } }
+	local m = openWith(lines)
+	eq(saveData[OKEY].next, "3")
+	local g701, g702 = groupOf(m, 701), groupOf(m, 702)
+	-- two new groups, B built first with a higher line id than A's later one
+	local ga = planMod.newGroupRecord(m.state, "p2p")
+	local gb = planMod.newGroupRecord(m.state, "p2p")
+	alive[990], alive[980] = true, true
+	model.storeOrder(m, { { group = gb.id, lines = { 990 } } })
+	eq(gb.orderNo, 3)
+	eq(saveData[OKEY].lines["990"], "3")
+	-- A, skipped at the first build, built now
+	model.storeOrder(m, { { group = ga.id, lines = { 980 } } })
+	eq(ga.orderNo, 4)
+	eq(saveData[OKEY].lines["980"], "4")
+	-- a build of several: numbered in the order of made
+	local gc = planMod.newGroupRecord(m.state, "p2p")
+	local gd = planMod.newGroupRecord(m.state, "p2p")
+	alive[970], alive[960] = true, true
+	model.storeOrder(m, { { group = gd.id, lines = { 970 } }, { group = gc.id, lines = { 960 } } })
+	eq(gd.orderNo, 5)
+	eq(gc.orderNo, 6)
+	-- a rebuilt group: its second line takes its number
+	alive[995] = true
+	model.storeOrder(m, { { group = g701.id, lines = { 701, 995 } } })
+	eq(g701.orderNo, 1)
+	eq(saveData[OKEY].lines["995"], "1")
+	eq(saveData[OKEY].next, "7", "no number given")
+	-- made out-and-back: the second line gone, the first keeps it
+	alive[995] = nil
+	model.storeOrder(m, { { group = g701.id, lines = { 701 } } })
+	eq(saveData[OKEY].lines["701"], "1")
+	eq(saveData[OKEY].lines["995"], nil, "the gone line swept at the write")
+	-- the line removed in the Line Manager and made again: the new line
+	-- takes the group's number, which the open gave it
+	alive[702] = nil
+	alive[996] = true
+	model.storeOrder(m, { { group = g702.id, lines = { 996 } } })
+	eq(g702.orderNo, 2)
+	eq(saveData[OKEY].lines["996"], "2")
+	eq(saveData[OKEY].lines["702"], nil)
+	-- opened again: the order the groups were made in, not their ids
+	local again = { [701] = lines[701], [996] = { groups = { 330, 331 }, veh = BUS },
+		[990] = { groups = { 334, 335 }, veh = BUS }, [980] = { groups = { 310, 311 }, veh = BUS },
+		[970] = { groups = { 312, 330 }, veh = BUS }, [960] = { groups = { 332, 334 }, veh = BUS } }
+	local m2 = openWith(again)
+	clearAlive(again)
+	eq(firsts(m2), "701,996,990,980,970,960")
+	-- nothing made: nothing written
+	local before = saveData[OKEY]
+	model.storeOrder(m2, {})
+	model.storeOrder(m2, nil)
+	truthy(saveData[OKEY] == before)
+end)
+
+test("group order: the planner's build numbers the line it made, kept at the next open; the e2e's state has orderStore and each group's orderNo", function()
+	reset()
+	freshBridge()
+	local m, g = uTown({ A, B, { x = 900, y = 0, name = "D" } }, "p2p")
+	for i, s in ipairs(m.state.stops) do s.phys, s.entity = true, 470 + i; alive[470 + i] = true end
+	g.veh = 0
+	local nextNo = m.orderStore.nextNo
+	sent = {}
+	model.build(m, build, function() end)
+	local gl = planMod.group(m.state, 0).lines
+	truthy(#gl > 0, "no line made")
+	eq(planMod.group(m.state, 0).orderNo, nextNo)
+	eq(saveData[OKEY].lines[tostring(gl[1])], tostring(nextNo))
+	local game = {}
+	for _, c in ipairs(sent) do
+		if c.kind == "create" then game[gl[1]] = { groups = c.line.seq } end
+	end
+	alive[gl[1]] = true
+	local again
+	withLines(game, function() again = assert(model.open(43)) end)
+	eq(planMod.group(again.state, 0).orderNo, nextNo)
+	again.tab = "lines"
+	bridge.setPlanner({ token = {}, m = again, town = 43, gameCtx = {}, refresh = function() end })
+	local ext = loadExt()
+	clock = clock + proto.HEARTBEAT + 1
+	frames(newCtx(), 1)
+	local s = assert(ext.commands.state.run({ town = 43 }, newCtx()))
+	eq(s.groups[1].orderNo, nextNo)
+	eq(s.orderStore.lines[tostring(gl[1])], nextNo)
+	eq(s.orderStore.read, true)
+	truthy(s.orderStore.next > nextNo)
+	alive[gl[1]] = nil
+end)
+
+test("group order: a build stopped after a line was made numbers that line", function()
+	reset()
+	local m, g = uTown({ A, B, { x = 900, y = 0, name = "D" } }, "loop")
+	for i, s in ipairs(m.state.stops) do s.phys, s.entity = true, 480 + i; alive[480 + i] = true end
+	g.veh = 0
+	local keepSend = api.cmd.sendCommand
+	local creates = 0
+	api.cmd.sendCommand = function(cmd, cb)
+		if cmd.kind == "create" then
+			creates = creates + 1
+			if creates == 2 then return cb({}, false, {}) end
+		end
+		return keepSend(cmd, cb)
+	end
+	sent = {}
+	local ok, err = pcall(model.build, m, build, function() end)
+	api.cmd.sendCommand = keepSend
+	truthy(ok, tostring(err))
+	local first = planMod.group(m.state, 0).lines[1]
+	truthy(first, "the first line made")
+	truthy(saveData[OKEY] and saveData[OKEY].lines[tostring(first)] ~= nil, "the made line numbered though the build stopped")
+	eq(planMod.group(m.state, 0).orderNo, tonumber(saveData[OKEY].lines[tostring(first)]))
 end)
 end)()
 
@@ -46811,7 +48741,7 @@ test("spec 11.36 css: the weight rows on the ground of base's window over the ma
 	eq(table.concat(css["ToggleButtonGroup!bhp-seg-route!" .. section.segClass(section.segWidth("route")) .. " ToggleButton"].minSize,
 		","), table.concat(st.minSize, ","))
 	eq(table.concat(route.padding, ","), table.concat(st.padding, ","))
-	-- regression (2026-12-12; the frame of 5b158db: 14 screen px left of the
+	-- regression (2026-12-12; measured on a frame of the game: 14 screen px left of the
 	-- word, 39 right): a group of words' word centred in its view and its view
 	-- in the button; the route bar's left gravity no longer on every TextView
 	-- in the bar (it hit the switch's words), only on the bar's own words
@@ -47302,7 +49232,7 @@ test("spec 11.36 lanes: a terminal that is not the hub: its station's lanes are 
 		real.LANE_SEARCHES = keepMax
 		eq(r.capped, nil)
 	end)
-	-- review: a group buses stop at with a train station in it: the train
+	-- a group buses stop at with a train station in it: the train
 	-- station (no bus lane) asks nothing; a platform on another entity's
 	-- network is no platform of the station; a mouth with no bus lane none
 	fakeEngine(function(asked, comps, CT, lane, node)
@@ -47337,7 +49267,7 @@ test("spec 11.36 lanes: a terminal that is not the hub: its station's lanes are 
 		s1.excluded, s2.excluded = true, true
 		model.reloadStreets(m)
 		eq(#calls[#calls].stations, 0)
-		-- review: the hub when buses stop at it comes first, then the
+		-- the hub when buses stop at it comes first, then the
 		-- terminals of the BHP groups, then the others
 		local s3 = m.state.stops[3]
 		s1.excluded, s2.excluded = nil, nil
@@ -47351,6 +49281,561 @@ test("spec 11.36 lanes: a terminal that is not the hub: its station's lanes are 
 		model.reloadStreets(m)
 		eq(table.concat(calls[#calls].stations, ","), "200,500,503,501")
 	end, { bhp = true })
+end)
+end)()
+
+------------------------------------------------------------------------
+-- the streets read again only when they changed (model.reloadStreets,
+-- model.sameStreets): a replace or a + with nothing laid keeps the ways
+------------------------------------------------------------------------
+;(function()
+local trace = require(P .. "trace.lua")
+-- the streets as a new read gives them: other tables, the same values
+local function copyStreets(list)
+	local out = {}
+	for i, e in ipairs(list) do
+		local c = {}
+		for k, v in pairs(e) do c[k] = v end
+		out[i] = c
+	end
+	return out
+end
+-- a built tram group whose consist needs the catenary (the base game finds
+-- its ways), every street of the town with track (electric: nothing to
+-- lay); fn(m, g, calls) with the lane reads counted from there
+local function wiredOut(track, fn)
+	local m, g, terms, byEntity = uturnGroup("tram")
+	local keep = { fakeRead.readLanes, fakeRead.year }
+	local calls = { lanes = 0 }
+	fakeRead.readLanes = function()
+		calls.lanes = calls.lanes + 1
+		return { entities = {}, failed = {}, searches = 0 }
+	end
+	fakeRead.year = function() return 1950 end
+	local ok, err = pcall(withVanilla, m, terms, byEntity, function()
+		for _, e in ipairs(m.snap.streets) do e.track = track end
+		model.indexStreets(m)
+		m.year = 1950
+		g.built, g.lines, g.veh = planMod.signature(m.state, g), { 9811 }, 1
+		alive[9811] = true
+		lineVehicles[9811] = { 98111 }
+		fakeTramVehicles[98111] = true
+		fakeVehicleModels[98111] = { 91 }
+		m.vlines, m.routes, m.track = {}, {}, nil
+		model.refreshLive(m)
+		m.consists.tram = { list = { { key = "90", models = { 90 }, label = "T", needsWire = true, price = 10 } },
+			chosen = "90", why = "user" }
+		fakeStreets = copyStreets(m.snap.streets)
+		model.reloadStreets(m, "test")
+		model.prepareWays(m)
+		calls.lanes = 0
+		fn(m, g, calls)
+	end)
+	fakeRead.readLanes, fakeRead.year = keep[1], keep[2]
+	fakeStreets, fakeDepots = nil, {}
+	if not ok then error(err, 0) end
+end
+local function fakeBuild(order, after)
+	return {
+		layAll = function(jobs, progress, done)
+			local j = jobs()
+			order[#order + 1] = "lay:" .. #j.lay
+			if after then
+				after(j)
+				j = jobs()
+			end
+			done({ want = j.want, total = 0, laid = 0, failed = {}, cost = 0, noWay = 0 })
+		end,
+		buyConsist = function(kind, line, row, i, x, y, done)
+			order[#order + 1] = "buy"
+			done(true, nil, { vehicle = 1 })
+		end,
+		replaceVehicle = function(v, row, done)
+			order[#order + 1] = "replace:" .. tostring(v)
+			done(true, nil, {})
+		end,
+		buyReason = build.buyReason,
+	}
+end
+-- what a read again drops, to compare before and after
+local function kept(m)
+	return { rev = m.streetsRev, reads = m.lanesStat and m.lanesStat.reads, vlines = m.vlines, other = m.otherVlines,
+		otherRev = m.otherWaysRev, vrev = m.vrev, cand = m.candRev, streets = m.snap.streets }
+end
+local function same(a, b, what)
+	for _, k in ipairs({ "rev", "reads", "vlines", "other", "otherRev", "vrev", "cand", "streets" }) do
+		eq(a[k], b[k], what .. ": " .. k)
+	end
+end
+
+test("streets kept: 入れ替え of a consist that needs the catenary with no street to lay reads no lanes and keeps the ways", function()
+	wiredOut("electric", function(m, g, calls)
+		truthy(next(m.vlines) ~= nil, "the ways asked")
+		m.otherVlines = { ["bus|1|2,3"] = { legs = {} } }
+		m.otherWaysRev = 7
+		local before = kept(m)
+		local reads = m.lanesStat.reads
+		fakeStreets = copyStreets(m.snap.streets)
+		local order = {}
+		truthy(model.replaceLine(m, fakeBuild(order), g.id, 1, function() end, nil))
+		eq(table.concat(order, " "), "lay:0 replace:98111", "the replace is sent")
+		eq(calls.lanes, 0, "no lane read")
+		eq(m.lanesStat.reads, reads)
+		same(before, kept(m), "after 入れ替え")
+		eq(model.isBusy(m), false)
+		-- the record: the read and that it was the same
+		local seen
+		for _, e in ipairs(trace.read({ n = 20, kind = "streets.reload" }).entries or {}) do
+			if e.data.why == "track" and not seen then seen = e end
+		end
+		truthy(seen, "a streets.reload entry of the track's jobs")
+		eq(seen.data.same, true)
+		eq(seen.data.streets, #m.snap.streets)
+		eq(seen.data.ifChanged, true)
+	end)
+end)
+
+test("streets kept: 1 編成増やす of a consist that needs the catenary with no street to lay reads no lanes and keeps the ways", function()
+	wiredOut("electric", function(m, g, calls)
+		local before = kept(m)
+		fakeStreets = copyStreets(m.snap.streets)
+		local order = {}
+		truthy(model.addConsist(m, fakeBuild(order), g.id, 1, function() end))
+		eq(table.concat(order, " "), "lay:0 buy", "bought")
+		eq(calls.lanes, 0, "no lane read")
+		same(before, kept(m), "after +")
+	end)
+end)
+
+test("streets kept: + and 入れ替え with the streets the same read no lanes there, also with a lane graph wanted and out of date (the next search of the ways reads it)", function()
+	for _, act in ipairs({ "add", "replace" }) do
+		wiredOut("electric", function(m, g, calls)
+			-- (as after the group's switch to カスタム since the last read: a
+			-- lane graph wanted, none of these streets read)
+			truthy(model.lanesWanted(m), "a lane graph wanted")
+			m.lanes, m.lanesTried = nil, nil
+			truthy(model.lanesStale(m), "and out of date")
+			fakeStreets = copyStreets(m.snap.streets)
+			trace.reset()
+			local order = {}
+			if act == "add" then
+				truthy(model.addConsist(m, fakeBuild(order), g.id, 1, function() end))
+			else
+				truthy(model.replaceLine(m, fakeBuild(order), g.id, 1, function() end, nil))
+			end
+			local reload
+			for _, e in ipairs(trace.read({ n = 50, kind = "streets.reload" }).entries or {}) do
+				if e.data.why == "track" then reload = e end
+			end
+			truthy(reload and reload.data.same == true, act .. ": the streets read and the same")
+			for _, e in ipairs(trace.read({ n = 50, kind = "lanes.read" }).entries or {}) do
+				truthy(e.data.why ~= "streets", act .. ": no lane read with the streets kept")
+			end
+		end)
+	end
+end)
+
+test("streets kept: another edge id, another track, another circle read: read again; without ifChanged always", function()
+	wiredOut("electric", function(m, g, calls)
+		local function again(change, force)
+			fakeStreets = copyStreets(m.snap.streets)
+			if change then change(fakeStreets) end
+			local before = kept(m)
+			local took = model.reloadStreets(m, "test", not force)
+			eq(took, true)
+			eq(m.streetsRev, before.rev + 1)
+			eq(m.lanesStat.reads, before.reads + 1)
+			truthy(m.vlines ~= before.vlines and next(m.vlines) == nil, "the ways dropped")
+			truthy(m.otherVlines ~= before.other, "the other lines' ways dropped")
+			eq(m.snap.streets, fakeStreets)
+		end
+		again(function(s) s[2].id = 99402 end)
+		again(function(s) s[1].track = "plain" end)
+		again(function(s) s[3].node1 = "elsewhere" end)
+		again(function(s) s[#s + 1] = { id = 99403, node0 = "A", node1 = "B", x0 = 0, y0 = 0, x1 = 1, y1 = 1 } end)
+		again(function(s) table.remove(s, 1) end)
+		again(nil, true)
+		-- the same: nothing taken (the order of a read is not looked at)
+		fakeStreets = copyStreets(m.snap.streets)
+		fakeStreets[1], fakeStreets[2] = fakeStreets[2], fakeStreets[1]
+		local before = kept(m)
+		eq(model.reloadStreets(m, "test", true), false)
+		same(before, kept(m), "the same streets")
+		-- the circles read: another one is read again
+		local areas = { { x = 0, y = 0, r = 700 } }
+		m.snap.streetAreas = { { x = 0, y = 0, r = 700 } }
+		local keepT = fakeRead.townStreets
+		fakeRead.townStreets = function() return copyStreets(m.snap.streets), areas end
+		eq(model.reloadStreets(m, "test", true), false, "the same circle")
+		areas = { { x = 0, y = 0, r = 700 }, { x = 900, y = 0, r = 300, depot = 1 } }
+		local okA, errA = pcall(function() eq(model.reloadStreets(m, "test", true), true, "a depot's circle more") end)
+		fakeRead.townStreets = keepT
+		truthy(okA, errA)
+		eq(#m.snap.streetAreas, 2)
+		-- pure: the values it is given
+		eq(model.sameStreets(nil, nil, {}, nil), false)
+		eq(model.sameStreets({}, nil, {}, nil), true)
+		eq(model.sameStreets({ { id = 1 } }, nil, { { id = 1, tram = true } }, nil), false)
+		eq(model.sameStreets({ { id = 1, tram = true } }, nil, { { id = 1 } }, nil), false)
+		eq(model.sameStreets({ { id = 1 }, { id = 1 } }, nil, { { id = 1 }, { id = 2 } }, nil), false, "an id twice")
+	end)
+end)
+
+test("streets read again: a build's track jobs read the streets again when they are the same, as the hub's station may have been rebuilt", function()
+	wiredOut("electric", function(m, g, calls)
+		local hub = model.hub(m)
+		for _, only in ipairs({ false, { gid = g.id } }) do
+			fakeStreets = copyStreets(m.snap.streets)
+			local before = kept(m)
+			model.trackJobs(m, hub and hub.group, only or nil)
+			eq(m.streetsRev, before.rev + 1, "read again")
+			eq(m.snap.streets, fakeStreets)
+			truthy(m.vlines ~= before.vlines, "the ways dropped")
+			local seen
+			for _, e in ipairs(trace.read({ n = 20, kind = "streets.reload" }).entries or {}) do
+				if e.data.why == "track" and not seen then seen = e end
+			end
+			truthy(seen, "a streets.reload entry of the track's jobs")
+			eq(seen.data.same, false); eq(seen.data.ifChanged, nil)
+		end
+	end)
+end)
+
+test("open times: the open's steps in window.open and the state; below OPEN_SLOW_MS no info line, past it one; the first draw once; live past LIVE_SLOW_MS one line", function()
+	reset()
+	local keep = { fakeRead.stopwatch, fakeRead.clockNow, fakeRead.log }
+	local logs, ms = {}, 10
+	local ui = require(P .. "ui.lua").get()
+	local function count(key)
+		local n = 0
+		for _, l in ipairs(logs) do
+			if l.key == key then
+				n = n + 1
+				eq(l.level, "info", key)
+			end
+		end
+		return n
+	end
+	local ok, err = pcall(function()
+		fakeRead.stopwatch = function() return function() return ms end end
+		local c = 0
+		fakeRead.clockNow = function() c = c + 0.004 return c end
+		fakeRead.log = function(key, msg, level, data) logs[#logs + 1] = { key = key, level = level, data = data } end
+		trace.reset()
+		local gc = fakeWindows()
+		ui.open(gc, 42)
+		local m = ui.current().opened.m
+		local t = m.openTimes
+		eq(t.snapMs, 10); eq(t.openMs, 10); eq(t.rotateMs, 10); eq(t.liveMs, 10); eq(t.totalMs, 30)
+		local e = trace.read({ kind = "window.open", n = 1 }).entries[1]
+		eq(e.data.snapMs, 10); eq(e.data.openMs, 10); eq(e.data.liveMs, 10); eq(e.data.totalMs, 30)
+		eq(count("openslow"), 0, "below the open's threshold")
+		eq(count("liveslow"), 0, "below the live read's threshold")
+		eq(m.liveMs, 10)
+		-- the first draw: the window's body and the map's, once
+		eq(m.firstDraw, nil, "not drawn yet")
+		react.render(ui.Window({}))
+		local fd = m.firstDraw
+		truthy(type(fd) == "table" and type(fd.ms) == "number" and fd.ms > 0, "the first draw's ms")
+		truthy(type(fd.mapMs) == "number" and fd.mapMs > 0, "the map's first draw")
+		eq(fd.plannerMs, m.plannerMs)
+		react.render(ui.Window({}))
+		eq(m.firstDraw, fd, "a later draw keeps the first")
+		model.timedLive(m)
+		model.timedLive(m)
+		local draws = trace.read({ kind = "window.draw", n = 5 }).entries
+		eq(#draws, 1, "one window.draw entry")
+		eq(draws[1].data.ms, fd.ms); eq(draws[1].data.mapMs, fd.mapMs)
+		-- slow: one info line each, the live one counted on its entry
+		ms = 300
+		model.timedLive(m)
+		eq(count("liveslow"), 1)
+		eq(logs[#logs].data.ms, 300)
+		ui.open(gc, 42)
+		eq(count("openslow"), 1, "the open past 500 ms")
+		local slow
+		for _, l in ipairs(logs) do if l.key == "openslow" then slow = l end end
+		eq(slow.data.totalMs, 900); eq(slow.data.snapMs, 300)
+		-- the real read.log: an info line is not printed with the setting off
+		local real = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
+		local keepDP = debugPrint
+		local printed = {}
+		debugPrint = function(l) printed[#printed + 1] = l end
+		local okP, errP = pcall(function()
+			trace.setEcho(false)
+			fakeRead.log = real.log
+			model.openTimes(m, { openMs = 600 })
+			ms = 300
+			model.timedLive(m)
+			eq(#printed, 0, "no line with the setting off: " .. table.concat(printed, " | "))
+			local keys = {}
+			for _, e in ipairs(trace.read({ n = 20, kind = "log" }).entries or {}) do keys[e.data.key] = e.data.level end
+			eq(keys.openslow, "info", "in the record"); eq(keys.liveslow, "info")
+		end)
+		debugPrint = keepDP
+		truthy(okP, errP)
+		eq(model.openTimes(nil, { openMs = 1 }).totalMs, 1, "no model: the times all the same")
+		ui.close()
+	end)
+	fakeRead.stopwatch, fakeRead.clockNow, fakeRead.log = keep[1], keep[2], keep[3]
+	if not ok then error(err, 0) end
+end)
+
+test("open times, steps: model.open's steps on one clock in window.open and the state, their sum the openMs (no rest); the live read's steps and groups only past LIVE_SLOW_MS; the info lines name the slowest steps", function()
+	reset()
+	local keep = { fakeRead.stopwatch, fakeRead.log, fakeRead.snapshot, fakeRead.residents, fakeRead.year }
+	local logs = {}
+	-- one made-up clock: time moves only in the reads below, so each step
+	-- holds exactly what its reads took
+	local T = 0
+	local ui = require(P .. "ui.lua").get()
+	local ok, err = pcall(function()
+		fakeRead.stopwatch = function()
+			local t0 = T
+			return function() return T - t0 end
+		end
+		fakeRead.log = function(key, msg, level, data) logs[#logs + 1] = { key = key, msg = msg, level = level, data = data } end
+		local snap = keep[3]
+		fakeRead.snapshot = function(t) T = T + 100 return snap(t) end
+		fakeRead.residents = function() T = T + 30 return nil, "none" end
+		local yearMs = 5
+		fakeRead.year = function() T = T + yearMs return 1950 end
+		trace.reset()
+		local gc = fakeWindows()
+		ui.open(gc, 42)
+		local m = ui.current().opened.m
+		local t = m.openTimes
+		truthy(type(t.steps) == "table", "the steps")
+		eq(t.steps.snapshot, 100); eq(t.steps.residents, 30); eq(t.snapMs, 100)
+		-- (the year at open: among the other reads of the town)
+		eq(t.steps.reads, 5)
+		local sum = 0
+		for _, v in pairs(t.steps) do sum = sum + v end
+		eq(t.openMs, 135); eq(t.stepsMs, 135); near(sum, t.openMs, 1e-9, "the steps sum to the open")
+		eq(t.restMs, 0, "nothing outside a step")
+		for _, name in ipairs({ "town", "candidates", "options", "roads", "router", "pathProbe", "plan", "stores", "groups", "optionsAgain",
+			"consists", "reapply", "lanes", "ways", "view", "save" }) do
+			eq(t.steps[name], 0, "a step " .. name)
+		end
+		-- (the base game's search off here: no search of the ways, no steps
+		-- of it; a search's steps: the reuse tests below)
+		eq(t.ways, nil)
+		eq(t.live, nil, "a live read below LIVE_SLOW_MS: no steps of it")
+		local e = trace.read({ kind = "window.open", n = 1 }).entries[1]
+		eq(e.data.steps.snapshot, 100); eq(e.data.steps.residents, 30); eq(e.data.restMs, 0); eq(e.data.stepsMs, 135)
+		eq(e.data.live, nil)
+		for _, l in ipairs(logs) do
+			truthy(l.key ~= "openslow" and l.key ~= "liveslow", "no info line below the thresholds: " .. tostring(l.key))
+		end
+		-- the state through the bridge has the times (they were left out of
+		-- it before); the bridge has the planner once it is drawn
+		react.render(ui.Window({}))
+		truthy(bridge.planner and bridge.planner.m == m, "the bridge's planner is this one")
+		local st = proto.state({ ui = bridge.snapshot() })
+		truthy(type(st.map) == "table", "the map")
+		truthy(type(st.map.openTimes) == "table", "map.openTimes in the state")
+		eq(st.map.openTimes.steps.snapshot, 100); eq(st.map.openTimes.totalMs, t.totalMs)
+		eq(st.map.liveMs, m.liveMs); truthy(type(st.map.liveSteps) == "table", "map.liveSteps")
+		truthy(type(st.map.firstDraw) == "table" and st.map.firstDraw.ms == m.firstDraw.ms, "map.firstDraw in the state")
+		-- slow: the open past OPEN_SLOW_MS, its live read past
+		-- LIVE_SLOW_MS (the year is read at its head)
+		yearMs = 300
+		logs = {}
+		ui.open(gc, 42)
+		m = ui.current().opened.m
+		t = m.openTimes
+		eq(t.steps.reads, 300)
+		truthy(type(t.live) == "table" and t.live.consists == 300, "the live read's steps")
+		local slow, live
+		for _, l in ipairs(logs) do
+			if l.key == "openslow" then slow = l end
+			if l.key == "liveslow" then live = l end
+		end
+		truthy(slow, "one openslow line")
+		truthy(slow.msg:find("model: reads 300, snapshot 100", 1, true), slow.msg)
+		truthy(slow.msg:find("live: consists 300", 1, true), slow.msg)
+		eq(slow.data.steps.snapshot, 100); eq(slow.data.restMs, 0)
+		truthy(live and live.data.steps and live.data.steps.consists == 300, "the liveslow line's steps")
+		e = trace.read({ kind = "window.open", n = 1 }).entries[1]
+		eq(e.data.live.consists, 300)
+		ui.close()
+	end)
+	fakeRead.stopwatch, fakeRead.log, fakeRead.snapshot, fakeRead.residents, fakeRead.year =
+		keep[1], keep[2], keep[3], keep[4], keep[5]
+	if not ok then error(err, 0) end
+end)
+
+test("live read steps: each built group's reads summed by what is read, each group's whole; the liveslow line names the slowest group", function()
+	reset()
+	local keep = { fakeRead.stopwatch, fakeRead.log, fakeRead.lineVehicles }
+	local logs = {}
+	local T = 0
+	local bus = { bus = 1, tram = 0, other = 0 }
+	local ok, err = pcall(withLines, { [801] = { groups = { 50, 51 }, veh = bus }, [802] = { groups = { 50, 52 }, veh = bus } }, function()
+		local m = assert(model.open(42))
+		truthy(#m.state.groups >= 2, "two groups read")
+		for _, g in ipairs(m.state.groups) do g.built = g.built or planMod.signature(m.state, g) end
+		fakeRead.stopwatch = function()
+			local t0 = T
+			return function() return T - t0 end
+		end
+		fakeRead.log = function(key, msg, level, data) logs[#logs + 1] = { key = key, msg = msg, level = level, data = data } end
+		local lv = keep[3]
+		-- line 802's vehicles 250 ms, 801's 20
+		fakeRead.lineVehicles = function(line, life)
+			T = T + (line == 802 and 250 or 20)
+			return lv(line, life)
+		end
+		local _, ms = model.timedLive(m)
+		local lt = m.liveTimes
+		eq(lt.steps.vehicles, 270, "the vehicles of both groups")
+		local slowG, fastG
+		for _, g in ipairs(m.state.groups) do
+			if g.lines and g.lines[1] == 802 then slowG = g end
+			if g.lines and g.lines[1] == 801 then fastG = g end
+		end
+		truthy(slowG and fastG, "both groups")
+		eq(lt.groups[slowG.id], 250); eq(lt.groups[fastG.id], 20)
+		eq(ms, 270)
+		local live
+		for _, l in ipairs(logs) do if l.key == "liveslow" then live = l end end
+		truthy(live, "the liveslow line")
+		eq(live.data.slowest, tostring(slowG.id) .. ":250," .. tostring(fastG.id) .. ":20")
+		truthy(live.msg:find("vehicles 270", 1, true), live.msg)
+		-- below LIVE_SLOW_MS: no line
+		logs = {}
+		fakeRead.lineVehicles = lv
+		model.timedLive(m)
+		for _, l in ipairs(logs) do truthy(l.key ~= "liveslow", "no liveslow below the threshold") end
+	end, { { entity = 50, x = 100, y = 100 }, { entity = 51, x = 300, y = 100 }, { entity = 52, x = 100, y = 300 } })
+	fakeRead.stopwatch, fakeRead.log, fakeRead.lineVehicles = keep[1], keep[2], keep[3]
+	if not ok then error(err, 0) end
+end)
+
+test("other lines: only those that may be drawn on the town's map are searched: a stop of the town's or near a circle read, or a leg crossing one; the rest counted outside", function()
+	reset()
+	local m = assert(model.open(42))
+	m.tab, m.vanillaOn = "lines", true
+	-- the town's circle read (475, 475, 900 m), and a hub's off it
+	m.snap.streetAreas = { { x = 475, y = 475, r = 900 }, { x = 4000, y = -3000, r = 300, hub = 1 } }
+	m.snap.townGroups = { [9101] = true }
+	local bus = { bus = 1, tram = 0, other = 0 }
+	local function line(name, list)
+		local pts, groups = {}, {}
+		for i, q in ipairs(list) do
+			groups[i] = q[1]
+			pts[#pts + 1] = q[2] and { x = q[2], y = q[3], group = q[1] } or nil
+		end
+		return { name = name, groups = groups, veh = bus, points = pts }
+	end
+	m.snap.lines = {
+		-- elsewhere: both stops far, the straight line far
+		[901] = line("far", { { 9001, 9000, 9000 }, { 9002, 12000, 9000 } }),
+		-- one stop of the town's (300), the other far
+		[902] = line("old stop", { { 300, 900, 900 }, { 9003, 12000, 900 } }),
+		-- both stops far, the straight line between them across the town
+		[903] = line("through", { { 9004, -5000, 475 }, { 9005, 6000, 475 } }),
+		-- a stop just past the circle, within OTHER_REACH (its leg 200 m,
+		-- away from the circle: a share of that more)
+		[904] = line("edge", { { 9006, 475 + 900 + model.OTHER_REACH - 10, 475 },
+			{ 9007, 475 + 900 + model.OTHER_REACH - 10, 475 + 200 } }),
+		-- a stop near the hub's circle
+		[905] = line("hub", { { 9008, 4100, -3000 }, { 9009, 15000, -15000 } }),
+		-- a town's station group with no place read
+		[906] = line("unplaced", { { 9101 }, { 9010, 20000, 20000 } }),
+		-- no place read at all, not the town's
+		[907] = line("nowhere", { { 9011 }, { 9012 } }),
+		-- a train line is no candidate
+		[908] = { name = "train", groups = { 9013, 9014 }, veh = { bus = 0, tram = 0, other = 1 },
+			points = { { x = 0, y = 0, group = 9013 }, { x = 100, y = 0, group = 9014 } } },
+	}
+	local keep = model.searchLine
+	local asked = {}
+	model.searchLine = function(mode, groups, n, l)
+		asked[#asked + 1] = l
+		return { legs = {} }
+	end
+	local ok, err = pcall(function()
+		local list, counts = model.otherLines(m)
+		local names = {}
+		for _, o in ipairs(list) do names[#names + 1] = o.info.name end
+		eq(table.concat(names, ","), "old stop,through,edge,hub,unplaced")
+		eq(counts.candidates, 7); eq(counts.outside, 2)
+		eq(model.prepareOtherWays(m), true)
+		table.sort(asked)
+		eq(table.concat(asked, ","), "902,903,904,905,906", "the far lines are not searched")
+		eq(m.otherWays.candidates, 7); eq(m.otherWays.outside, 2); eq(m.otherWays.lines, 5)
+		local e = trace.read({ kind = "otherways", n = 1 }).entries[1]
+		eq(e.data.outside, 2); eq(e.data.candidates, 7); eq(e.data.asked, 5)
+		-- just past the reach: outside
+		local past = 475 + 900 + model.OTHER_REACH + 200 * model.OTHER_REACH_SHARE + 10
+		m.snap.lines[904] = line("edge", { { 9006, past, 475 }, { 9007, past, 475 + 200 } })
+		local _, c2 = model.otherLines(m)
+		eq(c2.outside, 3)
+		-- no circles read: every line, as before
+		m.snap.streetAreas = nil
+		local all, c3 = model.otherLines(m)
+		eq(#all, 7); eq(c3.outside, 0)
+		-- nil and empty
+		local none, c4 = model.otherLines(nil)
+		eq(#none, 0); eq(c4.candidates, 0)
+		m.snap.streetAreas, m.snap.lines = {}, {}
+		eq(#model.otherLines(m), 0)
+	end)
+	model.searchLine = keep
+	if not ok then error(err, 0) end
+end)
+
+test("other lines: a long leg between two stops far off the circle is searched when its straight line comes within its reach, a short one as far off is not", function()
+	reset()
+	local m = assert(model.open(42))
+	m.tab, m.vanillaOn = "lines", true
+	m.snap.streetAreas = { { x = 0, y = 0, r = 1000 } }
+	m.snap.townGroups = {}
+	m.snap.stops = {}
+	local bus = { bus = 1, tram = 0, other = 0 }
+	local function line(name, a, b)
+		return { name = name, groups = { a[1], b[1] }, veh = bus,
+			points = { { x = a[2], y = a[3], group = a[1] }, { x = b[2], y = b[3], group = b[1] } } }
+	end
+	-- both straight lines pass 1000 m past the circle, more than OTHER_REACH
+	local d = 1000 + 1000
+	truthy(1000 > model.OTHER_REACH and 1000 <= model.OTHER_REACH + 4000 * model.OTHER_REACH_SHARE,
+		"the long leg's reach takes in 1000 m, OTHER_REACH alone not")
+	truthy(1000 > model.OTHER_REACH + 400 * model.OTHER_REACH_SHARE, "the short leg's does not")
+	m.snap.lines = {
+		-- 4000 m from one stop to the other
+		[911] = line("long", { 9201, -2000, d }, { 9202, 2000, d }),
+		-- 400 m
+		[912] = line("short", { 9203, -200, d }, { 9204, 200, d }),
+	}
+	local list, counts = model.otherLines(m)
+	eq(#list, 1); eq(list[1].info.name, "long")
+	eq(counts.candidates, 2); eq(counts.outside, 1)
+end)
+
+test("streets kept: + whose catenary is put up reads the streets again after it (they changed)", function()
+	wiredOut("plain", function(m, g, calls)
+		local before = kept(m)
+		fakeStreets = copyStreets(m.snap.streets)
+		local order = {}
+		local laid
+		truthy(model.addConsist(m, fakeBuild(order, function(j)
+			-- the game took the catenary on the first street to lay: its
+			-- street is a new edge with it
+			truthy(#j.lay > 0, "something to lay")
+			laid = j.lay[1].id
+			eq(m.streetsRev, before.rev, "the first jobs: the same streets")
+			fakeStreets = copyStreets(m.snap.streets)
+			for _, e in ipairs(fakeStreets) do
+				if e.id == laid then e.id, e.track = 99500, "electric" end
+			end
+		end), g.id, 1, function() end))
+		truthy(laid ~= nil)
+		eq(m.streetsRev, before.rev + 1, "read again after the laying")
+		eq(calls.lanes, 1)
+		truthy(m.streetById[99500] ~= nil and m.streetById[laid] == nil, "the new edge")
+	end)
 end)
 end)()
 
@@ -47779,7 +50264,7 @@ test("spec 11.36 hub: a group that does not stop at the hub keeps out of it; a h
 			local legs = legsOf(m, g.id)
 			eq(legs[3].source, "bhp"); eq(legs[3].bhpMiss, nil); eq(legs[3].hubTerminal, nil)
 			eq(legs[1].bhpMiss, true); eq(legs[1].missWhy, "noWay")
-			-- regression (review of stage 6): with no pair the leg after the
+			-- with no pair the leg after the
 			-- hub's is not searched again from the hub: B -> A on its street
 			eq(legs[2].source, "bhp"); eq(legs[2].bhpMiss, nil)
 			local hub = model.groupHub(m, g)
@@ -48624,7 +51109,7 @@ test("spec 11.36 map: a Vanilla group and a built tram group without the mark ke
 				end
 				eq(table.concat(legs[1].edges, ","), "6700,6701,6705", mode .. ": the game's straight way")
 				-- no order table; the game line's waypoints still count for
-				-- its one-way streets (the review of stage 7)
+				-- its one-way streets
 				eq(m.bhpOrder and m.bhpOrder[g.id], nil, mode .. ": no order table")
 				eq(assert(dump.paths(m, { group = g.id })).groups[1].orderBy, nil)
 				m.streetById[6706].dir = 1
@@ -49061,7 +51546,7 @@ test("BHP-115: a group built in this window has its line's order as when the pla
 	truthy(model.join(m, "n5"))
 	eq(order(m):gsub("n5,?", ""), "n4,n3,n2,n1")
 
-	-- excluded, then built without it (the review of 3e813cd): put back, it
+	-- excluded, then built without it: put back, it
 	-- goes into the line like a stop joined
 	local function without4()
 		local x = world(true)
@@ -49751,12 +52236,12 @@ test("BHP-115: a stop joined to a built line of BHP's own ways: its place by BHP
 	eq(model.settleInsert({ insertPending = io.stdout }), false)
 end)
 
--- the review of 4956453 (必須 1): a BHP group whose costs cannot be worked
+-- a BHP group whose costs cannot be worked
 -- out (no lane graph: bhpContext gives none) got no route.order after the
 -- press, and the press stayed: the table with no costs did not change the
 -- ways' key, so the order the window worked out while it was to come (not
 -- recorded) was kept
-test("BHP-113 review: with no lane graph, the press of 「おすすめの順に並べ直す」 is recorded once and used up (from a hand order; and after an edit)", function()
+test("BHP-113: with no lane graph, the press of 「おすすめの順に並べ直す」 is recorded once and used up (from a hand order; and after an edit)", function()
 	local function entries() return trace.read({ kind = "route.order" }).entries end
 	local keepCtx = model.bhpContext
 	model.bhpContext = function(mm, gg) return { route = planMod.routeUsed(gg) } end
@@ -49804,10 +52289,10 @@ test("BHP-113 review: with no lane graph, the press of 「おすすめの順に�
 	if not ok then error(err, 0) end
 end)
 
--- the review of 4956453 (任意 2): with the base game's search off,
+-- with the base game's search off,
 -- prepareWays works no costs out: the order by the metres is the last, and
 -- recorded
-test("BHP-113 review: with the base game's search off, a BHP group's order is not pending and the press is recorded", function()
+test("BHP-113: with the base game's search off, a BHP group's order is not pending and the press is recorded", function()
 	local m, g = ladderGroup({ "A", "B", "C" }, { kind = "loop1", noHub = false, hub = { kind = "stop", id = "n1" } })
 	local function entries() return trace.read({ kind = "route.order" }).entries end
 	trace.reset()
@@ -50307,7 +52792,7 @@ do
 		end)
 	end)
 
-	test("review 11.49, must 1: a group back from BHP to Vanilla (its waypoints cleared) still gets BHP's platforms with round", function()
+	test("a group back from BHP to Vanilla (its waypoints cleared) still gets BHP's platforms with round", function()
 		local m, g, terms, byEntity = gridGroup("loop1", { "A", "B", "C" })
 		local platforms = require(P .. "platforms.lua")
 		local was = platforms.choice()
@@ -50478,7 +52963,7 @@ do
 		truthy(#calls >= 2, "asked for the lines: " .. #calls)
 		eq(calls[1].touched, true, "the plan's stops placed in this build")
 		eq(calls[1].order, true); eq(calls[1].hub, true)
-		-- (the review of stage 10: a line before it that is no BHP line
+		-- a line before it that is no BHP line
 		-- does not take the BHP line's reading of the streets again)
 		eq(calls[2].touched, true, "the first BHP line after a Vanilla one")
 		for i = 3, #calls do eq(calls[i].touched, false, "line " .. i) end
@@ -52268,6 +54753,608 @@ do
 
 end
 
+------------------------------------------------------------------------
+-- BHP-126: a カスタム group's ways kept over opens of the planner
+------------------------------------------------------------------------
+
+-- v as one text, keys sorted, without what differs between two searches
+-- of the same ways (their ms) and the marks of a kept answer
+local KEPT_SKIP = { ms = true, kept = true, serial = true, token = true, legMs = true, dpMs = true }
+local function keptText(v, depth)
+	depth = depth or 0
+	if type(v) ~= "table" then return tostring(v) end
+	if depth > 12 then return "{...}" end
+	local keys = {}
+	for k in pairs(v) do if not KEPT_SKIP[k] then keys[#keys + 1] = k end end
+	table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+	local parts = {}
+	for _, k in ipairs(keys) do parts[#parts + 1] = tostring(k) .. "=" .. keptText(v[k], depth + 1) end
+	return "{" .. table.concat(parts, ",") .. "}"
+end
+
+-- What the window draws and builds of g: the map's ways, the e2e's
+-- paths, the waypoints the build sends
+local function keptDrawn(m, g)
+	local info = model.routeInfo(m, g)
+	local paths = dump.paths(m, { group = g.id })
+	local wps = model.bhpWaypoints(m, g)
+	local lines = {}
+	for k, legs in ipairs(wps and wps.lines or {}) do
+		local l = {}
+		for i, leg in ipairs(legs) do l[i] = streetsOf(leg.waypoints) end
+		lines[k] = table.concat(l, "/")
+	end
+	return keptText(info.ways) .. "#" .. keptText(paths and paths.groups) .. "#" .. table.concat(lines, ";")
+end
+
+-- Town 47 with the grid group of A, B, C saved as カスタム (its stops in
+-- the town's snapshot), opened by fn(open, ctl) with searchBhp counted:
+-- open() opens the town again (the model), ctl = { n (searchBhp's calls),
+-- streets (the snapshot's streets: change them for the next open), stops,
+-- state (the saved plan: change it, then ctl.save()) }
+local function withKeptTown(fn, names, kind)
+	local m0, g0, terms, byEntity = gridGroup(kind or "loop1", names or { "A", "B", "C" })
+	local stops = {}
+	for _, s0 in ipairs(m0.state.stops) do
+		stops[#stops + 1] = { id = "g" .. s0.entity, entity = s0.entity, x = s0.x, y = s0.y, name = s0.name }
+	end
+	local ctl = { n = 0, streets = gridTown().streets }
+	local keepSnap, keepSearch = fakeRead.snapshot, model.searchBhp
+	fakeRead.snapshot = function(t)
+		if type(t) ~= "number" or t < 47 or t > 52 then return keepSnap(t) end
+		local snap = gridTown()
+		snap.town = t
+		snap.streets = {}
+		for i, e in ipairs(ctl.streets) do
+			local c = {}
+			for k, v in pairs(e) do c[k] = v end
+			snap.streets[i] = c
+		end
+		snap.stops = {}
+		for i, st in ipairs(stops) do snap.stops[i] = { id = st.id, entity = st.entity, x = st.x, y = st.y, name = st.name } end
+		return snap
+	end
+	model.searchBhp = function(...)
+		ctl.n = ctl.n + 1
+		return keepSearch(...)
+	end
+	local ok, err = pcall(withVanilla, m0, terms, byEntity, function()
+		withLaneRead(function() return laneRead(ctl.streets, terms) end, function(logs, reads)
+			truthy(controls.setRoute(m0, g0.id, "mode", "bhp"))
+			model.save(m0)
+			-- (the setup's own search kept nothing for the opens below)
+			model.forgetWays()
+			ctl.n = 0
+			ctl.logs, ctl.reads = logs, reads
+			function ctl.save(state, town) store.save(town or 47, state) end
+			fn(function(town) return assert(model.open(town or 47)) end, ctl)
+		end)
+	end)
+	fakeRead.snapshot, model.searchBhp = keepSnap, keepSearch
+	if not ok then error(err, 0) end
+end
+
+local function reuseEntries() return trace.read({ kind = "ways.reuse" }).entries end
+
+test("BHP-126 kept ways: a カスタム group opened again on the same streets and plan is not searched again, and draws and builds the same", function()
+	withKeptTown(function(open, ctl)
+		local m1 = open()
+		local g1 = m1.state.groups[1]
+		truthy(model.ownWays(m1, g1), "its ways are BHP's")
+		truthy(ctl.n > 0, "searched at the first open")
+		local first, drawn = ctl.n, keptDrawn(m1, g1)
+		local e = reuseEntries()[1]
+		truthy(e, "a ways.reuse entry")
+		eq(e.data.lines, 0); eq(e.data.searchedLines, 1); eq(e.data.kept, 1); eq(e.data.why, "none")
+		trace.reset()
+		local m2 = open()
+		local g2 = m2.state.groups[1]
+		eq(ctl.n, first, "not searched again")
+		eq(keptDrawn(m2, g2), drawn, "the same ways drawn and built")
+		e = reuseEntries()[1]
+		eq(e.data.lines, 1); eq(e.data.groups, 1); eq(e.data.searchedLines, 0); eq(e.data.why, nil)
+		eq(e.data.legs, 3)
+		-- searched again by hand: the same as the kept
+		model.forgetWays()
+		local m3 = open()
+		eq(ctl.n, first + 1, "searched with nothing kept")
+		eq(keptDrawn(m3, m3.state.groups[1]), drawn, "the search again draws the same")
+		-- (the open's search of the ways, its steps)
+		truthy(type(m3.openWaysTimes) == "table" and m3.openWaysTimes.steps ~= nil, "the ways' steps")
+	end)
+end)
+
+test("BHP-126 kept ways: a street changed, the stops' order, the weights, the vehicle, the residents weighed: searched again; the residents not weighed: kept", function()
+	withKeptTown(function(open, ctl)
+		local m1 = open()
+		local n = ctl.n
+		truthy(n > 0)
+		local function again(what, why)
+			trace.reset()
+			local m = open()
+			truthy(ctl.n > n, what .. ": searched again")
+			n = ctl.n
+			local e = reuseEntries()[1]
+			truthy(e, what .. ": the entry")
+			if why then eq(e.data.why, why, what) end
+			return m
+		end
+		-- a street's fields: another track
+		ctl.streets[3].track = "plain"
+		again("a street", "streets")
+		local m = open()
+		eq(ctl.n, n, "the same street again: kept")
+		-- the stops of the line: one taken out of the plan (a hand order
+		-- is not kept by an unbuilt group's reopen, so the stops it runs
+		-- through are changed instead)
+		local st = m.state
+		local g = st.groups[1]
+		local was = keptDrawn(m, g)
+		planMod.stop(st, "n3").excluded = true
+		ctl.save(st)
+		local mo = again("the stops")
+		truthy(keptDrawn(mo, mo.state.groups[1]) ~= was, "another way drawn")
+		planMod.stop(mo.state, "n3").excluded = nil
+		ctl.save(mo.state)
+		m = open()
+		eq(keptDrawn(m, m.state.groups[1]), was, "the stop back: the same ways")
+		n = ctl.n
+		-- the weights
+		m = open()
+		eq(ctl.n, n, "kept")
+		truthy(controls.setRoute(m, m.state.groups[1].id, "turn", 3))
+		ctl.save(m.state)
+		again("the weights")
+		-- the residents by street, weighed (homes 中 by default)
+		m = open()
+		eq(ctl.n, n, "kept")
+		local keepRes = fakeRead.residents
+		local okR, errR = pcall(function()
+			local snapB = fakeRead.snapshot
+			fakeRead.snapshot = function(t)
+				local s0 = snapB(t)
+				if t == 47 then
+					s0.buildings = { { entity = 7401, x = 100, y = 410, cap = 40, use = "R", level = 1 } }
+				end
+				return s0
+			end
+			local okB, errB = pcall(function()
+				local mm = again("the residents weighed", nil)
+				eq(reuseEntries()[1].data.homes, "homes")
+				-- not weighed: kept whatever the residents
+				truthy(controls.setRoute(mm, mm.state.groups[1].id, "homes", 0))
+				ctl.save(mm.state)
+				again("the homes weight 0")
+				fakeRead.snapshot = snapB
+				open()
+				eq(ctl.n, n, "the residents back, not weighed: kept")
+			end)
+			fakeRead.snapshot = snapB
+			truthy(okB, errB)
+		end)
+		fakeRead.residents = keepRes
+		truthy(okR, errR)
+		-- the vehicle: the group runs trams
+		m = open()
+		eq(ctl.n, n, "kept")
+		-- (this made-up town has no trams to keep a tram group at a reopen:
+		-- the group made one in the window opened, its ways dropped, so
+		-- only what is kept could save it the search)
+		local gt = m.state.groups[1]
+		gt.mode = "tram"
+		m.vlines = {}
+		model.prepareWays(m)
+		eq(planMod.mode(gt), "tram")
+		truthy(ctl.n > n, "trams: searched again")
+		-- and the bus group again: kept
+		n = ctl.n
+		gt.mode = nil
+		m.vlines = {}
+		model.prepareWays(m)
+		eq(ctl.n, n, "the bus group's kept ways")
+	end)
+end)
+
+test("BHP-126 kept ways: a stop's nodes changed (its platforms rebuilt), the consist's top speed changed: searched again", function()
+	withKeptTown(function(open, ctl)
+		local m = open()
+		local n = ctl.n
+		local keepN = fakeRead.stopNodes
+		local okS, errS = pcall(function()
+			-- (a stop that is not the group's first, so only its own part of
+			-- the key tells)
+			local ent = planMod.stop(m.state, "n3").entity
+			fakeRead.stopNodes = function(group)
+				local out = keepN(group)
+				if group == ent then out[#out + 1] = { entity = group, index = 7 } end
+				return out
+			end
+			open()
+			truthy(ctl.n > n, "a stop's nodes: searched again")
+		end)
+		fakeRead.stopNodes = keepN
+		truthy(okS, errS)
+		n = ctl.n
+		m = open()
+		eq(ctl.n, n, "the nodes back: kept")
+		local keepS = model.bhpMaxSpeed
+		model.bhpMaxSpeed = function() return 12.5 end
+		m.vlines = {}
+		local okV, errV = pcall(model.prepareWays, m)
+		model.bhpMaxSpeed = keepS
+		truthy(okV, errV)
+		truthy(ctl.n > n, "another top speed: searched again")
+	end)
+end)
+
+test("BHP-126 kept ways: at most KEPT_LINES answers a town, then those kept are dropped and kept anew", function()
+	local e = { lines = {} }
+	local vl = { legs = { { source = "bhp" } } }
+	local keepK = model.KEPT_LINES
+	model.KEPT_LINES = 3
+	local ok, err = pcall(function()
+		for i = 1, 3 do truthy(model.keepLine(e, "k" .. i, false, vl)) end
+		truthy(model.keepLine(e, "k1", false, vl), "the same key again counts once")
+		truthy(model.keptLine(e, "k1") and model.keptLine(e, "k3"), "three kept")
+		truthy(model.keepLine(e, "k4", false, vl))
+		eq(model.keptLine(e, "k1"), nil, "past the cap: dropped")
+		truthy(model.keptLine(e, "k4"), "and the new one kept")
+	end)
+	model.KEPT_LINES = keepK
+	truthy(ok, err)
+end)
+
+test("BHP-126 kept ways: a lane of the read changed (a station's, not in the streets): searched again", function()
+	withKeptTown(function(open, ctl)
+		open()
+		local n = ctl.n
+		local keep = fakeRead.readLanes
+		local okL, errL = pcall(function()
+			fakeRead.readLanes = function(req)
+				local r = keep(req)
+				local ent = r.entities[1]
+				ent.lanes[1].speed = (ent.lanes[1].speed or 10) + 1
+				return r
+			end
+			trace.reset()
+			open()
+			truthy(ctl.n > n, "searched again")
+			eq(reuseEntries()[1].data.why, "lanes")
+		end)
+		fakeRead.readLanes = keep
+		truthy(okL, errL)
+	end)
+end)
+
+test("BHP-126 kept ways: another town's plan does not take this town's ways, and does not drop them", function()
+	withKeptTown(function(open, ctl)
+		local m1 = open(47)
+		local n = ctl.n
+		local drawn = keptDrawn(m1, m1.state.groups[1])
+		-- the same plan on town 48, its streets and stops the same
+		local st = store.load(47)
+		st.town = 48
+		ctl.save(st, 48)
+		local m48 = open(48)
+		truthy(ctl.n > n, "town 48 searched its own")
+		eq(keptDrawn(m48, m48.state.groups[1]), drawn)
+		n = ctl.n
+		local m2 = open(47)
+		eq(ctl.n, n, "town 47's kept still")
+		eq(keptDrawn(m2, m2.state.groups[1]), drawn)
+		-- at most KEPT_TOWNS towns: one more than that drops the first
+		eq(model.KEPT_TOWNS, 4)
+		for t = 49, 51 do
+			st.town = t
+			ctl.save(st, t)
+			open(t)
+		end
+		-- (47 opened again above, unchanged: the last but one then, so 48
+		-- is the one dropped past four towns)
+		n = ctl.n
+		open(47)
+		eq(ctl.n, n, "town 47 opened again unchanged: kept as the last opened, not dropped")
+		open(48)
+		eq(ctl.n, n + 1, "town 48, opened before it, dropped past four towns: searched again")
+		-- (48 dropped 49: kept are 50, 51, 47, 48, the first opened first)
+		-- one more town drops 50, the first of them
+		st.town = 52
+		ctl.save(st, 52)
+		open(52)
+		n = ctl.n
+		open(51)
+		eq(ctl.n, n, "town 51 kept")
+		open(50)
+		eq(ctl.n, n + 1, "town 50 dropped")
+	end)
+end)
+
+test("BHP-126 kept ways: a standard group is searched by the base game at each open as before, nothing kept", function()
+	withKeptTown(function(open, ctl)
+		local m1 = open()
+		local g1 = m1.state.groups[1]
+		truthy(controls.setRoute(m1, g1.id, "mode", "vanilla"))
+		ctl.save(m1.state)
+		trace.reset()
+		ctl.n = 0
+		local m2 = open()
+		eq(model.ownWays(m2, m2.state.groups[1]), false)
+		local asked = #trace.read({ kind = "ways.search" }).entries
+		truthy(asked > 0, "the base game's search at the open")
+		local m3 = open()
+		eq(#trace.read({ kind = "ways.search" }).entries, 2 * asked, "and again at the next")
+		eq(ctl.n, 0, "no BHP search")
+		eq(#reuseEntries(), 0, "no ways.reuse entry")
+	end)
+end)
+
+test("BHP-126 kept ways: pure parts: the same values, a NaN, a kept answer copied", function()
+	eq(model.deepSame({ a = 1, b = { 2, 3 } }, { b = { 2, 3 }, a = 1 }), true)
+	eq(model.deepSame({ a = 1 }, { a = 1, b = 2 }), false)
+	eq(model.deepSame({ a = 0 / 0 }, { a = 0 / 0 }), false, "a NaN is never the same")
+	eq(model.deepSame(nil, nil), true)
+	local e = { lines = {} }
+	local vl = { legs = { { source = "bhp", steps = { { entity = 1, index = 0 } } } } }
+	truthy(model.keepLine(e, "k", false, vl))
+	local got = model.keptLine(e, "k")
+	truthy(got ~= vl and got.legs[1] ~= vl.legs[1], "a copy")
+	got.legs[1].steps[1].entity = 9
+	eq(model.keptLine(e, "k").legs[1].steps[1].entity, 1, "the kept one not changed through a copy")
+	-- a leg missed (the base game's search): not kept
+	eq(model.keepLine(e, "m", false, { legs = { { source = "game", bhpMiss = true } } }), false)
+	eq(model.keptLine(e, "m"), nil)
+end)
+
+test("BHP-126 kept ways: the keys: another hub, its nodes, a terminal or a street stop, noHub, the group's kind, a stop's nodes", function()
+	-- (the line's own key and the order's token held the same, so only what
+	-- the kept keys add tells)
+	local keepHub, keepLine, keepTok, keepN = model.groupHub, model.lineKey, model.bhpToken, fakeRead.stopNodes
+	local hub = { x = 0, y = 0, group = 500, candId = 500, busReady = true }
+	local nodes = {}
+	local ok, err = pcall(function()
+		model.groupHub = function() return hub end
+		model.lineKey = function() return "line" end
+		model.bhpToken = function() return "tok" end
+		fakeRead.stopNodes = function(ent) return nodes[ent] or { { entity = ent, index = 0 } } end
+		local m = { state = { groups = {} } }
+		local g = { id = 1, kind = "loop" }
+		local stops = { { id = "a", entity = 101 }, { id = "b", entity = 102 } }
+		local seq = { stops[1], stops[2] }
+		local function keys()
+			return model.keptLineKey(m, g, 1, seq, hub, { 101, 102 }, {}), model.keptOrderKey(m, g, hub, stops, {})
+		end
+		local line0, order0 = keys()
+		eq(select(1, keys()), line0, "the same: the same key")
+		local function differs(what, change, undo)
+			change()
+			local l, o = keys()
+			truthy(l ~= line0, what .. ": the line's key")
+			truthy(o ~= order0, what .. ": the order's key")
+			undo()
+			local l2, o2 = keys()
+			eq(l2, line0, what .. " back"); eq(o2, order0, what .. " back")
+		end
+		-- (its nodes read as the first's: only the station group tells)
+		differs("another hub", function()
+			hub.group, hub.candId = 501, 501
+			nodes[501] = { { entity = 500, index = 0 } }
+		end, function() hub.group, hub.candId, nodes[501] = 500, 500, nil end)
+		differs("the hub's nodes", function() nodes[500] = { { entity = 500, index = 3 } } end, function() nodes[500] = nil end)
+		differs("a street stop as the hub", function() hub.candId, hub.busReady = nil, nil end,
+			function() hub.candId, hub.busReady = 500, true end)
+		differs("noHub", function() g.noHub = true end, function() g.noHub = nil end)
+		differs("the kind", function() g.kind = "p2p" end, function() g.kind = "loop" end)
+		differs("a stop's nodes", function() nodes[102] = { { entity = 102, index = 9 } } end, function() nodes[102] = nil end)
+	end)
+	model.groupHub, model.lineKey, model.bhpToken, fakeRead.stopNodes = keepHub, keepLine, keepTok, keepN
+	truthy(ok, err)
+end)
+
+test("BHP-126 kept ways: an order table kept is a copy both ways: one changed in the window is not the one taken at the next open", function()
+	withKeptTown(function(open, ctl)
+		local m1 = open()
+		local g1 = m1.state.groups[1]
+		local t1 = m1.bhpOrder and m1.bhpOrder[g1.id]
+		truthy(type(t1) == "table" and type(t1.cost) == "table", "an order table worked out")
+		local was = keptText(t1.cost)
+		-- changed after it was kept
+		for _, row in pairs(t1.cost) do for k in pairs(row) do row[k] = 999 end end
+		local m2 = open()
+		local t2 = m2.bhpOrder[m2.state.groups[1].id]
+		eq(t2.kept, true, "taken from those kept")
+		eq(keptText(t2.cost), was, "the kept one not changed through the window's")
+		for _, row in pairs(t2.cost) do for k in pairs(row) do row[k] = 777 end end
+		local m3 = open()
+		eq(keptText(m3.bhpOrder[m3.state.groups[1].id].cost), was, "nor through one taken")
+	end)
+end)
+
+------------------------------------------------------------------------
+-- BHP-126, stage 3: what an open works out more than once
+------------------------------------------------------------------------
+
+-- Town 42 with n stops of its own in the snapshot (in the game) and its
+-- plan saved once, opened again by fn(open)
+local function withStopsTown(n, fn)
+	local keep = fakeRead.snapshot
+	fakeRead.snapshot = function(t)
+		local snap = keep(t)
+		if not snap then return snap end
+		for i = 1, n do
+			local ent = 7700 + i
+			alive[ent] = true
+			snap.stops[#snap.stops + 1] = { id = "g" .. ent, entity = ent, x = (i * 137) % 950, y = (i * 211) % 950,
+				name = "S" .. i }
+		end
+		return snap
+	end
+	local ok, err = pcall(function()
+		local m0 = assert(model.open(42))
+		model.save(m0)
+		fn(function() return assert(model.open(42)) end)
+	end)
+	fakeRead.snapshot = keep
+	if not ok then error(err, 0) end
+end
+
+-- What an open shows of the stops and the options: each stop's numbers,
+-- the three options and the coverage beside the tabs
+local function openedShown(m)
+	local stops = {}
+	for _, s in ipairs(m.state.stops) do
+		stops[#stops + 1] = tostring(s.id) .. "=" .. tostring(s.cap) .. "/" .. tostring(s.visit) .. "@" .. tostring(s.x)
+			.. "," .. tostring(s.y)
+	end
+	return table.concat(stops, ";") .. "#" .. keptText(m.options) .. "#" .. keptText(model.coverage(m))
+end
+
+test("BHP-126 stage 3: the stops' numbers at an open are counted on one grid of the buildings, the same as a grid a stop", function()
+	reset()
+	withStopsTown(12, function(open)
+		local m1 = open()
+		local shown = openedShown(m1)
+		truthy(#m1.state.stops >= 12, "the town's stops in the plan")
+		local someCap = false
+		for _, s in ipairs(m1.state.stops) do if (s.cap or 0) > 0 then someCap = true end end
+		truthy(someCap, "the stops reach buildings")
+		-- as before: a grid made for each stop's numbers
+		local keepOn = coverageMod.numbersOfStopOn
+		coverageMod.numbersOfStopOn = function(grid, b, p, r) return keepOn(nil, b, p, r) end
+		local okO, m0 = pcall(open)
+		coverageMod.numbersOfStopOn = keepOn
+		truthy(okO, m0)
+		eq(openedShown(m0), shown, "the same numbers, options and coverage")
+		-- a stop's numbers later on (a stop of the plan put back): the grid's too
+		local s = m1.state.stops[#m1.state.stops]
+		local a1, a2 = coverageMod.numbersOfStopOn(m1.buildingGrid.grid, m1.buildings, s)
+		local b1, b2 = coverageMod.numbersOfStop(m1.buildings, s)
+		eq(a1, b1); eq(a2, b2)
+	end)
+end)
+
+test("BHP-126 stage 3: the grids an open makes do not grow with its stops", function()
+	reset()
+	local made = {}
+	for _, n in ipairs({ 4, 12 }) do
+		withStopsTown(n, function(open)
+			local before = coverageMod.gridsMade
+			open()
+			made[#made + 1] = coverageMod.gridsMade - before
+		end)
+	end
+	eq(made[1], made[2], "4 stops and 12 stops: as many grids")
+	truthy(made[1] <= 4, "a few grids an open: " .. tostring(made[1]))
+	-- buildings other than the open's (a test's own list): a grid made for
+	-- the stop, as before
+	local m = assert(model.open(42))
+	m.buildings = { { x = 0, y = 0, cap = 3, use = "R" } }
+	local before = coverageMod.gridsMade
+	model.stopCounts(m, { x = 0, y = 0 })
+	eq(coverageMod.gridsMade - before, 1, "not the open's grid")
+end)
+
+-- fn() run with coverage.options counted: returns the count and fn's answer
+local function countOptions(fn)
+	local keep, n = coverageMod.options, 0
+	coverageMod.options = function(...)
+		n = n + 1
+		return keep(...)
+	end
+	local ok, r = pcall(fn)
+	coverageMod.options = keep
+	if not ok then error(r, 0) end
+	return n, r
+end
+
+test("BHP-126 stage 3: a saved plan's open works the options out once, the same as worked out again; a fresh plan's as before", function()
+	reset()
+	withStopsTown(6, function(open)
+		-- (a stop taken out of the plan: the options keep away from it, so
+		-- those with no plan are not those of the plan)
+		local m0 = open()
+		local ex = m0.state.stops[2]
+		ex.excluded = true
+		model.save(m0)
+		local n, m = countOptions(open)
+		eq(n, 1, "worked out once")
+		local shown = openedShown(m)
+		local options, key = keptText(m.options), m.optionsKey
+		-- worked out again from nothing on what the open read: the same
+		m.options, m.optionsKey = nil, nil
+		truthy(model.refreshOptions(m))
+		eq(keptText(m.options), options, "the same options")
+		eq(m.optionsKey, key)
+		eq(openedShown(m), shown)
+	end)
+	-- a fresh plan: its stops to place are option 2 with no plan, as before
+	reset()
+	local keepSnap = fakeRead.snapshot
+	local n, m = countOptions(function() return assert(model.open(42)) end)
+	eq(n, 1, "a fresh plan: with no plan (its plan of the same key keeps them)")
+	local snap = town()
+	local base = {}
+	for _, s in ipairs(snap.stops) do base[#base + 1] = { x = s.x, y = s.y } end
+	local first = coverageMod.options(coverageMod.cleanBuildings(snap.buildings), model.freeCandidates(snap.streets), base, { avoid = {} })
+	local placed = {}
+	for _, s in ipairs(m.state.stops) do
+		if not s.phys and not s.existing then placed[#placed + 1] = string.format("%.1f,%.1f", s.x, s.y) end
+	end
+	local want = {}
+	for _, c in ipairs(first[2].stops) do want[#want + 1] = string.format("%.1f,%.1f", c.x, c.y) end
+	truthy(#want > 0, "option 2 has new stops")
+	eq(table.concat(placed, ";"), table.concat(want, ";"), "the fresh plan's new stops")
+	fakeRead.snapshot = keepSnap
+end)
+
+test("BHP-126 stage 3: the live read asks for no depot, and counts the ways and track the warnings worked out; no clock, no group's ms", function()
+	reset()
+	local uiMod = require(P .. "ui.lua").get()
+	local keepDepot, keepTime, keepWatch = build.depotFor, api.util.getApplicationTime, fakeRead.stopwatch
+	local ok, err = pcall(function()
+		uiMod.open(fakeWindows(), 42)
+		local m = assert(uiMod.current().opened.m)
+		local g = m.state.groups[1]
+		controls.setMode(m, 0, "tram")
+		g.built, g.lines = planMod.signature(m.state, g), { 9101, 9102 }
+		alive[9101], alive[9102] = true, true
+		local asked = 0
+		build.depotFor = function() asked = asked + 1 return 600 end
+		local now = 1000
+		api.util.getApplicationTime = function() return now end
+		m.depotSeen, m.depotsAt = nil, nil
+		model.refreshLive(m, build)
+		local c = m.liveTimes.counts
+		eq(asked, 0, "no depot search in the live read (only a purchase asks)")
+		eq(c.depotSearches, 0, "none counted")
+		-- (no clock in these tests: the groups' ms are not 0s)
+		eq(model.groupsText(m.liveTimes.groups), nil, "no clock: no groups' ms")
+		eq(next(m.liveTimes.groups), nil)
+		-- the next read within DEPOT_EVERY: none; nothing changed, the ways
+		-- and the track drawn kept
+		now = 1002
+		model.refreshLive(m, build)
+		c = m.liveTimes.counts
+		eq(c.depotSearches, 0); eq(c.routesBuilt, 0, "nothing changed: no ways worked out"); eq(c.trackBuilt, false)
+		-- the group's kind changed: its ways and the track worked out in the
+		-- warnings
+		planMod.setKind(m.state, g.id, g.kind == "loop" and "p2p" or "loop")
+		model.refreshLive(m, build)
+		c = m.liveTimes.counts
+		eq(c.routesBuilt, 1, "the group's ways"); eq(c.trackBuilt, true, "the track")
+		-- through the bridge's state
+		react.render(uiMod.Window({}))
+		local st = proto.state({ ui = bridge.snapshot() })
+		truthy(type(st.map.liveCounts) == "table" and st.map.liveCounts.routesBuilt == 1, "map.liveCounts in the state")
+		-- with a clock: each group's ms
+		fakeRead.stopwatch = function() return function() return 5 end end
+		model.refreshLive(m, build)
+		truthy(model.groupsText(m.liveTimes.groups) ~= nil, "a clock: the groups' ms")
+	end)
+	build.depotFor, api.util.getApplicationTime, fakeRead.stopwatch = keepDepot, keepTime, keepWatch
+	uiMod.close()
+	truthy(ok, err)
+end)
+
 end)()
 
 ------------------------------------------------------------------------
@@ -53809,7 +56896,7 @@ do
 		end)
 	end)
 
-	-- BHP-97 (the review of 08f1dea): the build's hub step and stops may
+	-- BHP-97: the build's hub step and stops may
 	-- lay streets again before the tram plan is worked out (its first call,
 	-- ctx.trackJobs or ctx.orders), so the plan's ids are of that time
 	test("BHP-97 tramPlan: a plan worked out after the build laid streets again follows its ids from then on (A -> A', B -> the freed A, plan, A -> C: C); one worked out before any follows them from the start; relaidWays and plan.streets the same", function()
@@ -55916,6 +59003,14 @@ do
 				eq(S.rows(descs, "cut"), "15")
 				eq(S.rows(descs, "failed"), "")
 				eq(#texts(tree, "BHP_LINE_CUT"), 2, "the row and its tip")
+				-- the row has two icons, so its text wraps at the two-icon width
+				for _, n in ipairs(texts(tree, "BHP_LINE_CUT")) do
+					if n.widget == "TextView" then
+						local cls = tostring(n.params.meta and n.params.meta.class)
+						truthy(cls:find("bhp-wrap2", 1, true), cls)
+						truthy(not cls:find("bhp-wrap,", 1, true), cls)
+					end
+				end
 				m.tab = "stops"
 				_, descs = S.render(m)
 				eq(S.rows(descs, "cut"), "", "not on the stops tab")
@@ -57529,8 +60624,7 @@ test("draw: a line leg's piece whose ends are one node is not asked (a waypoint'
 		eq(#calls, 3, "into B, B to the lane, the lane to C")
 		-- the second behind the first along the lane (param the other
 		-- way, the lane running from the street's node0): the bus goes
-		-- round to it, so the lane twice and the search back round (the
-		-- review of dbe0187)
+		-- round to it, so the lane twice and the search back round
 		calls = {}
 		vl = bhpLegs(plan)
 		stops, nodes, ents = gameLine(def, { [2] = {
@@ -58589,7 +61683,7 @@ test("spec 11.49 e2e: platformchoice sets round or greedy for the Lua state (not
 	if not ok then error(err, 0) end
 end)
 
-test("review 11.49, 1: a stop whose platforms of the kind read none takes read.stopNodes' (a street stop with no track yet: a tram round not greedy for it; a bus round too); the trams' round asks the tram platforms", function()
+test("spec 11.49: a stop whose platforms of the kind read none takes read.stopNodes' (a street stop with no track yet: a tram round not greedy for it; a bus round too); the trams' round asks the tram platforms", function()
 	withNodes(function()
 		local asked = {}
 		-- 102 reads none of the kind; the others theirs
@@ -58619,7 +61713,7 @@ test("review 11.49, 1: a stop whose platforms of the kind read none takes read.s
 	end)
 end)
 
-test("review 11.49, 2: a game's way whose steps' metres do not all read: the read ones' mean for the rest (lenGuessed); none read: the pair left out, not 0 m (lenUnread)", function()
+test("spec 11.49: a game's way whose steps' metres do not all read: the read ones' mean for the rest (lenGuessed); none read: the pair left out, not 0 m (lenUnread)", function()
 	eq(model.wayMetres({ steps = { { len = 10 }, { len = 30 } }, length = 40, lenN = 2 }), 40)
 	local v, g = model.wayMetres({ steps = { { len = 10 }, {}, { len = 30 } }, length = 40, lenN = 2 })
 	eq(v, 60); eq(g, true)
@@ -58650,7 +61744,7 @@ test("review 11.49, 2: a game's way whose steps' metres do not all read: the rea
 	end)
 end)
 
-test("review 11.49, 5: one recalculation's pairs all told (model.ROUND_PAIRS_ALL): past them a line keeps greedy's platforms, why tooManyAll", function()
+test("spec 11.49: one recalculation's pairs all told (model.ROUND_PAIRS_ALL): past them a line keeps greedy's platforms, why tooManyAll", function()
 	withNodes(function()
 		platforms.setChoice("round")
 		local calls = {}
@@ -58670,7 +61764,7 @@ test("review 11.49, 5: one recalculation's pairs all told (model.ROUND_PAIRS_ALL
 	end)
 end)
 
-test("review 11.49, 6: the legs the round makes again keep their walks' ms; stat.again is the settling greedy's pass ran", function()
+test("spec 11.49: the legs the round makes again keep their walks' ms; stat.again is the settling greedy's pass ran", function()
 	withNodes(function()
 		platforms.setChoice("round")
 		local keepW = fakeRead.stopwatch
@@ -58688,7 +61782,7 @@ test("review 11.49, 6: the legs the round makes again keep their walks' ms; stat
 	end)
 end)
 
-test("review 11.49: an out-and-back through searchLine and searchBhp: each visit of the middle stop leaves where it arrived", function()
+test("spec 11.49: an out-and-back through searchLine and searchBhp: each visit of the middle stop leaves where it arrived", function()
 	withNodes(function()
 		platforms.setChoice("round")
 		-- A (101) -> B (102) -> C (103) -> B -> A
@@ -58719,7 +61813,7 @@ test("review 11.49: an out-and-back through searchLine and searchBhp: each visit
 	end)
 end)
 
-test("review 11.49, 4: a stop left on the game's platform warns once a line and why in a Lua state", function()
+test("spec 11.49: a stop left on the game's platform warns once a line and why in a Lua state", function()
 	build._resetPlatformWarned()
 	withRealLine(lineWorld(), function(logs)
 		local rows = { { node = K(500, 72), alts = "station" }, { node = K(200, 1), alts = "station" }, { why = "noLeg" } }
@@ -58735,14 +61829,14 @@ end)
 end)()
 
 ------------------------------------------------------------------------
--- review 11.49: the build's chain (model.build -> ctx.platformsFor ->
+-- spec 11.49: the build's chain (model.build -> ctx.platformsFor ->
 -- model.vanillaPlatforms -> makeLine) on the real stop order
 ------------------------------------------------------------------------
 ;(function()
 local platforms = require(P .. "platforms.lua")
 local lanesMod = require(P .. "lanes.lua")
 
-test("review 11.49: model.build gives a standard bus group's makeLine BHP's platforms over its real stop order (the hub's station group first), none with greedy; a built line whose stops do not match keys the choice", function()
+test("spec 11.49: model.build gives a standard bus group's makeLine BHP's platforms over its real stop order (the hub's station group first), none with greedy; a built line whose stops do not match keys the choice", function()
 	reset()
 	local m = assert(model.open(42))
 	local keep = { fakeRead.stopNodes, fakeRead.findPath, fakeRead.canFindPath, fakeRead.kindPlatforms, platforms.choice() }
@@ -58802,7 +61896,7 @@ test("review 11.49: model.build gives a standard bus group's makeLine BHP's plat
 	if not ok then error(err, 0) end
 end)
 
-test("review 11.49 2nd, A: a line the budget left greedy (tooManyAll) is built on greedy's platforms as its map, and searched again once a recalculation has room, not each time", function()
+test("spec 11.49: a line the budget left greedy (tooManyAll) is built on greedy's platforms as its map, and searched again once a recalculation has room, not each time", function()
 	reset()
 	local m = assert(model.open(42))
 	local keep = { fakeRead.stopNodes, fakeRead.findPath, fakeRead.canFindPath, fakeRead.kindPlatforms, platforms.choice(),
@@ -59943,7 +63037,7 @@ end)()
 			langStrings("ja", function()
 				local opened, m, g = lifeScene("on", vs)
 				local rows = lineRowsDrawn(opened)
-				eq(rows[1][2].params.meta.tooltip, "耐用年数に達した車両：2")
+				eq(rows[1][2].params.meta.tooltip, "耐用期限に達した車両：2")
 			end)
 			langStrings("en", function()
 				local opened = lifeScene("on", vs)
@@ -59959,7 +63053,12 @@ end)()
 			truthy(type(t) == "string" and t:find("{n}", 1, true), lang)
 		end
 		eq(n, 13)
-		eq(all.ja.BHP_SEC_TIP_LIFESPAN, "耐用年数に達した車両：{n}")
+		-- base's own word for it (its age tooltip's 耐用期限に到達), so the
+		-- icon's tooltip and the age's in one window say it alike
+		eq(all.ja.BHP_SEC_TIP_LIFESPAN, "耐用期限に達した車両：{n}")
+		for k, v in pairs(all.ja) do
+			truthy(not tostring(v):find("耐用年数", 1, true), k .. ": " .. tostring(v))
+		end
 		-- the stylesheet: the place 18 square either way, no colour of its own
 		local css = cssRules()
 		local life = assert(css["R::Component!bhp-life"])
@@ -60175,6 +63274,249 @@ end)()
 				eq(proto.state({ town = 42, plan = pm.state, ui = snap }).aom.present, false)
 			end)
 		end)
+	end)
+
+	-- the replace of a line whose vehicles run the consist chosen: with the
+	-- lifespan shown, those past it are replaced too (with a new one of the
+	-- same consist); the row, the dialog and 入れ替える take one choice
+	local controls = require(P .. "controls.lua")
+	local PAST = { purchase = 0, lifespan = 20, age = "21 years", reached = true }
+	local YOUNG = { purchase = 0, lifespan = 20, age = "10 years", reached = false, share = "50%", left = "10 years" }
+	-- a bus group on line 760 with the vehicles, each { entity, life,
+	-- models (nil: 77, the consist chosen), value }, in the condition state
+	local function agedLine(state, list)
+		reset()
+		fakeModelInfo[78] = { id = 78, name = "New bus", capacity = 50, price = 1500, topSpeed = 20 }
+		fakeConsistBase = defaultConsistBase()
+		local ents = {}
+		for _, v in ipairs(list) do
+			ents[#ents + 1] = v[1]
+			fakeVehicleLife[v[1]] = v[2]
+			if v[3] then fakeVehicleModels[v[1]] = v[3] end
+			fakeVehicleValues[v[1]] = v[4]
+		end
+		local m, g
+		withEnv(PARAMS[state], function() m, g = linedGroup("p2p", { 760 }, { [760] = ents }) end)
+		-- the consist chosen: 77, whatever the line's newest
+		truthy(model.chooseConsist(m, "bus", "77") or m.consists.bus.chosen == "77", "77 chosen")
+		eq(m.aom.state, state)
+		return m, g
+	end
+	-- 入れ替える with the dialog shown (nil: none): the vehicles sent
+	local function pressReplace(m, g, dialog)
+		local asked = {}
+		local fake = { replaceVehicle = function(v, row, done)
+			asked[#asked + 1] = v
+			eq(row.key, "77")
+			done(true, nil, { vehicle = v })
+		end }
+		local started
+		withEnv(PARAMS[m.aom.state], function()
+			started = controls.replaceLine(m, fake, g.id, 1, function() end, dialog)
+		end)
+		return started, asked
+	end
+	local function shownOf(m, g)
+		local d = assert(model.replaceDialog(m, g, 1))
+		return d, { n = d.n, consist = d.consist, vehicles = d.vehicles }
+	end
+
+	test("replace with ageing on: every vehicle of the consist chosen past its lifespan: pressable, all of them in the dialog and sent", function()
+		local back = consistMarks()
+		local ok, err = pcall(function()
+			local m, g = agedLine("on", { { 611, PAST }, { 612, PAST } })
+			local r = model.lineRows(m, g)[1]
+			eq(r.replace.disabled, false)
+			eq(r.replace.why, nil)
+			eq(r.replace.n, 2)
+			eq(r.replace.other, 0)
+			eq(r.replace.aged, 2)
+			eq(table.concat(r.replace.vehicles, ","), "611,612")
+			eq(model.replaceTip(m, g, r), "RA:2/Bus model(40)", "only vehicles past their lifespan: the count said")
+			local d, shown = shownOf(m, g)
+			eq(d.n, 2)
+			local started, asked = pressReplace(m, g, shown)
+			truthy(started)
+			eq(table.concat(asked, ","), "611,612")
+			eq(m.lastBuy.targets.other, 0)
+			eq(m.lastBuy.targets.aged, 2)
+			eq(m.message, "OK:" .. g.name .. "/2")
+		end)
+		back()
+		truthy(ok, tostring(err))
+	end)
+
+	test("replace with ageing on: of the consist chosen only those past their lifespan; the young one stays, in the row, the dialog and what is sent", function()
+		local back = consistMarks()
+		local ok, err = pcall(function()
+			-- 613: its lifespan not read (no life): not taken as past it
+			local m, g = agedLine("on", { { 611, YOUNG }, { 612, PAST }, { 613, nil } })
+			local r = model.lineRows(m, g)[1]
+			eq(r.replace.disabled, false)
+			eq(r.replace.n, 1)
+			eq(r.replace.aged, 1)
+			eq(table.concat(r.replace.vehicles, ","), "612")
+			eq(r.lifespanReached, 1, "the alert counts the same one")
+			eq(model.replaceTip(m, g, r), "RA:1/Bus model(40)")
+			local d, shown = shownOf(m, g)
+			eq(d.n, 1)
+			eq(table.concat(d.vehicles, ","), "612")
+			local _, asked = pressReplace(m, g, shown)
+			eq(table.concat(asked, ","), "612")
+			-- with no dialog (the e2e's own press): the same choice, read at the press
+			_, asked = pressReplace(m, g, nil)
+			eq(table.concat(asked, ","), "612")
+		end)
+		back()
+		truthy(ok, tostring(err))
+	end)
+
+	test("replace with ageing on: none of the consist chosen past its lifespan: not pressable, \"every vehicle is this consist\"", function()
+		local back = consistMarks()
+		local ok, err = pcall(function()
+			local m, g = agedLine("on", { { 611, YOUNG }, { 612, nil } })
+			local r = model.lineRows(m, g)[1]
+			eq(r.replace.disabled, true)
+			eq(r.replace.why, "same")
+			eq(r.replace.n, 0)
+			eq(model.replaceTip(m, g, r), "BHP_TIP_REPLACE_SAME")
+			local none, why = model.replaceDialog(m, g, 1)
+			eq(none, nil)
+			eq(why, "same")
+			local started, asked = pressReplace(m, g, nil)
+			eq(started, false)
+			eq(#asked, 0)
+		end)
+		back()
+		truthy(ok, tostring(err))
+	end)
+
+	test("replace with ageing on: another consist's vehicles (past it or not) and the consist chosen's past it are both replaced; its young one stays", function()
+		local back = consistMarks()
+		local ok, err = pcall(function()
+			local m, g = agedLine("on", { { 611, YOUNG, { 78 }, 400 }, { 612, PAST, nil, 300 }, { 613, YOUNG, nil, 900 },
+				{ 614, PAST, { 78 }, 100 } })
+			local r = model.lineRows(m, g)[1]
+			eq(r.replace.n, 3)
+			eq(r.replace.other, 2)
+			eq(r.replace.aged, 1)
+			eq(table.concat(r.replace.vehicles, ","), "611,612,614")
+			eq(model.replaceTip(m, g, r), "R:Bus model(40)", "another consist among them: the tooltip as before")
+			local _, shown = shownOf(m, g)
+			local _, asked = pressReplace(m, g, shown)
+			eq(table.concat(asked, ","), "611,612,614")
+			eq(m.lastBuy.targets.other, 2)
+			eq(m.lastBuy.targets.aged, 1)
+		end)
+		back()
+		truthy(ok, tostring(err))
+	end)
+
+	test("replace with ageing off or without Age of Mobility: as before, the consist chosen's vehicles are not replaced, past their lifespan or not", function()
+		local back = consistMarks()
+		local ok, err = pcall(function()
+			for _, state in ipairs({ "off", "none" }) do
+				local m, g = agedLine(state, { { 611, PAST }, { 612, PAST } })
+				local r = model.lineRows(m, g)[1]
+				eq(r.replace.disabled, true, state)
+				eq(r.replace.why, "same", state)
+				eq(r.replace.n, 0, state)
+				eq(r.lifespanSlot, nil, state)
+				local started, asked = pressReplace(m, g, nil)
+				eq(started, false, state)
+				eq(#asked, 0, state)
+				-- another consist: as before, only it
+				m, g = agedLine(state, { { 611, PAST, { 78 }, 400 }, { 612, PAST } })
+				r = model.lineRows(m, g)[1]
+				eq(r.replace.n, 1, state)
+				eq(r.replace.other, 1, state)
+				eq(r.replace.aged, 0, state)
+				eq(table.concat(r.replace.vehicles, ","), "611", state)
+				eq(model.replaceTip(m, g, r), "R:Bus model(40)", state)
+				_, asked = pressReplace(m, g, nil)
+				eq(table.concat(asked, ","), "611", state)
+			end
+		end)
+		back()
+		truthy(ok, tostring(err))
+	end)
+
+	test("replace with ageing on: the e2e's lineRows[].replace has other and aged", function()
+		local back = consistMarks()
+		local ok, err = pcall(function()
+			local m, g = agedLine("on", { { 611, YOUNG, { 78 }, 400 }, { 612, PAST }, { 613, YOUNG } })
+			bridge.setPlanner({ token = {}, m = m, town = 42, gameCtx = {}, refresh = function() end })
+			local snap
+			withEnv(PARAMS.on, function() snap = bridge.snapshot() end)
+			local rows = assert(snap.lineRows and snap.lineRows[tostring(g.id)], "the group's line rows")
+			eq(rows[1].replace.n, 2)
+			eq(rows[1].replace.other, 1)
+			eq(rows[1].replace.aged, 1)
+			local st = proto.state({ town = 42, plan = m.state, ui = snap })
+			local sg
+			for _, x in ipairs(st.groups) do if x.id == g.id then sg = x end end
+			eq(sg.lineRows[1].replace.other, 1)
+			eq(sg.lineRows[1].replace.aged, 1)
+		end)
+		bridge.reset()
+		back()
+		truthy(ok, tostring(err))
+	end)
+
+	test("replace with ageing on: a vehicle whose lifespan is not read again at the press is not replaced; none read: nothing replaced, told so", function()
+		local back = consistMarks()
+		local ok, err = pcall(function()
+			local m, g = agedLine("on", { { 611, PAST }, { 612, PAST } })
+			local _, shown = shownOf(m, g)
+			eq(table.concat(shown.vehicles, ","), "611,612")
+			-- the read at the press: 612's lifespan not read
+			fakeVehicleLife[612] = nil
+			local started, asked = pressReplace(m, g, shown)
+			truthy(started)
+			eq(table.concat(asked, ","), "611", "only the one read past it")
+			eq(m.lastBuy.targets.aged, 1)
+			-- none read at the press: nothing sent, as when none is left
+			m, g = agedLine("on", { { 611, PAST }, { 612, PAST } })
+			_, shown = shownOf(m, g)
+			fakeVehicleLife[611], fakeVehicleLife[612] = nil, nil
+			started, asked = pressReplace(m, g, shown)
+			eq(started, false)
+			eq(#asked, 0)
+			eq(m.lastBuy.why, "none")
+			eq(m.message, "BHP_TIP_REPLACE_NONE")
+		end)
+		back()
+		truthy(ok, tostring(err))
+	end)
+
+	test("replace with ageing on: the dialog's cost is the consist's price times those replaced less what selling them brings", function()
+		local back = consistMarks()
+		local ok, err = pcall(function()
+			-- 77 costs 1000: one past it (sells for 400), one young (900, kept)
+			local m, g = agedLine("on", { { 611, PAST, nil, 400 }, { 612, YOUNG, nil, 900 } })
+			local r = model.lineRows(m, g)[1]
+			eq(r.replace.costKind, "diff")
+			eq(r.replace.cost, 1000 - 400)
+			local d = shownOf(m, g)
+			eq(d.n, 1)
+			eq(d.cost, 600)
+			truthy(d.text:find("^D:"), d.text)
+			truthy(d.text:find("/1/Bus model(40)/", 1, true), d.text)
+			-- both past it, one value not read: the buying price of both
+			m, g = agedLine("on", { { 611, PAST, nil, 400 }, { 612, PAST, nil, nil } })
+			d = shownOf(m, g)
+			eq(d.n, 2)
+			eq(d.costKind, "buy")
+			eq(d.cost, 2000)
+			truthy(d.text:find("^S:"), d.text)
+			-- with another consist beside: 78 sells for 100, 77 past it for 400
+			m, g = agedLine("on", { { 611, PAST, nil, 400 }, { 612, YOUNG, { 78 }, 100 } })
+			d = shownOf(m, g)
+			eq(d.n, 2)
+			eq(d.cost, 2 * 1000 - 500)
+		end)
+		back()
+		truthy(ok, tostring(err))
 	end)
 end)()
 
@@ -60609,6 +63951,940 @@ jguarded("spec 11.68 (c) press: open on another town switches; busy reads again 
 end)
 
 ------------------------------------------------------------------------
+-- the row a stop's or a vehicle's window opened the planner for: its
+-- ground, the scroll to it, and what takes it away
+------------------------------------------------------------------------
+local function marked(tree)
+	return find(tree, function(n)
+		local meta = type(n.params) == "table" and type(n.params.meta) == "table" and n.params.meta or nil
+		return n.widget ~= nil and meta ~= nil and type(meta.class) == "string"
+			and (", " .. meta.class .. ","):find(", bhp-row-mark,", 1, true) ~= nil
+	end)
+end
+local function markedRows(m, gid)
+	local out = {}
+	for _, r in ipairs(m.listDrawn and m.listDrawn[tostring(gid)] or {}) do
+		if r.mark then out[#out + 1] = r end
+	end
+	return out
+end
+-- the vehicles of the made-up town's lines, read by refreshLive
+local function withVehicles(list, fn)
+	local keep = fakeRead.lineVehicles
+	fakeRead.lineVehicles = function(line)
+		local out = {}
+		for _, v in ipairs(list[line] or {}) do
+			out[#out + 1] = { entity = v, name = "Bus " .. tostring(v), passengers = 5, capacity = 40 }
+		end
+		return out
+	end
+	local ok, err = pcall(fn)
+	fakeRead.lineVehicles = keep
+	if not ok then error(err, 0) end
+end
+-- the map's step (the scroll's calls) and the joins it queues
+local function mapStep(tree)
+	local mapNode = recipes(tree, "BhpMap")[1]
+	for _, f in ipairs(mapNode.hooks.onstep) do f() end
+	runJoins()
+end
+
+jguarded("row mark: a stop window's press marks that stop's row of its group's list, no other row", function()
+	local w = fakeWorld()
+	withJumpTown(function()
+		local ui, gc = realJump(w)
+		local r = jump.press("station", 313, gc)
+		eq(r.action, "open"); eq(r.list, "stops")
+		local m = ui.current().opened.m
+		local g0, g1 = groupWith(m, 720), groupWith(m, 730)
+		eq(r.mark, m.jumpMark.n)
+		eq(m.jumpMark.kind, "stop"); eq(m.jumpMark.group, g1.id); eq(m.jumpMark.stop, "g313")
+		-- the other group's list open too: no mark there
+		m.openStops[g0.id] = true
+		local tree = draw(ui)
+		local rows = markedRows(m, g1.id)
+		eq(#rows, 1); eq(rows[1].stop, "g313")
+		eq(#markedRows(m, g0.id), 0)
+		eq(#marked(tree), 1, "one row with the mark's ground")
+		eq(m.jumpMark.drawn, true); eq(m.jumpMark.via, "stoprow")
+		-- the state's mark and the row's
+		local st = bridge.markState(m)
+		eq(st.kind, "stop"); eq(st.stop, "g313"); eq(st.group, g1.id); eq(st.drawn, true)
+		-- the e2e's state and layoutrect
+		st = proto.state({ town = 42, plan = m.state, ui = bridge.snapshot() })
+		eq(st.mark.kind, "stop"); eq(st.mark.stop, "g313"); eq(st.mark.n, r.mark)
+		local lr = bridge.layoutRect()
+		eq(lr.mark.stop, "g313"); eq(lr.mark.drawn, true)
+		truthy(lr.mark.why, "not laid out in the tests: why says it")
+		eq(#w.logs, 0)
+	end)
+end)
+
+jguarded("row mark: a group's own first stop heading its list is marked with the draw's ref; its own locate keeps it", function()
+	local w = fakeWorld()
+	withJumpTown(function()
+		local ui, gc = realJump(w)
+		jump.press("line", 720, gc)
+		draw(ui)
+		local m = ui.current().opened.m
+		local g1 = groupWith(m, 730)
+		-- the group's lines start at 313, not at the hub
+		g1.start = { stop = "g313", group = 313 }
+		local r = jump.press("station", 313, gc)
+		eq(r.action, "refocus"); eq(r.why, nil)
+		eq(m.jumpMark.group, g1.id); eq(m.jumpMark.stop, "g313")
+		local tree = draw(ui)
+		local rows = markedRows(m, g1.id)
+		eq(#rows, 1); eq(rows[1].kind, "hub", "the heading row"); eq(rows[1].stop, "g313")
+		eq(m.listDrawn[tostring(g1.id)][1], rows[1], "the first row")
+		eq(m.jumpMark.via, "ref")
+		local ws = marked(tree)
+		eq(#ws, 1)
+		local node = ui.nodes().markRef:get()
+		truthy(node and node.params == ws[1].params, "the draw's mark ref on that row")
+		local head = model.groupHub(m, g1)
+		truthy(controls.hubLocate(m, head, "g313"))
+		truthy(m.jumpMark, "its own locate")
+		truthy(controls.hubLocate(m, head, "g313", { group = g1.id, row = 1 }))
+		truthy(m.jumpMark, "its own locate, its row said")
+		truthy(controls.hubLocate(m, head, "g313", { group = g1.id, row = 2 }))
+		eq(m.jumpMark, nil, "another row of the list"); eq(m.jumpMarkGone.by, "hubLocate")
+	end)
+end)
+
+jguarded("row mark: the heading row's locate of another group's list that starts at the same stop takes the mark; the marked heading's keeps it", function()
+	local w = fakeWorld()
+	withJumpTown(function()
+		local ui, gc = realJump(w)
+		jump.press("line", 720, gc)
+		draw(ui)
+		local m = ui.current().opened.m
+		local g0, g1 = groupWith(m, 720), groupWith(m, 730)
+		-- both groups' lines start at 313; the mark is the second group's
+		g0.start = { stop = "g313", group = 313 }
+		g1.start = { stop = "g313", group = 313 }
+		jump.press("station", 313, gc)
+		eq(m.jumpMark.group, g1.id); eq(m.jumpMark.stop, "g313")
+		m.openStops[g0.id] = true
+		-- the locate buttons of the two heading rows, pressed as the
+		-- player does (the button's own call, with its row)
+		local function heads()
+			local tree = draw(ui)
+			eq(markedRows(m, g1.id)[1].kind, "hub"); eq(#markedRows(m, g0.id), 0)
+			local got = {}
+			for _, n in ipairs(find(tree, function(n) return n.widget == "Button" and n.params
+				and type(n.params.meta) == "table" and n.params.meta.tooltip == "BHP_TIP_STOPROW" end)) do
+				got[#got + 1] = n
+			end
+			return got
+		end
+		-- (which row each press was: the at the button hands over)
+		local seen
+		local keep = controls.hubLocate
+		controls.hubLocate = function(mm, target, stop, at)
+			seen = { at = at }
+			return keep(mm, target, stop, at)
+		end
+		local ok, err = pcall(function()
+			local kept, took = {}, {}
+			for i = 1, #heads() do
+				seen = nil
+				heads()[i].params.onClick()
+				if seen then
+					if m.jumpMark then
+						kept[#kept + 1] = seen
+					else
+						took[#took + 1] = seen
+						eq(m.jumpMarkGone.by, "hubLocate")
+					end
+				end
+				-- the mark again for the next button
+				if not m.jumpMark then jump.press("station", 313, gc) end
+			end
+			eq(#kept, 1, "the marked heading's own locate keeps it")
+			eq(kept[1].at.group, g1.id); eq(kept[1].at.row, 1)
+			eq(#took, 1, "the other group's heading's takes it")
+			eq(took[1].at.group, g0.id)
+		end)
+		controls.hubLocate = keep
+		if not ok then error(err, 0) end
+	end)
+end)
+
+jguarded("row mark: a draw that does not draw the marked row forgets its place: a locate at that place then is another row's", function()
+	local w = fakeWorld()
+	withJumpTown(function()
+		local ui, gc = realJump(w)
+		jump.press("line", 720, gc)
+		draw(ui)
+		local m = ui.current().opened.m
+		local g1 = groupWith(m, 730)
+		g1.start = { stop = "g313", group = 313 }
+		jump.press("station", 313, gc)
+		draw(ui)
+		eq(m.jumpMark.row, 1, "the heading row marked")
+		-- the list closed: the next draw marks no row
+		m.openStops[g1.id] = nil
+		draw(ui)
+		truthy(m.jumpMark, "the mark stays")
+		eq(m.jumpMark.drawn, false)
+		truthy(controls.hubLocate(m, model.groupHub(m, g1), "g313", { group = g1.id, row = 1 }))
+		eq(m.jumpMark, nil, "not the row the last draw marked"); eq(m.jumpMarkGone.by, "hubLocate")
+	end)
+end)
+
+jguarded("row mark: a vehicle window's press marks that vehicle's row of its line's list only", function()
+	local w = fakeWorld()
+	withVehicles({ [720] = { 9019, 9020, 9022 }, [721] = { 9021, 9020 } }, function()
+		withJumpTown(function()
+			local ui, gc = realJump(w)
+			local r = jump.press("vehicle", 9020, gc)
+			local m = ui.current().opened.m
+			local g0 = groupWith(m, 720)
+			eq(m.jumpMark.kind, "vehicle"); eq(m.jumpMark.vehicle, 9020); eq(m.jumpMark.vehK, 2)
+			eq(r.mark, m.jumpMark.n)
+			-- the other line's list (it has 9020 too) open as well
+			m.openVeh[g0.id][1] = true
+			model.refreshLive(m)
+			local tree = draw(ui)
+			local rows = marked(tree)
+			eq(#rows, 1, "one row with the mark's ground")
+			local list = m.vehRowsDrawn[g0.id .. ":2"]
+			local n = 0
+			for _, row in ipairs(list.rows) do if row.mark then n = n + 1; eq(row.entity, 9020) end end
+			eq(n, 1)
+			for _, row in ipairs(m.vehRowsDrawn[g0.id .. ":1"].rows) do eq(row.mark, nil, "the other line's list") end
+			-- the draw's one mark ref is on that row only
+			local node = ui.nodes().markRef:get()
+			truthy(node and node.params == rows[1].params, "the mark ref on the marked row")
+			-- what the e2e's state reads of the row
+			local st = proto.state({ town = 42, plan = m.state, ui = { open = true, vehicleRows = m.vehRowsDrawn } })
+			local seen = 0
+			for _, row in ipairs(st.vehicleRows[g0.id .. ":2"].rows) do if row.mark then seen = seen + 1 end end
+			eq(seen, 1)
+		end)
+	end)
+end)
+
+jguarded("row mark: none from the hub, from a stop of no group or from a line window", function()
+	local w = fakeWorld()
+	withJumpTown(function()
+		local ui, gc = realJump(w)
+		jump.press("line", 720, gc)
+		local m = ui.current().opened.m
+		eq(m.jumpMark, nil, "a line window's")
+		eq(#marked(draw(ui)), 0)
+		jump.press("station", 300, gc)
+		eq(m.jumpMark, nil, "a stop of no group's")
+		m.state.hub = { kind = "stop", id = planMod.stop(m.state, "g313").id }
+		local r = jump.press("station", 313, gc)
+		eq(r.why, "the hub"); eq(m.jumpMark, nil, "the hub's")
+		eq(r.mark, nil)
+		eq(#marked(draw(ui)), 0)
+	end)
+end)
+
+jguarded("row mark: another group, a list opened or closed, another row's locate, a stop added or moved, Undo and the tab take it away", function()
+	local w = fakeWorld()
+	withJumpTown(function()
+		local ui, gc = realJump(w)
+		jump.press("station", 313, gc)
+		local m = ui.current().opened.m
+		draw(ui)
+		local g0, g1 = groupWith(m, 720), groupWith(m, 730)
+		local function again()
+			jump.press("station", 313, gc)
+			truthy(m.jumpMark, "marked again")
+			draw(ui)
+		end
+		local function gone(by, what)
+			eq(m.jumpMark, nil, what)
+			eq(m.jumpMarkGone.by, by, what)
+			eq(#marked(draw(ui)), 0, what)
+		end
+		truthy(controls.setCurrent(m, g0.id)); gone("setCurrent", "another group")
+		-- a stop's mark on the map that chooses another group
+		again(); truthy(controls.clickStop(m, "g312")); gone("clickStop", "a map stop's mark")
+		again(); truthy(controls.toggleStops(m, g0.id)); gone("toggleStops", "another group's list opened")
+		again(); truthy(controls.toggleStops(m, g0.id)); gone("toggleStops", "a list closed")
+		again(); truthy(controls.toggleVehicles(m, g1.id, 1)); gone("toggleVehicles", "a vehicle list opened")
+		again(); truthy(controls.rowLocate(m, "g311")); gone("rowLocate", "another row's locate")
+		again(); truthy(controls.moveStop(m, g1.id, "g313", -1)); gone("moveStop", "a stop moved")
+		again(); truthy(controls.doubleClickStop(m, "g312")); gone("doubleClickStop", "a stop added to a new group")
+		-- a change the actions above do not see (as a stop dragged on the
+		-- map): the next draw takes it
+		again()
+		truthy(planMod.commit(m.history, m.state, "a drag", function(st)
+			local s = planMod.stop(st, "g312")
+			s.x = s.x + 10
+			return true
+		end))
+		draw(ui); gone("plan changed", "the plan changed by another way")
+		-- Undo, then Redo
+		again(); truthy(controls.undo(m)); gone("undo", "Undo")
+		again(); truthy(controls.redo(m)); gone("redo", "Redo")
+		again(); truthy(controls.setTab(m, "stops")); gone("setTab", "the tab")
+		eq(#w.logs, 0)
+	end)
+end)
+
+jguarded("row mark: a line clicked on the map that chooses another group takes it away; the same group's line keeps it", function()
+	local w = fakeWorld()
+	local keep = { routeHits = geometry.routeHits, pickGroups = geometry.pickGroups, onMark = geometry.onMark }
+	local ok, err = pcall(function()
+		withJumpTown(function()
+			local ui, gc = realJump(w)
+			jump.press("station", 313, gc)
+			local m = ui.current().opened.m
+			draw(ui)
+			local g0, g1 = groupWith(m, 720), groupWith(m, 730)
+			-- the click lands on the line of group pick (the map's lines as
+			-- drawn are not what is tested here)
+			local pick = nil
+			geometry.onMark = function() return nil end
+			geometry.routeHits = function() return { { group = pick, dist = 1 } } end
+			geometry.pickGroups = function() return { pick }, 1 end
+			pick = g1.id
+			falsy(controls.pickAt(m, 10, 10, 1, { via = "pick" }), "the marked group's own line")
+			truthy(m.jumpMark, "kept by the same group's line")
+			eq(m.lastPick.why, "already current")
+			pick = g0.id
+			truthy(controls.pickAt(m, 10, 10, 1, { via = "pick" }))
+			eq(m.state.current, g0.id)
+			eq(m.jumpMark, nil); eq(m.jumpMarkGone.by, "pickAt")
+			eq(#marked(draw(ui)), 0)
+			-- the e2e's pick goes the same way
+			jump.press("station", 313, gc)
+			truthy(m.jumpMark)
+			truthy(controls.pickMetres(m, 0, 0))
+			eq(m.jumpMark, nil); eq(m.jumpMarkGone.by, "pickAt")
+		end)
+	end)
+	geometry.routeHits, geometry.pickGroups, geometry.onMark = keep.routeHits, keep.pickGroups, keep.onMark
+	if not ok then error(err, 0) end
+end)
+
+jguarded("row mark: the group chosen by a way no action saw takes it away at the next draw", function()
+	local w = fakeWorld()
+	withJumpTown(function()
+		local ui, gc = realJump(w)
+		jump.press("station", 313, gc)
+		local m = ui.current().opened.m
+		draw(ui)
+		local g0 = groupWith(m, 720)
+		truthy(model.setCurrent(m, g0.id))
+		truthy(m.jumpMark, "not seen yet")
+		eq(#marked(draw(ui)), 0)
+		eq(m.jumpMark, nil); eq(m.jumpMarkGone.by, "group changed")
+	end)
+end)
+
+jguarded("row mark: a press that marks no row (a line's, a stop of no group's, the hub's) takes the last one away", function()
+	local w = fakeWorld()
+	withJumpTown(function()
+		local ui, gc = realJump(w)
+		local m = nil
+		local function marked313()
+			jump.press("station", 313, gc)
+			m = ui.current().opened.m
+			truthy(m.jumpMark, "marked")
+			eq(#marked(draw(ui)), 1)
+		end
+		marked313()
+		local r = jump.press("line", 730, gc)
+		eq(r.mark, nil)
+		eq(m.jumpMark, nil, "a line window's"); eq(m.jumpMarkGone.by, "jump")
+		eq(#marked(draw(ui)), 0)
+		marked313()
+		jump.press("station", 300, gc)
+		eq(m.jumpMark, nil, "a stop of no group's"); eq(m.jumpMarkGone.by, "jump")
+		marked313()
+		m.state.hub = { kind = "stop", id = planMod.stop(m.state, "g313").id }
+		r = jump.press("station", 313, gc)
+		eq(r.why, "the hub")
+		eq(m.jumpMark, nil, "the hub's"); eq(m.jumpMarkGone.by, "jump")
+		eq(#marked(draw(ui)), 0)
+	end)
+end)
+
+jguarded("row mark: another group's heading or another row's button takes it away; the marked group's heading and the marked row's buttons keep it", function()
+	local w = fakeWorld()
+	withVehicles({ [720] = { 9019, 9020 }, [721] = { 9021 }, [730] = { 9030, 9031 } }, function()
+		withJumpTown(function()
+			local ui, gc = realJump(w)
+			local m = nil
+			local g0, g1 = nil, nil
+			local function stopMark()
+				jump.press("station", 313, gc)
+				m = ui.current().opened.m
+				g0, g1 = groupWith(m, 720), groupWith(m, 730)
+				truthy(m.jumpMark and m.jumpMark.kind == "stop", "a stop's mark")
+				draw(ui)
+			end
+			local function vehMark()
+				jump.press("vehicle", 9030, gc)
+				m = ui.current().opened.m
+				truthy(m.jumpMark and m.jumpMark.kind == "vehicle", "a vehicle's mark")
+				model.refreshLive(m)
+				draw(ui)
+			end
+			local function kept(what) truthy(m.jumpMark, what); eq(m.jumpMarkGone, nil, what) end
+			local function gone(by, what)
+				eq(m.jumpMark, nil, what)
+				eq(m.jumpMarkGone.by, by, what)
+				eq(#marked(draw(ui)), 0, what)
+			end
+			local fire = function() end
+			-- the marked group's heading and the marked row keep it
+			stopMark()
+			truthy(controls.toggleRecord(m, g1.id, 1)); kept("its own group's record")
+			truthy(controls.openLineManager(fire, m, g1.id, 1)); kept("its own group's line manager")
+			controls.terminalPress(m, g1.id, "g313"); kept("its own row's terminals")
+			-- what is on no group and no row keeps it
+			controls.chooseConsist(m, "bus", "nope"); kept("the foot's consist")
+			truthy(controls.setRanges(m, not m.showRanges)); kept("the ranges")
+			-- another group's
+			truthy(controls.toggleRecord(m, g0.id, 1)); gone("toggleRecord", "another group's record")
+			stopMark(); truthy(controls.openLineManager(fire, m, g0.id, 1)); gone("openLineManager", "another group's line manager")
+			stopMark(); controls.terminalPress(m, g1.id, "g311"); gone("terminalPress", "another row's terminals")
+			stopMark(); eq(controls.markTouch(m, "setColor", g1.id), false, "its own group's colour")
+			kept("its own group's colour")
+			truthy(controls.markTouch(m, "setColor", g0.id)); gone("setColor", "another group's colour")
+			-- a vehicle's row
+			vehMark()
+			truthy(controls.openVehicleWindow(fire, m, 9030)); kept("its own vehicle's window")
+			eq(controls.markTouch(m, "followVehicle", nil, { vehicle = 9030 }), false); kept("its own vehicle followed")
+			truthy(controls.openVehicleWindow(fire, m, 9031)); gone("openVehicleWindow", "another vehicle's window")
+			vehMark(); truthy(controls.markTouch(m, "followVehicle", nil, { vehicle = 9031 }))
+			gone("followVehicle", "another vehicle followed")
+			vehMark(); truthy(controls.markTouch(m, "terminalPress", groupWith(m, 730).id, { stop = "g313" }))
+			gone("terminalPress", "a stop's row under a vehicle's mark")
+			-- an action that did nothing keeps it
+			vehMark()
+			eq(controls.openVehicleWindow(nil, m, 9031), false); kept("a vehicle window not opened")
+			falsy(controls.toggleRecord(m, 99999, 1)); kept("no such group")
+		end)
+	end)
+end)
+
+jguarded("row mark: its own locate, the same group again, zoom, a map drag, the mouse, a read, a redraw and what did nothing keep it", function()
+	local w = fakeWorld()
+	withJumpTown(function()
+		local ui, gc = realJump(w)
+		local r = jump.press("station", 313, gc)
+		local m = ui.current().opened.m
+		local g1 = groupWith(m, 730)
+		local n = m.jumpMark.n
+		-- the press that set it answers with it
+		eq(r.mark, n)
+		draw(ui)
+		truthy(controls.rowLocate(m, "g313"), "its own row's locate")
+		falsy(controls.setCurrent(m, g1.id), "the same group again does nothing")
+		truthy(controls.zoom(m, 1))
+		controls.pan(m, 10, 5); controls.takePan(m)
+		controls.rowHover(m, g1.id, "g311", true, ui.hoverZone, false, {})
+		controls.rowHover(m, g1.id, "g311", false, ui.hoverZone, false, {})
+		truthy(controls.openMenu(m, "g311"))
+		truthy(controls.closeMenu(m))
+		-- a map stop's mark that only closes the menu, or chooses the
+		-- group shown
+		truthy(controls.openMenu(m, "g311"))
+		truthy(controls.clickStop(m, "g312"), "the menu closed")
+		falsy(controls.clickStop(m, "g313"), "its group already chosen")
+		model.refreshLive(m)
+		draw(ui); draw(ui)
+		falsy(controls.toggleStops(m, 99999), "no such group")
+		falsy(controls.undo(m), "nothing to undo")
+		falsy(controls.setTab(m, "lines"), "the tab shown already")
+		falsy(controls.rowLocate(m, "nope"))
+		truthy(m.jumpMark, "kept"); eq(m.jumpMark.n, n); eq(m.jumpMarkGone, nil)
+		eq(#marked(draw(ui)), 1)
+		-- a press that marks a row again (the e2e's jump is the same
+		-- press): the mark moves to the new one, not taken away
+		local r2 = jump.press("station", 313, gc)
+		truthy(m.jumpMark); eq(m.jumpMark.n, n + 1); eq(r2.mark, n + 1); eq(m.jumpMarkGone, nil)
+	end)
+end)
+
+jguarded("row mark: a press changes neither the Undo steps nor whether a group is changed", function()
+	local w = fakeWorld()
+	withJumpTown(function()
+		local ui, gc = realJump(w)
+		jump.press("line", 720, gc)
+		local m = ui.current().opened.m
+		draw(ui)
+		truthy(planMod.commit(m.history, m.state, "a step", function(st)
+			local s = planMod.stop(st, "g312")
+			s.x = s.x + 10
+			return true
+		end))
+		local function counts()
+			local st = {}
+			for _, g in ipairs(m.state.groups) do st[#st + 1] = tostring(planMod.status(m.state, g)) end
+			return #m.history.undo, #m.history.redo, table.concat(st, ",")
+		end
+		local u0, r0, s0 = counts()
+		local codec = require(P .. "codec.lua")
+		-- (the group the press chooses is the window's choice, not a change)
+		local function plan()
+			local cur = m.state.current
+			m.state.current = nil
+			local t = codec.encode(m.state)
+			m.state.current = cur
+			return t
+		end
+		local before = plan()
+		jump.press("station", 313, gc)
+		truthy(m.jumpMark)
+		draw(ui)
+		local u1, r1, s1 = counts()
+		eq(u1, u0); eq(r1, r0); eq(s1, s0)
+		eq(plan(), before, "the plan is as it was")
+		truthy(m.jumpMark, "the mark stays over the draw")
+	end)
+end)
+
+jguarded("row mark: a press from another stop moves it; the planner closed and opened again has none", function()
+	local w = fakeWorld()
+	withJumpTown(function()
+		local ui, gc = realJump(w)
+		jump.press("station", 313, gc)
+		local m = ui.current().opened.m
+		draw(ui)
+		local g0, g1 = groupWith(m, 720), groupWith(m, 730)
+		local n = m.jumpMark.n
+		local r = jump.press("station", 312, gc)
+		eq(r.action, "refocus")
+		eq(m.jumpMark.group, g0.id); eq(m.jumpMark.stop, "g312"); eq(m.jumpMark.n, n + 1)
+		eq(m.scrollTo.mark, n + 1, "scrolled to again")
+		draw(ui)
+		eq(#markedRows(m, g0.id), 1); eq(#markedRows(m, g1.id), 0)
+		-- closed: the mark goes
+		ui.close()
+		eq(m.jumpMark, nil); eq(m.jumpMarkGone.by, "close")
+		-- the town window's open: none
+		ui.open(gc, 42)
+		local m2 = ui.current().opened.m
+		truthy(m2 ~= m)
+		eq(m2.jumpMark, nil)
+		eq(#marked(draw(ui)), 0)
+	end)
+end)
+
+jguarded("row mark: the scroll goes to the row; with no row drawn to the section, and a row drawn later is not scrolled to", function()
+	local w = fakeWorld()
+	local keepPlace, keepMark = bridge.cardPlace, bridge.markPlace
+	local ok, err = pcall(function()
+		bridge.cardPlace = function(_, gid) return { group = gid, inScroll = true, topInScroll = true } end
+		bridge.markPlace = function() return { row = true, inScroll = true, topInScroll = true } end
+		withJumpTown(function()
+			local ui, gc = realJump(w)
+			jump.press("station", 313, gc)
+			local m = ui.current().opened.m
+			ensured = {}
+			local tree = draw(ui)
+			mapStep(tree); mapStep(tree)
+			eq(#ensured, 1)
+			eq(ensured[1], ui.nodes().markStop.ref:get(), "the row's node, not the section's")
+			eq(m.scrollTried.target, "row"); eq(m.scrollTried.reached, true)
+			eq(bridge.markState(m).scroll.target, "row")
+		end)
+		-- a vehicle bought after the open: not in the list yet
+		withVehicles({ [720] = { 9019 } }, function()
+			withJumpTown(function()
+				local ui, gc = realJump(w)
+				jump.press("vehicle", 9020, gc)
+				local m = ui.current().opened.m
+				local g0 = groupWith(m, 720)
+				model.refreshLive(m)
+				ensured = {}
+				local tree = draw(ui)
+				eq(m.jumpMark.drawn, false)
+				mapStep(tree); mapStep(tree)
+				eq(#ensured, 1)
+				eq(ensured[1], ui.nodes().cards[m.cardRefIndex[g0.id]]:get(), "the section's node")
+				eq(m.scrollTried.target, "section"); eq(m.scrollTried.rowWhy, "the row was not drawn")
+				eq(bridge.markState(m).scroll.rowWhy, "the row was not drawn")
+				-- the row comes: its ground, no scroll
+				fakeRead.lineVehicles = function(line)
+					if line ~= 720 then return {} end
+					return { { entity = 9019, name = "a" }, { entity = 9020, name = "b" } }
+				end
+				model.refreshLive(m)
+				tree = draw(ui)
+				eq(m.jumpMark.drawn, true)
+				eq(#marked(tree), 1)
+				for _ = 1, 4 do mapStep(tree) end
+				eq(#ensured, 1, "no scroll to the row drawn later")
+			end)
+		end)
+	end)
+	bridge.cardPlace, bridge.markPlace = keepPlace, keepMark
+	if not ok then error(err, 0) end
+end)
+
+jguarded("row mark: a stop listed twice in its group marks the first row only, with one ref told", function()
+	local w = fakeWorld()
+	local keepInfo = model.routeInfo
+	local ok, err = pcall(function()
+		withJumpTown(function()
+			local ui, gc = realJump(w)
+			jump.press("station", 311, gc)
+			local m = ui.current().opened.m
+			local g0, g1 = groupWith(m, 720), groupWith(m, 730)
+			eq(m.jumpMark.group, g0.id, "311's lowest group")
+			-- 311 twice in the group's order
+			model.routeInfo = function(mm, g)
+				local i = keepInfo(mm, g)
+				if g.id ~= g0.id or not i.orders[1] then return i end
+				local c = {}
+				for k, v in pairs(i) do c[k] = v end
+				local o = {}
+				for _, s in ipairs(i.orders[1]) do o[#o + 1] = s end
+				o[#o + 1] = planMod.stop(mm.state, "g311")
+				c.orders = { o }
+				return c
+			end
+			-- the other group that has 311 open too
+			m.openStops[g1.id] = true
+			local tree = draw(ui)
+			local n311 = 0
+			for _, row in ipairs(m.listDrawn[tostring(g0.id)]) do if row.stop == "g311" then n311 = n311 + 1 end end
+			eq(n311, 2, "311 listed twice")
+			local rows = markedRows(m, g0.id)
+			eq(#rows, 1)
+			local first = nil
+			for i, row in ipairs(m.listDrawn[tostring(g0.id)]) do
+				if row.stop == "g311" and not first then first = i end
+			end
+			eq(m.listDrawn[tostring(g0.id)][first].mark, true, "the first of the two")
+			eq(#markedRows(m, g1.id), 0, "not in the other group's list")
+			eq(#marked(tree), 1)
+			-- the StopRow parts told one ref, the marked row's
+			local told = 0
+			for _, sr in ipairs(recipes(tree, "BhpStopRow")) do
+				if #marked(sr.out) > 0 then
+					told = told + 1
+					eq(sr.params.stop, "g311")
+				end
+			end
+			eq(told, 1)
+			eq(ui.nodes().markStop.n, m.jumpMark.n)
+		end)
+	end)
+	model.routeInfo = keepInfo
+	if not ok then error(err, 0) end
+end)
+
+jguarded("row mark: of a stop listed in two groups and twice in its own, only the marked row's locate keeps it; the e2e's rowlocate is the same row by default", function()
+	local w = fakeWorld()
+	local keepInfo = model.routeInfo
+	local ok, err = pcall(function()
+		withJumpTown(function()
+			local ui, gc = realJump(w)
+			local m, g0, g1
+			-- 311 twice in the loop's order
+			model.routeInfo = function(mm, g)
+				local i = keepInfo(mm, g)
+				if not g0 or g.id ~= g0.id or not i.orders[1] then return i end
+				local c = {}
+				for k, v in pairs(i) do c[k] = v end
+				local o = {}
+				for _, s in ipairs(i.orders[1]) do o[#o + 1] = s end
+				o[#o + 1] = planMod.stop(mm.state, "g311")
+				c.orders = { o }
+				return c
+			end
+			-- the locate buttons of 311's rows: the marked one, the loop's
+			-- other row, the other group's row
+			local function rows311()
+				jump.press("station", 311, gc)
+				m = ui.current().opened.m
+				g0, g1 = groupWith(m, 720), groupWith(m, 730)
+				eq(m.jumpMark.group, g0.id)
+				m.openStops[g1.id] = true
+				local tree = draw(ui)
+				local own, again, other
+				for _, r in ipairs(recipes(tree, "BhpStopRow")) do
+					if r.params.stop == "g311" then
+						local parts = r.params.make(false)
+						local btn = find(parts, function(n) return n.widget == "Button" and n.params
+							and type(n.params.meta) == "table" and n.params.meta.tooltip == "BHP_TIP_STOPROW" end)[1]
+						if r.params.group == g1.id then other = btn
+						elseif #marked(parts) > 0 then own = btn
+						else again = btn end
+					end
+				end
+				truthy(own and again and other, "three rows of 311")
+				return own, again, other
+			end
+			local own = rows311()
+			own.params.onClick()
+			truthy(m.jumpMark, "the marked row's own locate")
+			local _, again = rows311()
+			again.params.onClick()
+			eq(m.jumpMark, nil, "its second row in the same list"); eq(m.jumpMarkGone.by, "rowLocate")
+			local _, _, other = rows311()
+			other.params.onClick()
+			eq(m.jumpMark, nil, "the other group's row"); eq(m.jumpMarkGone.by, "rowLocate")
+			-- the e2e's rowlocate: the group's first row of the stop unless
+			-- row says another
+			rows311()
+			local r = bridge.run({ seq = 1, op = "rowlocate", args = { group = g0.id, stop = "g311" } })
+			eq(r.error, nil); truthy(r.changed); truthy(m.jumpMark, "the e2e's: the marked row")
+			r = bridge.run({ seq = 2, op = "rowlocate", args = { group = g1.id, stop = "g311" } })
+			eq(r.error, nil)
+			eq(m.jumpMark, nil, "the e2e's: the other group's row")
+			rows311()
+			local second = nil
+			for i, row in ipairs(m.listDrawn[tostring(g0.id)]) do
+				if row.stop == "g311" and not row.mark then second = i end
+			end
+			truthy(second, "the second row of 311")
+			r = bridge.run({ seq = 3, op = "rowlocate", args = { group = g0.id, stop = "g311", row = second } })
+			eq(r.error, nil)
+			eq(m.jumpMark, nil, "the e2e's: the loop's second row")
+		end)
+	end)
+	model.routeInfo = keepInfo
+	if not ok then error(err, 0) end
+end)
+
+jguarded("row mark: the marked group's colour, one more consist and replace through the record's wrapper keep it; another group's take it", function()
+	local w = fakeWorld()
+	local keepColor, keepAdd, keepRep, keepCan = model.setColor, model.addConsist, model.replaceLine, controls.canSetColor
+	local ok, err = pcall(function()
+		withJumpTown(function()
+			local ui, gc = realJump(w)
+			model.setColor = function() return true, 1 end
+			model.addConsist = function() return true end
+			model.replaceLine = function() return true end
+			controls.canSetColor = function() return true end
+			local m, g0, g1
+			local function mark()
+				jump.press("station", 313, gc)
+				m = ui.current().opened.m
+				g0, g1 = groupWith(m, 720), groupWith(m, 730)
+				eq(m.jumpMark.group, g1.id)
+				draw(ui)
+			end
+			-- a build module in the second place: a place off by one
+			-- reads it (or the colour, the line) as the group
+			local B = {}
+			local fn = function() end
+			mark()
+			truthy(controls.setColor(m, B, g1.id, { 1, 0, 0 })); truthy(m.jumpMark, "its own colour")
+			truthy(controls.addConsist(m, B, g1.id, 1, fn)); truthy(m.jumpMark, "its own consist added")
+			truthy(controls.replaceLine(m, B, g1.id, 1, fn, {})); truthy(m.jumpMark, "its own replace")
+			truthy(controls.setColor(m, B, g0.id, { 1, 0, 0 }))
+			eq(m.jumpMark, nil, "another group's colour"); eq(m.jumpMarkGone.by, "setColor")
+			mark()
+			truthy(controls.addConsist(m, B, g0.id, 1, fn))
+			eq(m.jumpMark, nil, "another group's consist added"); eq(m.jumpMarkGone.by, "addConsist")
+			mark()
+			truthy(controls.replaceLine(m, B, g0.id, 1, fn, {}))
+			eq(m.jumpMark, nil, "another group's replace"); eq(m.jumpMarkGone.by, "replaceLine")
+		end)
+	end)
+	model.setColor, model.addConsist, model.replaceLine, controls.canSetColor = keepColor, keepAdd, keepRep, keepCan
+	if not ok then error(err, 0) end
+end)
+
+jguarded("row mark: the window's own presses: another vehicle's follow, another row's terminals and another group's replace dialog take it and draw again; the marked ones keep it", function()
+	local w = fakeWorld()
+	local terminal = require(P .. "terminal.lua")
+	local keepRow, keepRows, keepDlg = terminal.row, model.lineRows, model.replaceDialog
+	local ok, err = pcall(function()
+		withVehicles({ [720] = { 9019, 9020 }, [721] = { 9021 }, [730] = { 9030, 9031 } }, function()
+			withJumpTown(function()
+				local ui, gc = realJump(w)
+				-- every row has the terminal button; at the press the row
+				-- says none, so the press stops after the mark's check
+				local pressing = false
+				terminal.row = function()
+					if pressing then return { shown = false, why = "notOnLine", visits = {} } end
+					return { shown = true, visits = { { line = 730, stopIndex = 0 } } }
+				end
+				-- every line's replace pressable, its dialog one of a vehicle
+				model.lineRows = function(...)
+					local out = keepRows(...)
+					for _, r in ipairs(out) do r.replace = { disabled = false, n = 1, vehicles = { 1 } } end
+					return out
+				end
+				model.replaceDialog = function() return { n = 1, label = "X", cost = 1, text = "X", vehicles = { 1 } } end
+				local m, g0, g1
+				local function stopMark()
+					jump.press("station", 313, gc)
+					m = ui.current().opened.m
+					g0, g1 = groupWith(m, 720), groupWith(m, 730)
+					model.refreshLive(m)
+					return draw(ui)
+				end
+				local function term(tree, stop)
+					for _, r in ipairs(recipes(tree, "BhpStopRow")) do
+						if r.params.group == g1.id and r.params.stop == stop then
+							local b = find(r.params.make(false), function(n)
+								return n.__recipe and n.__recipe.name == "BhpTermButton" end)[1]
+							return assert(b, "the terminal button of " .. stop)
+						end
+					end
+				end
+				-- terminals: the marked row's keep it, another row's take it
+				-- and draw again
+				local tree = stopMark()
+				local rev = m.mapRev or 0
+				pressing = true
+				term(tree, "g313").params.press(0.5, 0.5)
+				pressing = false
+				truthy(m.jumpMark, "the marked row's terminals")
+				tree = draw(ui)
+				rev = m.mapRev or 0
+				local b311 = term(tree, "g311")
+				pressing = true
+				b311.params.press(0.5, 0.5)
+				pressing = false
+				eq(m.jumpMark, nil, "another row's terminals"); eq(m.jumpMarkGone.by, "terminalPress")
+				eq(m.mapRev, rev + 1, "drawn again")
+				-- the replace dialog: the marked group's keeps it, another
+				-- group's takes it and draws again
+				stopMark()
+				truthy(m.pressDrawn["replace:" .. g1.id .. ":1"], "the marked group's replace drawn")
+				m.pressDrawn["replace:" .. g1.id .. ":1"]()
+				truthy(m.jumpMark, "the marked group's replace dialog")
+				draw(ui)
+				rev = m.mapRev or 0
+				local keepSay = model.say
+				-- (the dialog that cannot open draws too: not here)
+				model.say = function() end
+				local okP, errP = pcall(m.pressDrawn["replace:" .. g0.id .. ":1"])
+				model.say = keepSay
+				truthy(okP, errP)
+				eq(m.jumpMark, nil, "another group's replace dialog"); eq(m.jumpMarkGone.by, "replaceDialog")
+				truthy((m.mapRev or 0) > rev, "drawn again")
+				-- follow: the marked vehicle's keeps it, another's takes it
+				-- and draws again
+				local function follow(t, name)
+					local row = find(t, function(n)
+						return n.widget ~= nil and #find(n, function(x) return x.widget == "TextView" and x.params
+							and x.params.text == name end) > 0
+							and #find(n, function(x) return x.widget == "Button" and x.params and type(x.params.meta) == "table"
+								and x.params.meta.tooltip == "BHP_TIP_VEHROW" end) == 1
+							and #find(n, function(x) return x.widget == "Button" and x.params and type(x.params.meta) == "table"
+								and x.params.meta.tooltip ~= "BHP_TIP_VEHROW" and x.params.meta.tooltip ~= nil
+								and x.params.meta.tooltip:find("BHP_TIP_VEHROW", 1, true) end) == 0
+					end)
+					local best = nil
+					-- the smallest node with the name and one follow button:
+					-- the vehicle's row
+					for _, n in ipairs(row) do
+						if not best or #find(n, function() return true end) < #find(best, function() return true end) then best = n end
+					end
+					assert(best, "the row of " .. name)
+					return find(best, function(x) return x.widget == "Button" and x.params and type(x.params.meta) == "table"
+						and x.params.meta.tooltip == "BHP_TIP_VEHROW" end)[1]
+				end
+				jump.press("vehicle", 9030, gc)
+				m = ui.current().opened.m
+				model.refreshLive(m)
+				tree = draw(ui)
+				truthy(m.jumpMark and m.jumpMark.vehicle == 9030)
+				follow(tree, "Bus 9030").params.onClick()
+				truthy(m.jumpMark, "the marked vehicle followed")
+				tree = draw(ui)
+				rev = m.mapRev or 0
+				follow(tree, "Bus 9031").params.onClick()
+				eq(m.jumpMark, nil, "another vehicle followed"); eq(m.jumpMarkGone.by, "followVehicle")
+				eq(m.mapRev, rev + 1, "drawn again")
+			end)
+		end)
+	end)
+	terminal.row, model.lineRows, model.replaceDialog = keepRow, keepRows, keepDlg
+	if not ok then error(err, 0) end
+end)
+
+jguarded("row mark: once the scroll is done, redraws, reads and the refs told again call no ensureVisible", function()
+	local w = fakeWorld()
+	local keepMark = bridge.markPlace
+	local ok, err = pcall(function()
+		bridge.markPlace = function() return { row = true, inScroll = true, topInScroll = true } end
+		withJumpTown(function()
+			local ui, gc = realJump(w)
+			jump.press("station", 313, gc)
+			local m = ui.current().opened.m
+			ensured = {}
+			local tree = draw(ui)
+			for _ = 1, 3 do mapStep(tree) end
+			eq(#ensured, 1)
+			eq(m.scrollTo.done, true)
+			for _ = 1, 3 do
+				model.refreshLive(m)
+				tree = draw(ui)
+				for _ = 1, 3 do mapStep(tree) end
+			end
+			eq(#ensured, 1)
+			truthy(m.jumpMark)
+		end)
+	end)
+	bridge.markPlace = keepMark
+	if not ok then error(err, 0) end
+end)
+
+jguarded("row mark: no ensureVisible, one that fails, or three calls short: no error and no log line, the ground kept, the reason read", function()
+	local w = fakeWorld()
+	local keepMark, keepLog = bridge.markPlace, fakeRead.log
+	local ok, err = pcall(function()
+		-- every read.log call (the scroll's cap line is one), whatever it says
+		local logs = {}
+		fakeRead.log = function(key) logs[#logs + 1] = key end
+		local function case(prep, place)
+			bridge.markPlace = place or function() return { row = true, inScroll = true, topInScroll = true } end
+			local r = nil
+			withJumpTown(function()
+				local ui, gc = realJump(w)
+				jump.press("station", 313, gc)
+				local m = ui.current().opened.m
+				ensured = {}
+				local tree = draw(ui)
+				local n0 = #logs
+				prep(ui.nodes().markStop.ref:get())
+				for _ = 1, 6 do mapStep(tree) end
+				r = { m = m, tried = m.scrollTried, logs = #logs - n0, marked = #marked(draw(ui)) }
+			end)
+			return r
+		end
+		local out = function() return { row = true, inScroll = false, topInScroll = false } end
+		-- this build's ref has no ensureVisible (40444's types)
+		local r = case(function(node) node.ensureVisible = nil end)
+		eq(r.tried.target, "row"); eq(r.tried.ok, false); eq(r.tried.why, "no ensureVisible on the ref")
+		eq(r.tried.tries, 1); eq(r.m.scrollTo.done, true)
+		eq(#ensured, 0); eq(r.marked, 1); eq(r.logs, 0)
+		eq(bridge.markState(r.m).scroll.why, "no ensureVisible on the ref")
+		-- one that raises, the row out of the list after it: not called
+		-- again on the frames after (a section's would be), never reached
+		local raised = 0
+		r = case(function(node)
+			node.ensureVisible = function()
+				raised = raised + 1
+				error("refused")
+			end
+		end, out)
+		eq(r.tried.ok, false); truthy(tostring(r.tried.why):find("refused", 1, true), r.tried.why)
+		eq(raised, 1, "called once"); eq(r.tried.tries, 1); eq(#r.tried.calls, 1)
+		eq(r.tried.reached, nil); eq(r.m.scrollTo.done, true)
+		eq(r.marked, 1); eq(r.logs, 0)
+		-- three calls, the row never in the list: no log line
+		r = case(function() end, out)
+		eq(r.tried.tries, 3); eq(r.tried.reached, nil); eq(r.m.scrollTo.done, true)
+		eq(#ensured, 3); eq(r.marked, 1)
+		truthy(r.tried.calls[#r.tried.calls].capped)
+		eq(r.logs, 0, "no log line for the row out of reach")
+		eq(#w.logs, 0)
+	end)
+	bridge.markPlace, fakeRead.log = keepMark, keepLog
+	if not ok then error(err, 0) end
+end)
+
+------------------------------------------------------------------------
 -- (c2) the plugin: read in a join, again each step timer; drawn again
 -- only when the answer changes
 ------------------------------------------------------------------------
@@ -60854,6 +65130,46 @@ test("spec 11.68 (e): the button's text is BHP_OPEN; icon and text fit an entity
 	eq(section.jumpWidth("", 14), 4 + 4 + 16 + 4)
 	eq(section.jumpWidth("ab", 14), section.JUMP_EXTRA + section.textWidth("ab", 14))
 	eq(section.JUMP_EXTRA, require(P .. "jumpbar.lua").BUTTON_EXTRA)
+end)
+
+test("regression: the replace dialog's Japanese names the line with no space before の and breaks after 編成を", function()
+	-- the dialog wraps Japanese at any character, so its first sentence
+	-- broke inside 入れ替えます; the line's name ends in its own word (右回り),
+	-- so a space before の read as a gap
+	local present = require(P .. "present.lua")
+	local all = readStrings()
+	local v = { line = "Havant A 右回り", n = 1, consist = "X", cost = "$1" }
+	eq(present.format(all.ja.BHP_REPLACE_BODY, v), "Havant A 右回りの 1 編成を\n入れ替えます。\n入れ替え先: X\n差額: $1")
+	eq(present.format(all.ja.BHP_REPLACE_BODY_NOSELL, v),
+		"Havant A 右回りの 1 編成を\n入れ替えます。\n入れ替え先: X\n費用: $1（古い車両を売った額が戻ります）")
+	-- English as it was
+	eq(all.en.BHP_REPLACE_BODY, "Replaces {n} on {line}.\nWith: {consist}\nDifference: {cost}")
+	eq(all.en.BHP_REPLACE_BODY_NOSELL, "Replaces {n} on {line}.\nWith: {consist}\nCost: {cost} (selling the old ones brings money back)")
+end)
+
+test("regression: the two-icon notes' words fit their wrap width at every font setting in every language", function()
+	-- the cut line's row and the could-not-be-laid row draw the alert and
+	-- the track icon before the text: a word wider than what is left would
+	-- run past the card however the row wraps
+	local all = readStrings()
+	local room = section.noteWrapWidth({ "alert", "track" })
+	local measured = 0
+	for _, lang in ipairs(testLangs("")) do
+		for _, key in ipairs({ "BHP_LINE_CUT", "BHP_SEC_TRACK_FAILED_N" }) do
+			local text = all[lang] and all[lang][key]
+			truthy(type(text) == "string" and #text > 0, lang .. " has no " .. key)
+			-- the names put in are the player's; the template's own words
+			text = text:gsub("{[%w_]+}", "")
+			for scale, f in pairs(section.FONT_SCALES) do
+				for word in text:gmatch("%S+") do
+					local w = section.textWidth(word, f.annotation)
+					truthy(w <= room, string.format("%s %s %s: %q %d > %d", lang, key, scale, word, w, room))
+					measured = measured + 1
+				end
+			end
+		end
+	end
+	truthy(measured > 0, "nothing measured")
 end)
 
 test("spec 11.68 (e) css: the title's button has no style of its own (base's bar's)", function()

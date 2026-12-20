@@ -141,7 +141,7 @@ local listeners = {}
 -- while its window is drawn, else nil; and the town of a current whose
 -- window is gone (stale), else nil. ui.current is cleared by the window's
 -- onClose only; a window taken away without it (whether base's close-all
--- calls onClose is not on record) leaves it set (the review of 1257559).
+-- calls onClose is not on record) leaves it set.
 local function shownOf(env, ui)
 	local okCur, cur = pcall(ui.current)
 	if not okCur or type(cur) ~= "table" then return nil, nil end

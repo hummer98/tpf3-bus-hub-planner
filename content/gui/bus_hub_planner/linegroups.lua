@@ -116,6 +116,9 @@ end
 --     "tram", why, ... } (model.readGroups: bus, a tram when a tram depot
 --     of the town reaches its stops);
 --     nil or none: bus
+--   orderOf(line): the number the save keeps for a line (orderstore.lua),
+--     nil for one with none; not given: the groups keep the order of their
+--     first line's id
 -- Returns groups = { { lines = {line 1[, line 2]}, kind = "p2p" | "loop1"
 -- | "loop", mode = "bus" | "tram", start = where line 1 starts (its first
 -- station group; an out-and-back's end met first), order = stop ids after
@@ -124,7 +127,10 @@ end
 -- b} or nil, veh = the vehicles of the mode on its line, the fewer of a
 -- loop's two: a build and + buy each line up to veh, so the fewer is the
 -- number that buys nothing on its own, pick = emptyMode's answer for a
--- line 1 with no vehicles } } in the order of their first line's id, and
+-- line 1 with no vehicles, orderNo = the lowest number orderOf gave its
+-- lines, nil none } } in the order of their first line's id; with orderOf,
+-- by orderNo first (a group whose lines were split or joined takes the
+-- lowest), those with none after them in that order, and
 -- skipped = { [line] = why } for the lines of the list that are no group:
 -- "nostops", "outside", "notroad", "shape", "start", "stop".
 --   A line without the hub is a group that does not stop at the hub (a
@@ -285,6 +291,27 @@ function linegroups.read(input)
 		end
 	end
 	table.sort(groups, function(x, y) return x.first < y.first end)
+	if input.orderOf then
+		-- the numbers kept in the save tell the order the groups were made
+		-- in, which the line ids do not; the same number (or none) keeps the
+		-- order of the ids, as a sort by place does
+		for i, g in ipairs(groups) do
+			g.place = i
+			for _, l in ipairs(g.lines) do
+				local n = input.orderOf(l)
+				if type(n) == "number" and (g.orderNo == nil or n < g.orderNo) then g.orderNo = n end
+			end
+		end
+		table.sort(groups, function(x, y)
+			if x.orderNo ~= y.orderNo then
+				if x.orderNo == nil then return false end
+				if y.orderNo == nil then return true end
+				return x.orderNo < y.orderNo
+			end
+			return x.place < y.place
+		end)
+		for _, g in ipairs(groups) do g.place = nil end
+	end
 	for _, g in ipairs(groups) do g.first = nil end
 	return { groups = groups, skipped = skipped }
 end

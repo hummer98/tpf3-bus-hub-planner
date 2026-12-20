@@ -12,6 +12,8 @@ local trace = require "hummer_bus_hub_planner::/gui/bus_hub_planner/trace.lua"
 local read = require "hummer_bus_hub_planner::/gui/bus_hub_planner/game_read.lua"
 -- base's "Select Terminals" from a built group's stop row (spec 11.47 stage 2)
 local terminal = require "hummer_bus_hub_planner::/gui/bus_hub_planner/terminal.lua"
+-- a vehicle row's right-click menu (spec 11.72)
+local vehmenu = require "hummer_bus_hub_planner::/gui/bus_hub_planner/vehmenu.lua"
 
 local T = model.T
 local controls = {}
@@ -43,12 +45,172 @@ end
 -- made the group current (a stop's or a line's click, a new group made
 -- there; spec 11.9), not on a click on a section, which is in view.
 -- now: at once, with no draw first (the e2e's scrollto, BHP-40).
-local function askScroll(m, gid, now)
+-- mark: the row mark's n (controls.markRow): the list scrolls to that
+-- row instead of the section, when the row is drawn.
+local function askScroll(m, gid, now, mark)
 	local at = m.plannerDraws or 0
 	if now then at = at - 1 end
-	m.scrollTo = { group = gid, n = ((type(m.scrollTo) == "table" and m.scrollTo.n) or 0) + 1, at = at }
+	m.scrollTo = { group = gid, n = ((type(m.scrollTo) == "table" and m.scrollTo.n) or 0) + 1, at = at, mark = mark }
 end
 controls.askScroll = askScroll
+
+------------------------------------------------------------------------
+-- the row a window's button opened the planner for (jump.lua)
+------------------------------------------------------------------------
+
+-- Pressed from a stop's or a vehicle's window, the planner opens a list
+-- in which that one row is hard to find at a glance, so the row keeps a
+-- ground of its own (ui.lua bhp-row-mark) until the player works on
+-- another row or group, or closes the planner. It is the window's, not
+-- the plan's: m.jumpMark, in no Undo step and no change of the plan.
+-- { kind ("stop" or "vehicle"), group, stop (the plan's stop id) or
+-- vehicle (its entity), vehK (the vehicle list's key), n, drawn (the
+-- last draw made its row), hist (the Undo history's ends when it was
+-- set) }. m.jumpMarkGone: what took the last one away.
+
+-- The two ends of an Undo history: a step made, undone or redone changes
+-- one of them (plan.commit, plan.undo, plan.redo), and a history made
+-- anew with no steps (an open's turn of the loops) changes neither.
+local function histEnds(h)
+	if type(h) ~= "table" then return false, false end
+	local u, r = h.undo, h.redo
+	return type(u) == "table" and u[#u] or false, type(r) == "table" and r[#r] or false
+end
+
+-- Sets the mark (jump.apply). mark: { kind, group, stop | vehicle, vehK }.
+-- Returns the mark's n, for the scroll asked with it.
+function controls.markRow(m, mark)
+	local n = ((type(m.jumpMark) == "table" and m.jumpMark.n) or (m.jumpMarkN or 0)) + 1
+	m.jumpMarkN = n
+	local u, r = histEnds(m.history)
+	m.jumpMark = { kind = mark.kind, group = mark.group, stop = mark.stop, vehicle = mark.vehicle, vehK = mark.vehK,
+		n = n, drawn = false, hist = { u, r } }
+	m.jumpMarkGone = nil
+	return n
+end
+
+-- Takes the mark away; by: what did (the action's name). Returns
+-- whether there was one.
+function controls.clearMark(m, by)
+	if type(m) ~= "table" or type(m.jumpMark) ~= "table" then return false end
+	m.jumpMark = nil
+	m.jumpMarkGone = { by = by, draw = m.plannerDraws }
+	pcall(trace.add, "ui.markGone", { by = by })
+	return true
+end
+
+-- Whether the plan changed since the mark was set (an Undo step made,
+-- undone or redone, by any action, the map's drags too).
+local function planMoved(m)
+	local mk = m.jumpMark
+	if type(mk) ~= "table" or type(mk.hist) ~= "table" then return false end
+	local u, r = histEnds(m.history)
+	return u ~= mk.hist[1] or r ~= mk.hist[2]
+end
+
+-- Before each draw of the planner: the mark goes with a change of the plan
+-- the actions below did not see (a stop dragged on the map), and its row
+-- is to be found again (drawn). Returns the mark, nil when none.
+function controls.markCheck(m)
+	if type(m) ~= "table" or type(m.jumpMark) ~= "table" then return nil end
+	if planMoved(m) then
+		controls.clearMark(m, "plan changed")
+		return nil
+	end
+	-- the group chosen by a way the actions below did not see: the mark is
+	-- of the group it was set with (jump.apply made that one current)
+	if type(m.state) == "table" and m.state.current ~= m.jumpMark.group then
+		controls.clearMark(m, "group changed")
+		return nil
+	end
+	m.jumpMark.drawn, m.jumpMark.row = false, nil
+	return m.jumpMark
+end
+
+-- An action on group gid (nil: on no group) or on a row of a list (row:
+-- { stop = the plan's stop id } or { vehicle = its entity }; nil: on no
+-- row) takes the mark away when it is on another group, or on another
+-- row than the marked one. The marked group's own heading's actions that
+-- change no plan (colour, record, Line Manager, replace, one more
+-- consist) and the marked row's own buttons keep it, as does what is on
+-- no group and no row (the foot's consist, the zoom); its + and -, kind,
+-- bus or tram, hub, suggested order and route change the plan, so they
+-- take it (planMoved).
+-- by: the action's name. Returns whether it took the mark.
+function controls.markTouch(m, by, gid, row)
+	local mk = type(m) == "table" and m.jumpMark or nil
+	if type(mk) ~= "table" then return false end
+	local other = gid ~= nil and gid ~= mk.group
+	if not other and type(row) == "table" then
+		if row.vehicle ~= nil then
+			other = not (mk.kind == "vehicle" and row.vehicle == mk.vehicle)
+		elseif row.stop ~= nil then
+			other = not (mk.kind == "stop" and row.stop == mk.stop)
+		end
+	end
+	if not other then return false end
+	return controls.clearMark(m, by)
+end
+
+-- The actions that take the mark away when they did something (their
+-- answer true): another group chosen, a list opened or closed, another
+-- tab, the plan's own steps. A stop row's locate takes it unless the row
+-- is the marked one. A change of the plan by any other action takes it
+-- too (planMoved). Not: the zoom, a menu opened, the mouse over a row,
+-- the map dragged, nor what did nothing.
+local MARK_CLEARS = { setCurrent = true, doubleClickStop = true, toggleStops = true,
+	toggleVehicles = true, moveStop = true, dropStop = true, setTab = true, undo = true, redo = true, build = true,
+	place = true }
+local MARK_ROW_CLEARS = { rowLocate = true, exLocate = true, hubLocate = true }
+-- The actions on one group's heading that are no step of the plan: the
+-- place of the group's id among their arguments (controls.markTouch).
+-- (A stop's mark on the map, clickStop, takes it where it chooses
+-- another group: chooseFromMap.)
+local MARK_GROUP_ARG = { vehMinus = 2, vehPlus = 2, setColor = 3, toggleRecord = 2, addConsist = 3,
+	replaceLine = 3, openLineManager = 3 }
+
+-- the model among an action's arguments (the first, or openLineManager's
+-- second after fireEvent)
+local function modelOf(args)
+	for i = 1, math.min(args.n or #args, 2) do
+		local v = args[i]
+		if type(v) == "table" and type(v.state) == "table" then return v end
+	end
+	return nil
+end
+
+-- After a traced action (the wrapper below): m, the action's arguments
+-- and its answer.
+local function markAfter(name, args, r)
+	local m = modelOf(args)
+	if type(m) ~= "table" or type(m.jumpMark) ~= "table" then return end
+	if r and MARK_CLEARS[name] then
+		controls.clearMark(m, name)
+	elseif r and MARK_GROUP_ARG[name] then
+		if not controls.markTouch(m, name, args[MARK_GROUP_ARG[name]]) and planMoved(m) then
+			controls.clearMark(m, name)
+		end
+	elseif r and MARK_ROW_CLEARS[name] then
+		local mk = m.jumpMark
+		-- the marked row's own locate keeps it: a stop's row, or the
+		-- group's own first stop heading the list (hubLocate, whose stop
+		-- is its third argument and its row the fourth; the others' the
+		-- second and the third). The same stop's row in another group's
+		-- list, or again further down its own, is another row: the row
+		-- (at: its group and place in the list) is the one the last draw
+		-- marked (mk.row, ui.lua). With no row given, the stop alone
+		local stop = name == "hubLocate" and args[3] or args[2]
+		local at = args[3]
+		if name == "hubLocate" then at = args[4] end
+		local own = mk.kind == "stop" and (name == "rowLocate" or name == "hubLocate") and stop == mk.stop
+		if own and at ~= nil then
+			own = type(at) == "table" and at.group == mk.group and at.row == mk.row
+		end
+		if not own then controls.clearMark(m, name) end
+	elseif planMoved(m) then
+		controls.clearMark(m, name)
+	end
+end
 
 -- Whether the list's scroll to a section is called again on the frames
 -- after, until the section lies within the list (ui.lua scrollToCurrent,
@@ -73,7 +235,7 @@ function controls.resetScrollRetry() SCROLL_RETRY = true end
 -- Whether a group's swatch is base's colour chooser (on, play's) or the
 -- plain square of before (off): no record says the chooser works in a mod
 -- window, so the e2e can take it away without a change of the code to
--- tell a fault of it from one of the rest (the review of the chooser). In
+-- tell a fault of it from one of the rest. In
 -- no save; back to on when the UI is read again.
 local SWATCH_CHOOSER = true
 function controls.swatchChooser() return SWATCH_CHOOSER end
@@ -100,10 +262,13 @@ function controls.setBadgeImage(on)
 	return true
 end
 
--- Makes group gid the current one from the map. Not an Undo step. Returns
--- whether it changed.
-local function chooseFromMap(m, gid)
+-- Makes group gid the current one from the map. Not an Undo step. A
+-- group chosen there takes away the row mark (controls.markRow) of the
+-- group before: the map's line click comes through no traced action.
+-- by: the action's name for the mark. Returns whether it changed.
+local function chooseFromMap(m, gid, by)
 	if not model.setCurrent(m, gid) then return false end
+	controls.clearMark(m, by)
 	askScroll(m, gid)
 	return true
 end
@@ -142,7 +307,7 @@ function controls.clickStop(m, id)
 		rec.why = gid == nil and "in no group" or nil
 	end
 	rec.group = gid
-	local changed = gid ~= nil and chooseFromMap(m, gid)
+	local changed = gid ~= nil and chooseFromMap(m, gid, "clickStop")
 	if gid ~= nil then rec.why = changed and "chosen" or "already current" end
 	notePick(m, rec)
 	return changed
@@ -353,7 +518,7 @@ function controls.pickAt(m, px, py, k, rec)
 	end
 	local gid = planMod.cycleGroup(m.state, groups)
 	rec.group = gid
-	local changed = chooseFromMap(m, gid)
+	local changed = chooseFromMap(m, gid, "pickAt")
 	return done(changed and "chosen" or "already current", changed)
 end
 
@@ -627,7 +792,10 @@ end
 
 -- The tabs ("stops", "lines"): only a click on one switches them.
 function controls.setTab(m, tab)
-	return model.setTab(m, tab)
+	local changed = model.setTab(m, tab)
+	-- a vehicle row's menu goes with the lines tab (spec 11.72)
+	if changed then pcall(vehmenu.prune, m) end
+	return changed
 end
 
 -- The stops tab's range toggle under the map: the range of every stop in
@@ -1073,7 +1241,7 @@ local function hoverRowStop(m, gid, stopId, token, zone)
 	if changed then m.hoverKept = nil end
 	-- a row's (a drag's end clears only a row's, not a map mark's)
 	m.hover, m.hoverRow = stopId, true
-	-- a row's stop replaces the hub's name label (review)
+	-- a row's stop replaces the hub's name label
 	m.hoverHub = nil
 	m.rowIn = { group = gid, stop = stopId, token = token }
 	m.rowLeaving = nil
@@ -1193,9 +1361,10 @@ end
 
 -- A stop row's locate button (spec 3.6): the map goes to the stop and its
 -- disc is shown until another stop or row is hovered, also after the mouse
--- leaves the row (m.hoverKept). No ground circle (as before). Returns
--- whether it did (a stop of the plan).
-function controls.rowLocate(m, stopId)
+-- leaves the row (m.hoverKept). No ground circle (as before). at: the row
+-- pressed, { group, row (its place in the list) }, for the row mark
+-- (markAfter). Returns whether it did (a stop of the plan).
+function controls.rowLocate(m, stopId, at)
 	local s = planMod.stop(m.state, stopId)
 	if not s then return false end
 	-- the map and the game's camera (spec 11.29 3, model.locate)
@@ -1206,8 +1375,9 @@ end
 
 -- The hub row's locate button (spec 3.6, 11.29 3): the map and the game's
 -- camera to the hub (target: the row's place, model.groupHub's), its
--- range shown. stop: the hub's id as the state's hub.id says it.
-function controls.hubLocate(m, target, stop)
+-- range shown. stop: the hub's id as the state's hub.id says it. at: the
+-- row pressed, as rowLocate's.
+function controls.hubLocate(m, target, stop, at)
 	if type(target) ~= "table" then return false end
 	if not model.locate(m, stop, target.x, target.y) then return false end
 	m.hover = target.id
@@ -1316,6 +1486,15 @@ function controls.toggleVehicles(m, gid, k)
 	local open = m.openVeh[gid] or {}
 	open[k] = (not open[k]) or nil
 	m.openVeh[gid] = next(open) ~= nil and open or nil
+	-- a vehicle row's menu of the list closed goes with it (spec 11.72),
+	-- and so do the list's rows the e2e's vehmenu opens through: closed or
+	-- opened again, they are the next draw's
+	pcall(vehmenu.prune, m)
+	if type(m.vehMenuRows) == "table" then
+		for e, o in pairs(m.vehMenuRows) do
+			if type(o) == "table" and o.group == gid and o.k == k then m.vehMenuRows[e] = nil end
+		end
+	end
 	return true
 end
 
@@ -1371,6 +1550,10 @@ end
 function controls.terminalPress(m, gid, stop, visit, x, y)
 	local g = planMod.group(m.state, gid)
 	if not g then return { opened = false, why = "noGroup" } end
+	-- a stop row's button: the row mark of another row goes (the hub
+	-- row's is the group's first stop when its lines start there)
+	controls.markTouch(m, "terminalPress", gid,
+		{ stop = stop == "hub" and (type(g.start) == "table" and g.start.stop or "hub") or stop })
 	local row = terminal.row(m, g, stop)
 	local out = { opened = false, visits = row.visits }
 	if not row.shown then
@@ -1417,6 +1600,69 @@ function controls.terminalPress(m, gid, stop, visit, x, y)
 	return out
 end
 
+-- The right button on a vehicle row (ui.lua BhpVehRow, spec 11.72):
+-- kept for the e2e's state (m.vehMenu), so that one read in the game
+-- tells whether the planner stays open once the row takes it. The press
+-- opens the row's menu besides (ui.lua, controls.openVehMenu); this
+-- record changes nothing: no plan, Undo, current group or row mark.
+-- gid, k, entity:
+-- the row's; kind: "Pressed", "Released" or "Clicked"; evt: the
+-- engine's event (x, y read on the press only: where the menu would go);
+-- entry: the mouse trace's entry of it (its seq and wall time), or nil.
+-- m.vehMenu = { n (right events taken), last = { vehicle, group, k, type,
+-- seq, at }, lastPress = { vehicle, group, k, x, y, seq, at } }.
+function controls.vehRowRight(m, gid, k, entity, kind, evt, entry)
+	if type(m) ~= "table" then return end
+	local vm = type(m.vehMenu) == "table" and m.vehMenu or {}
+	local at = type(entry) == "table" and entry.at or nil
+	if at == nil then
+		local ok, t = pcall(function() return os.time() end)
+		at = ok and t or nil
+	end
+	local seq = type(entry) == "table" and entry.seq or nil
+	vm.n = (vm.n or 0) + 1
+	vm.last = { vehicle = entity, group = gid, k = k, type = kind, seq = seq, at = at }
+	if kind == "Pressed" then
+		local function num(key)
+			local ok, v = pcall(function() return evt[key] end)
+			if ok and type(v) == "number" and v == v then return v end
+			return nil
+		end
+		vm.lastPress = { vehicle = entity, group = gid, k = k, x = num("x"), y = num("y"), seq = seq, at = at }
+	end
+	m.vehMenu = vm
+end
+
+-- The right press on a vehicle row opens its menu (spec 11.72) at x, y
+-- (shares of the screen: the row's bottom left; nil: the popover's
+-- default place). The menu open before, of this row or another (or a stop
+-- row's Select Terminals), closes first. Opening it changes nothing else
+-- (no plan, Undo, current group; the row mark stays). ctx: what its lines
+-- need (vehmenu.pick: gameCtx, refresh, replaceOne, buildMod). Returns
+-- true, or false and why (vehmenu.open's). Main thread.
+function controls.openVehMenu(m, gid, k, entity, x, y, ctx)
+	ctx = type(ctx) == "table" and ctx or {}
+	local c = {}
+	for key, v in pairs(ctx) do c[key] = v end
+	c.pick = function(key) return controls.vehMenuPick(m, key, ctx) end
+	local ok, why = vehmenu.open(m, gid, k, entity, x, y, c)
+	pcall(trace.add, "ui.vehMenu", { group = gid, k = k, vehicle = entity, opened = ok == true, why = why })
+	return ok == true, why
+end
+
+-- A line of the open vehicle row's menu pressed (spec 11.72,
+-- vehmenu.pick). A line that did its work is an action on that row: the
+-- row mark of another row goes (controls.markTouch; the replace at its
+-- dialog's opening). Returns vehmenu.pick's answer.
+function controls.vehMenuPick(m, key, ctx)
+	local r = vehmenu.pick(m, key, ctx)
+	if r.ran then
+		controls.markTouch(m, "vehMenu", r.group, { vehicle = r.vehicle })
+		if type(ctx) == "table" and type(ctx.refresh) == "function" then pcall(ctx.refresh) end
+	end
+	return r
+end
+
 -- A vehicle row's name (spec 2026-12-12): the vehicle's own
 -- window, as base opens an entity's (selectEntity: stack
 -- true keeps the other windows, the planner among them). fireEvent:
@@ -1444,6 +1690,8 @@ function controls.openVehicleWindow(fireEvent, m, entity)
 		why = (not ok) and tostring(err) or nil
 	end
 	m.lastVehWindow = { entity = entity, ok = ok == true, why = why, seq = seq, fireType = fireType }
+	-- a vehicle row's button: the row mark of another row goes
+	if ok then controls.markTouch(m, "openVehicleWindow", nil, { vehicle = entity }) end
 	if not ok then
 		-- the logging policy's warn through read.log: in the
 		-- trace, in the save data's errors (diag) and one log line; the
@@ -1741,6 +1989,9 @@ local function traced(name, fn)
 		if e and type(e.data) == "table" and (type(r) == "number" or type(r) == "string" or type(r) == "boolean") then
 			e.data.result = r
 		end
+		-- the row mark a window's button set (markAfter): guarded, as the
+		-- record's entry, so the action's own answer always comes back
+		pcall(markAfter, name, args, r)
 		return unpacked(res, 1, res.n)
 	end
 end

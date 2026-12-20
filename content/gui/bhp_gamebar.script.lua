@@ -19,8 +19,8 @@ local function build()
 	-- the planner's recipes registered now, as the town window section does
 	-- (bhp_town_card.script.lua), not on the first press. A failure is
 	-- caught and recorded; the press tries again. Not in the map editor,
-	-- where the bar is drawn too but the button is not (the review of
-	-- 1257559: the planner was loaded there before only with a town window)
+	-- where the bar is drawn too but the button is not (the planner was
+	-- loaded there before only with a town window)
 	if not gamebar.env.isMapEditor() then guard.call("load ui", ui.get) end
 
 	local m = {}

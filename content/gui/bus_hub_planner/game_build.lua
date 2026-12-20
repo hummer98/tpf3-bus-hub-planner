@@ -2220,6 +2220,71 @@ function build.replaceVehicle(vehicle, row, done, line)
 	end, { what = "vehicleReplace", vehicle = vehicle })
 end
 
+-- Sells one vehicle (a vehicle row's menu, spec 11.72), the command base's
+-- vehicle window sends for its sell button (vehicle.tl 359-363 in 40444:
+-- makeVehicleSellCmd with the one vehicle) [ソース]. The command is in
+-- both builds' cmd.d.tl (40444 908, 40464 920) [ソース]; it is looked for
+-- before it is made, so a build without it is told, not raised.
+-- done(true, nil, info) or done(false, "nocmd" | "refused", info); info:
+-- { vehicle, line, error }. A refusal is one warn (as build.failed's other callers).
+function build.sellVehicle(vehicle, done, line)
+	local info = { vehicle = vehicle, line = line }
+	local function answer(ok, why)
+		pcall(trace.add, "build.sell", { vehicle = vehicle, line = line, ok = ok == true, why = why, error = info.error })
+		if ok ~= true then
+			failed("sell:" .. tostring(why), "vehicleSell", { vehicle = vehicle, line = line }, info.error)
+		end
+		return done(ok, why, info)
+	end
+	-- (the engine's functions may be callable tables, no Lua functions:
+	-- game_read.lua read.callable; so only none is "not there", and one that
+	-- cannot be called fails in the pcall below)
+	local okF, make = pcall(function() return api.cmd.makeVehicleSellCmd end)
+	if not okF or make == nil or make == false then
+		info.error = "api.cmd.makeVehicleSellCmd is not there"
+		return answer(false, "nocmd")
+	end
+	local okC, cmd = pcall(make, { vehicle })
+	if not okC then
+		info.error = tostring(cmd)
+		return answer(false, "refused")
+	end
+	send(cmd, function(_, success)
+		if success == true then return answer(true, nil) end
+		info.error = "sell answered " .. tostring(success)
+		answer(false, "refused")
+	end, { what = "vehicleSell", vehicle = vehicle, line = line })
+end
+
+-- Sends a running vehicle to another line (a vehicle row's menu, spec
+-- 11.72), as the rewrite of a loop one way sends the vehicles of the line
+-- that goes (makeVehicleSetLineCmd, stop 0). The game refuses a tram
+-- that needs the catenary on a line without it [計測 40456, 40460].
+-- done(true, nil, info) or done(false, "refused", info); info: { vehicle,
+-- line, from, error }. A refusal is one warn.
+function build.setVehicleLine(vehicle, line, done, from)
+	local info = { vehicle = vehicle, line = line, from = from }
+	local function answer(ok, why)
+		pcall(trace.add, "build.setline", { vehicle = vehicle, line = line, from = from, ok = ok == true, why = why,
+			error = info.error })
+		if ok ~= true then
+			failed("setline:" .. tostring(why), "vehicleSetLine (a vehicle row's menu)",
+				{ vehicle = vehicle, line = line, from = from }, info.error)
+		end
+		return done(ok, why, info)
+	end
+	local okC, cmd = pcall(api.cmd.makeVehicleSetLineCmd, vehicle, line, 0)
+	if not okC then
+		info.error = tostring(cmd)
+		return answer(false, "refused")
+	end
+	send(cmd, function(_, success)
+		if success == true then return answer(true, nil) end
+		info.error = "setline answered " .. tostring(success)
+		answer(false, "refused")
+	end, { what = "vehicleSetLine", vehicle = vehicle, line = line, from = from, stop = 0 })
+end
+
 -- The reason key of a vehicle not bought: the bus reasons as they are,
 -- a tram's with "tram" in front (BHP_WHY_TRAMNODEPOT...), so the message
 -- names the right vehicle and depot.
@@ -2514,7 +2579,7 @@ function build.run(ctx, done)
 	local want = ctx.trackWant and ctx.trackWant() or trackMod.want(read.year())
 	-- a station trams stop at, with tram track but no catenary, is rebuilt
 	-- with it only for a tram consist chosen that needs it (spec 5.6, 11.12,
-	-- the review of 93d89e8): from 1910 with one that runs without it, it is
+	-- from 1910 with one that runs without it, it is
 	-- left as it is (the trams stop there)
 	local wireConsist = ctx.consistWire ~= nil and ctx.consistWire() == true
 	local upgrade = hub.tramReady == true and hub.tramWired == false and hub.tramUpgrade == true
@@ -3264,9 +3329,9 @@ function build.setStopPlatform(line, stopIndex, change, kind, done)
 			-- one added or taken off the stop's list as the line has it now,
 			-- not as a popover read it:
 			-- two adds in a row, before it read the line again, kept the
-			-- second only (the review of dbe0187)
+			-- second only
 			-- (the old LINE's stop's list, not the copy's: a copy that lost
-			-- them would take the others off; the review of cb3e6c1)
+			-- them would take the others off)
 			local x = change.altAdd or change.altRemove
 			local cur, have = {}, false
 			local l = field(item(stops, i), "alternativeTerminals")

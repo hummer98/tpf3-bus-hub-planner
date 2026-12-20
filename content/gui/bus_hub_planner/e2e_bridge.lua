@@ -21,6 +21,7 @@ local geometry = require "hummer_bus_hub_planner::/gui/bus_hub_planner/geometry.
 local present = require "hummer_bus_hub_planner::/gui/bus_hub_planner/present.lua"
 local model = require "hummer_bus_hub_planner::/gui/bus_hub_planner/model.lua"
 local routestore = require "hummer_bus_hub_planner::/gui/bus_hub_planner/routestore.lua"
+local orderstore = require "hummer_bus_hub_planner::/gui/bus_hub_planner/orderstore.lua"
 local weights = require "hummer_bus_hub_planner::/gui/bus_hub_planner/weights.lua"
 local consistMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/consist.lua"
 local planMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/plan.lua"
@@ -37,6 +38,7 @@ local replaceDialog = require "hummer_bus_hub_planner::/gui/bus_hub_planner/repl
 -- base's "Select Terminals" from a stop row (spec 11.47 stage 2; the e2e's
 -- termopen, termset, termalt, termclose and state.termPopover)
 local terminal = require "hummer_bus_hub_planner::/gui/bus_hub_planner/terminal.lua"
+local vehmenu = require "hummer_bus_hub_planner::/gui/bus_hub_planner/vehmenu.lua"
 local platformsMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/platforms.lua"
 
 local bridge = {}
@@ -325,8 +327,11 @@ snapshotOf = function()
 					rec = model.recordOpen(m, g, r.k) and recOf(r) or nil,
 					wire = r.wire,
 					add = { disabled = r.add.disabled, why = r.add.why },
+					-- other, aged: of n, another consist's and the consist's
+					-- own past their lifespan
 					replace = { disabled = r.replace.disabled, why = r.replace.why, n = r.replace.n, label = r.replace.label,
-						cost = r.replace.cost, costKind = r.replace.costKind, consist = r.replace.consist } }
+						cost = r.replace.cost, costKind = r.replace.costKind, consist = r.replace.consist,
+						other = r.replace.other, aged = r.replace.aged } }
 			end
 			lineRows[tostring(g.id)] = out
 		end
@@ -609,6 +614,15 @@ snapshotOf = function()
 			buildMs = m.roadsMs } or nil,
 		draws = ms.draws, mode = ms.mode,
 		plannerMs = m.plannerMs, plannerDraws = m.plannerDraws,
+		-- what the open took (model.openTimes), its first draw (firstDraw:
+		-- ms, plannerMs, mapMs) and the last live read's ms, its steps
+		-- (liveSteps: model.refreshLive's, the groups' reads summed) and its
+		-- slowest groups (liveGroups: "id:ms,...")
+		openTimes = m.openTimes, firstDraw = m.firstDraw, liveMs = m.liveMs,
+		liveSteps = type(m.liveTimes) == "table" and (model.stepsOut(m.liveTimes.steps)) or nil,
+		liveGroups = type(m.liveTimes) == "table" and model.groupsText(m.liveTimes.groups) or nil,
+		-- (and what its slow steps did: liveCounts, model.refreshLive's counts)
+		liveCounts = type(m.liveTimes) == "table" and m.liveTimes.counts or nil,
 		-- the draws of the 2 s read by why, and the line rows' numbers as
 		-- drawn last (model.liveDraw; groups[].lineRows has those read last)
 		liveDraws = m.liveDraws, rowsDrawn = m.rowsDrawn, ranges = ms.ranges, rangesOn = ms.rangesOn,
@@ -714,8 +728,17 @@ snapshotOf = function()
 		-- the last press of a vehicle row's name (controls.openVehicleWindow):
 		-- { entity, ok (selectEntity went out), why, seq }
 		lastVehWindow = m.lastVehWindow,
+		-- the right button on a vehicle row (controls.vehRowRight, spec
+		-- 11.72): { n, last, lastPress }; nil before the first
+		vehMenu = m.vehMenu,
 		-- the routes kept in the save (spec 4.3, 11.36: state.routeStore)
 		routeStore = routestore.view(m.routeStore),
+		-- the groups' order kept in the save (state.orderStore) and whether
+		-- the open could read it (false: the groups are in the order of
+		-- their line ids and nothing is written over it)
+		orderStore = orderstore.view(m.orderStore), orderRead = m.orderRead == true,
+		-- the last write of it: { what ("open", "build"), ok, put, why }
+		orderWrite = m.orderWrite,
 		-- how the lines' platforms are picked now (spec 5.8, 11.49: round or
 		-- greedy; the e2e's platformchoice)
 		platformChoice = platformsMod.choice(),
@@ -799,7 +822,7 @@ snapshotOf = function()
 		-- the rows Entered again and again is read here
 		rowHover = controls.rowHoverRead(m),
 		-- the other lines' ways searched along the streets (spec 11.29 2,
-		-- model.prepareOtherWays): lines, legs, found, none, ms, at, asked;
+		-- model.prepareOtherWays): lines, legs, found, none, candidates, outside, ms, at, asked;
 		-- at changes only when something was searched, not on a redraw
 		otherWays = m.otherWays,
 		-- the lane graph (spec 5.7 1, 11.36; model.readLanes): reads, ms,
@@ -818,11 +841,14 @@ snapshotOf = function()
 		-- the stop lists' rows as last drawn (spec 3.6, 11.26: the grip, the
 		-- excluded word), by the group's id as text
 		listRows = m.listDrawn,
+		-- the row a window's button marked (controls.markRow) and the scroll
+		-- to it (state.mark)
+		mark = bridge.markState(m),
 		-- the open's turn of the loops (spec 11.26 11b) and the stop lists'
 		-- waiting people, by the group's id as text (rotated, waits above)
 		rotated = rotated, waits = waits,
-		-- the stops tab's excluded list's rows as last drawn (the look
-		-- review of 3bf3ac5 (c), section.excludedRowLayout): { stop, room,
+		-- the stops tab's excluded list's rows as last drawn
+		-- (section.excludedRowLayout): { stop, room,
 		-- width, beside, lines, tagBelow, fontPx, text }; nil when that tab
 		-- drew no excluded stop
 		excludedRows = m.excludedRowsDrawn,
@@ -1042,7 +1068,7 @@ end)
 -- circle the mouse also shows is not drawn (game GUI, not the planner's).
 -- hub = on: over the hub's tag or H (ui.lua hoverHub): its stop hovered
 -- as a stop's mark, or for a hub with no stop of its own its name only
--- (m.hoverHub; chosen after the look review).
+-- (m.hoverHub).
 RUN.hover = withPlanner(function(m, a)
 	if a.stop ~= nil then
 		local ok, err = needStop(m, a.stop)
@@ -1348,6 +1374,68 @@ RUN.vehwindow = withPlanner(function(m, a)
 		pressSeq = w.seq, changed = false }
 end)
 
+-- A vehicle row's right-click menu (spec 11.72, vehmenu.lua): the same
+-- open as the row's right press (its row's opener, as last drawn: the
+-- menu at the name's bottom left; x, y given: there). item given: then
+-- that line's press, as its click (a grey or hidden one sends nothing and
+-- says why); confirm with item replace: the replace dialog's 入れ替える as
+-- well. Answers once the game did (sell, a send): changed, opened, why,
+-- picked, vehMenu (vehmenu.read).
+RUN.vehmenu = withPlanner(function(m, a)
+	local rows = type(m.vehMenuRows) == "table" and m.vehMenuRows or {}
+	local opener = rows[a.vehicle]
+	if type(opener) ~= "table" or type(opener.open) ~= "function"
+		or not controls.vehiclesOpen(m, opener.group, opener.k) then
+		return nil, "vehicle " .. tostring(a.vehicle) .. "'s row is not drawn (open its line row's vehicle list on the lines tab)"
+	end
+	local okO, whyO
+	if a.x ~= nil and a.y ~= nil then
+		okO, whyO = opener.open(a.x, a.y)
+	else
+		okO, whyO = opener.open()
+	end
+	local out = { opened = okO == true, why = whyO }
+	if okO ~= true or a.item == nil then
+		out.changed = okO == true
+		out.vehMenu = vehmenu.read(m)
+		return out
+	end
+	local c = vehmenu.current(m)
+	local row = nil
+	for _, r in ipairs(c and c.rows or {}) do if r.key == a.item then row = r end end
+	local r
+	if row then
+		r = row.pick()
+	else
+		-- not drawn (not shown): the press's own refusal, recorded
+		r = controls.vehMenuPick(m, a.item, {})
+	end
+	out.picked = { ran = r and r.ran == true, why = r and r.why }
+	out.changed = true
+	if a.item == "replace" then
+		if r and r.ran and a.confirm == true then out.confirmed = replaceDialog.confirm() == true end
+		out.dialog = replaceDialog.shown()
+		out.vehMenu = vehmenu.read(m)
+		return out
+	end
+	if not (r and r.ran) then
+		out.vehMenu = vehmenu.read(m)
+		return out
+	end
+	return { wait = function()
+		local st = vehmenu.read(m)
+		if st.lastSent and st.lastSent.sent and st.lastSent.ok == nil and st.lastSent.why == nil then return nil end
+		out.vehMenu = st
+		return out
+	end }
+end)
+
+-- Closes the vehicle row's menu (its own key only). Answers changed (one
+-- was open), vehMenu.
+RUN.vehmenuclose = withPlanner(function(m)
+	return { changed = vehmenu.close("vehmenuclose", m) == true, vehMenu = vehmenu.read(m) }
+end)
+
 -- skipFirst: the tram lines made without the waypoints worked out before
 -- (spec 8, 11.44), for the rewrite after it (4.5 9b) to have some to put
 RUN.build = withPlanner(function(m, a, p)
@@ -1535,13 +1623,25 @@ end)
 
 -- A stop row's locate button (spec 3.6, 11.24), the same function
 -- (controls.rowLocate): the map goes to the stop, its disc kept until
--- another stop or row is hovered.
+-- another stop or row is hovered. row: the row's place in the group's
+-- list (groups[].rows); none: the stop's first row there, as last drawn.
 RUN.rowlocate = withPlanner(function(m, a)
 	local ok, err = needGroup(m, a.group)
 	if not ok then return nil, err end
 	ok, err = needListStop(m, a.group, a.stop)
 	if not ok then return nil, err end
-	return { changed = controls.rowLocate(m, a.stop), hover = m.hover, locate = m.locate }
+	local row = a.row
+	if row == nil then
+		local drawn = type(m.listDrawn) == "table" and m.listDrawn[tostring(a.group)] or nil
+		for i, r in ipairs(type(drawn) == "table" and drawn or {}) do
+			if r.stop == a.stop then
+				row = i
+				break
+			end
+		end
+	end
+	return { changed = controls.rowLocate(m, a.stop, { group = a.group, row = row }), hover = m.hover,
+		locate = m.locate }
 end)
 
 -- An excluded stop's locate button on the stops tab (spec 3.4 4, 11.29
@@ -1721,7 +1821,7 @@ function RUN.laytrack(a)
 	local function report()
 		local p = bridge.planner
 		if (res.ok or res.reason == "notfound") and res.reason ~= "already" and p and p.m then
-			model.reloadStreets(p.m)
+			model.reloadStreets(p.m, "e2e")
 			p.refresh()
 		end
 		-- changed: the game took a proposal (also when the new edge was not
@@ -1935,19 +2035,11 @@ end
 -- the section the map made current (ui.lua scrollToCurrent, which reads
 -- this before each call); the e2e's layoutrect reads the same. Every
 -- read is guarded; what was not read is named in why.
-function bridge.cardPlace(m, gid)
-	local out = { group = gid }
-	local okU, ui = pcall(bridge.env.ui)
-	local nodes = okU and type(ui) == "table" and type(ui.nodes) == "function" and ui.nodes() or nil
-	if not nodes then
-		out.why = okU and "the window module has no nodes" or tostring(ui)
-		return out
-	end
-	local idx = type(m.cardRefIndex) == "table" and m.cardRefIndex[gid] or nil
-	local cref = idx and nodes.cardsM == m and type(nodes.cards) == "table" and nodes.cards[idx] or nil
+-- (placeOf reads it for any part of the list, cardPlace below and
+-- markPlace: out, what it fills; the part's ref, nil: whyC says why.)
+local function placeOf(out, m, nodes, cref, whyC)
 	local sref = nodes.layM == m and type(nodes.lay) == "table" and nodes.lay["scroll_" .. tostring(m.tab)] or nil
-	local cr, whyC = nil, idx and "the sections were not drawn for the open planner"
-		or "the group has no section ref (not the lines tab, or past ui.lua CARD_REFS)"
+	local cr = nil
 	if cref then cr, whyC = nodeRect(cref) end
 	local sr, whyS = nil, "the list was not drawn for the open planner"
 	if sref then sr, whyS = nodeRect(sref) end
@@ -1977,6 +2069,63 @@ function bridge.cardPlace(m, gid)
 			or ("no screen pixels (unit " .. tostring(unit) .. (whyV and (", " .. whyV) or "") .. ")")
 	end
 	return out
+end
+
+local function uiNodes()
+	local okU, ui = pcall(bridge.env.ui)
+	local nodes = okU and type(ui) == "table" and type(ui.nodes) == "function" and ui.nodes() or nil
+	if not nodes then return nil, okU and "the window module has no nodes" or tostring(ui) end
+	return nodes
+end
+
+function bridge.cardPlace(m, gid)
+	local out = { group = gid }
+	local nodes, why = uiNodes()
+	if not nodes then
+		out.why = why
+		return out
+	end
+	local idx = type(m.cardRefIndex) == "table" and m.cardRefIndex[gid] or nil
+	local cref = idx and nodes.cardsM == m and type(nodes.cards) == "table" and nodes.cards[idx] or nil
+	return placeOf(out, m, nodes, cref, idx and "the sections were not drawn for the open planner"
+		or "the group has no section ref (not the lines tab, or past ui.lua CARD_REFS)")
+end
+
+-- state.mark: the row mark (controls.markRow) and the scroll asked with
+-- it (ui.lua scrollToCurrent's record, when it was that ask's): { kind,
+-- group, stop, vehicle, vehK, n, drawn, via, gone = { by, draw },
+-- scroll = { target ("row" or "section"), rowWhy, tries, ok, reached,
+-- why } }; kind nil when no row is marked now.
+function bridge.markState(m)
+	local mk = type(m.jumpMark) == "table" and m.jumpMark or nil
+	local out = {}
+	if mk then
+		out.kind, out.group, out.stop, out.vehicle, out.vehK = mk.kind, mk.group, mk.stop, mk.vehicle, mk.vehK
+		out.n, out.drawn, out.via = mk.n, mk.drawn == true, mk.via
+	end
+	local gone = type(m.jumpMarkGone) == "table" and m.jumpMarkGone or nil
+	if gone then out.gone = { by = gone.by, draw = gone.draw } end
+	local t = type(m.scrollTried) == "table" and m.scrollTried or nil
+	if t and t.mark ~= nil then
+		out.scroll = { mark = t.mark, target = t.target, rowWhy = t.rowWhy, tries = t.tries, ok = t.ok,
+			reached = t.reached, why = t.why }
+	end
+	return out
+end
+
+-- Where the marked row (controls.markRow) is, as cardPlace's (its rect
+-- in card): ref, the row's node ref as ui.lua found it (nil: none).
+-- ui.lua scrollToCurrent reads it before each call to the row, and
+-- layoutrect's mark the same.
+function bridge.markPlace(m, ref)
+	local mk = type(m.jumpMark) == "table" and m.jumpMark or nil
+	local out = { group = mk and mk.group or nil, row = true }
+	local nodes, why = uiNodes()
+	if not nodes then
+		out.why = why
+		return out
+	end
+	return placeOf(out, m, nodes, ref, mk and "the marked row has no node ref" or "no row is marked")
 end
 
 -- Whether the map's step should measure its layout (bridge.measureDraw):
@@ -2234,7 +2383,7 @@ function bridge.recRead(m, nodes, unit, viewport, scale)
 		local cell, bar = w("recleg" .. i), w("recbar" .. i)
 		if cell or bar then
 			-- text: the share's text part itself; over: how far it is wider
-			-- than its cell (0 or less: within it; the review of S14: a
+			-- than its cell (0 or less: within it; a
 			-- "100%" may not fit a cell at all)
 			local leg = { i = i, cell = cell, bar = bar, pct = w("recpct" .. i), cellX = x("recleg" .. i), pctX = x("recpct" .. i),
 				text = w("recpcttext" .. i) }
@@ -2387,6 +2536,24 @@ function bridge.layoutRect()
 		card.tried = m.scrollTried
 		card.retry = controls.scrollRetry()
 		out.card = card
+	end
+	-- the marked row (controls.markRow): its rect in screen px, whether it
+	-- lies within the list (inScroll, topInScroll), what it is (state.mark)
+	-- and why it was not read; nil when no row is marked
+	if type(m.jumpMark) == "table" then
+		local okR, ref = pcall(function()
+			local u = bridge.env.ui()
+			return u.markRef(m)
+		end)
+		local okP, place = pcall(bridge.markPlace, m, okR and ref or nil)
+		local mk = bridge.markState(m)
+		if okP and type(place) == "table" then
+			mk.rect, mk.inScroll, mk.topInScroll, mk.tall, mk.why = place.card, place.inScroll, place.topInScroll,
+				place.tall, place.why
+		else
+			mk.why = tostring(place)
+		end
+		out.mark = mk
 	end
 	-- the top group's first row part by part beside section.lua's
 	-- reckoning (BHP-46); a failure there leaves the rest

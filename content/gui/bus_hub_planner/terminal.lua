@@ -381,7 +381,7 @@ end
 -- §4.3), from the game lines' shape as read last (m.live.lineStops), not
 -- the plan's kind: a group built both ways and made an out-and-back since
 -- (changed) still runs both ways, and a line turned round (rotate) does
--- not start at its hub (the review of dbe0187).
+-- not start at its hub.
 -- - Two lines, one the other reversed (turned round or not): the
 --   direction of each by its k (1 clockwise, 2 anticlockwise:
 --   BHP_SEC_DIR_CW, _CCW), the words the section's line rows use.
@@ -667,19 +667,32 @@ function terminal.common(ctx)
 	}
 end
 
+-- A window of another kind in the one slot (terminal.addPopover: the
+-- vehicle row's menu, vehmenu.lua) hears that it went: me.onClosed(why),
+-- its own state then put back. Its failure is no failure of the close.
+local function closedHook(me, why)
+	if type(me) == "table" and type(me.onClosed) == "function" then pcall(me.onClosed, why) end
+end
+
 -- Closes the popover or menu this module opened (its own key: other mods'
--- and base's popovers stay). why: what closed it (the record). true when
+-- and base's popovers stay), or the window of another kind open in its
+-- slot (terminal.addPopover). why: what closed it (the record). true when
 -- one was open.
 function terminal.close(why)
 	local c = terminal.current
 	terminal.current = nil
 	T.menu = nil
 	if not c then return false end
-	local okN, now = call("now")
-	T.closed = { group = c.group, row = c.row, why = why, at = okN and type(now) == "number" and now or nil }
+	-- (the close a stop row's button toggles on: this module's own windows
+	-- only, not another kind's, such as the vehicle row's menu)
+	if c.kind == "terminal" or c.kind == "menu" then
+		local okN, now = call("now")
+		T.closed = { group = c.group, row = c.row, why = why, at = okN and type(now) == "number" and now or nil }
+	end
 	local okW, w = call("windows")
 	if okW and w then pcall(w.removeWindow, c.recipe, c.key) end
 	record({ what = "close", key = c.key, kind = c.kind, why = why })
+	closedHook(c, why)
 	return true
 end
 
@@ -690,6 +703,11 @@ end
 
 -- addWindow of base's PopoverWindow under a new key; me: what
 -- terminal.current is while it is open. true, or false and why.
+-- One window at a time, whatever its kind: the one open before is closed
+-- first. Also for another module's window (the vehicle row's menu,
+-- vehmenu.lua: me.kind "vehmenu", with me.onClosed), which then shares
+-- only this slot and the host recipe, none of the stop rows' state (the
+-- build list, the menu's rows, the toggle's last close).
 local function addPopover(me, args)
 	local okW, windows = call("windows")
 	local okP, popover = call("popover")
@@ -723,7 +741,7 @@ local function addPopover(me, args)
 		-- base's own close (a click outside, the back key): its own window
 		-- by its key whatever is open now (its content may have been
 		-- unmounted and drawn again, terminal.unmounted forgot it, and its
-		-- window still stands: the review of cb3e6c1)
+		-- window still stands)
 		if terminal.current == me then
 			terminal.close("onClose")
 		else
@@ -737,6 +755,7 @@ local function addPopover(me, args)
 	terminal.current = me
 	return true
 end
+terminal.addPopover = addPopover
 
 local function refused(ctx, why)
 	T.why = why
@@ -852,12 +871,13 @@ function terminal.unmounted(me)
 	terminal.current = nil
 	T.menu = nil
 	record({ what = "close", key = me.key, kind = me.kind, why = "unmounted" })
+	closedHook(me, "unmounted")
 	return true
 end
 
 -- The host recipe's step: the open popover's line does not read any more
 -- (the line was removed) closes it at once, not at the next refreshLive
--- (2 s; the review of dbe0187). Base's lineState is read the same way
+-- (2 s). Base's lineState is read the same way
 -- each step (memoised by the revision, terminal.lineState). true when
 -- closed.
 function terminal.step(me)
@@ -872,7 +892,7 @@ end
 -- on this very press (terminal.TOGGLE_GAP). true when it closed.
 function terminal.toggleOff(group, row)
 	local c = terminal.current
-	if c and c.group == group and c.row == row then
+	if c and (c.kind == "terminal" or c.kind == "menu") and c.group == group and c.row == row then
 		terminal.close("toggle")
 		return true
 	end
@@ -932,7 +952,9 @@ function terminal.read()
 	end
 	local builds = {}
 	for i, b in ipairs(terminal.BUILDS) do builds[i] = b end
+	-- (the vehicle row's menu in the slot is no Select Terminals: state.vehMenu)
 	local c = terminal.current
+	if c and c.kind ~= "terminal" and c.kind ~= "menu" then c = nil end
 	return { open = c ~= nil, kind = c and c.kind or nil, key = c and c.key or nil,
 		build = T.build, buildOk = T.buildOk, builds = builds, id = T.id, present = present, loadedKey = T.loadedKey,
 		available = T.avail and T.avail.ok or nil, availWhy = T.avail and (T.avail.detail or T.avail.why) or nil,

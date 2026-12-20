@@ -1869,7 +1869,7 @@ do
 		eq(dir, "cw")
 	end)
 
-	test("BHP-112, the inspection of 48ad37b: a thin long round with both ends about as near the hub stays clockwise, either side of route.NEAR_GAP; Whittlesey group 4 still from n6", function()
+	test("BHP-112: a thin long round with both ends about as near the hub stays clockwise, either side of route.NEAR_GAP; Whittlesey group 4 still from n6", function()
 		-- out along y = 0 and back along y = 43 (1 km x 43 m), the hub by
 		-- the start: the ends (a1, b1) both by the hub
 		local h = { x = 0, y = 20 }
@@ -1926,7 +1926,7 @@ do
 		eq(r.groups[1].lines[1], cwLine, "the clockwise line")
 	end)
 
-	test("BHP-112: a cost that differs by the way: a round nearly on one line is weighed the way it runs (the review of 1fe2bdf)", function()
+	test("BHP-112: a cost that differs by the way: a round nearly on one line is weighed the way it runs", function()
 		local h = { x = 0, y = 0 }
 		local stops = { { id = "a", x = 300, y = 0 }, { id = "b", x = 600, y = -20 }, { id = "c", x = 900, y = 0 } }
 		-- a -> b dear one way only
@@ -2104,7 +2104,7 @@ do
 			end
 		end
 		truthy(cases >= 170, cases)
-		-- the review of 4956453: rounds as cheap as each other in numbers
+		-- rounds as cheap as each other in numbers
 		-- (integer costs, all the same, under 1, about the tie margin) and
 		-- 1 to 9 stops (the angle's order and the 2-opt besides)
 		math.randomseed(7)
@@ -2155,7 +2155,7 @@ do
 		end, "at route.FLAT, by the way")
 	end)
 
-	-- the review of 4956453: rounds as cheap as each other in thousands (all
+	-- rounds as cheap as each other in thousands (all
 	-- costs the same; every stop at the hub) are not slower than 253c41f's
 	-- count (the kept ones were walked over once for each, 100 and 480 ms
 	-- under -joff)
@@ -2606,7 +2606,7 @@ test("geometry: labelBox centres the label, keeps it inside the map, needs its s
 end)
 
 
--- from a look review: the hovered stop's label right over
+-- the hovered stop's label right over
 -- its mark, not over its range disc's top edge (about 95 px off)
 test("geometry: labelAbove puts the label's bottom LABEL_LIFT over the mark's top, centred, kept inside", function()
 	local v = geometry.fit({ { x = 0, y = 0 }, { x = 1000, y = 1000 } })
@@ -3350,7 +3350,7 @@ test("spec 11.7: a stop to place is two rectangles, one each side of its point, 
 	near(geometry.pointSegDist(-3, 4, 0, 0, 10, 0), 5)
 end)
 
--- review of 2026-12-02: one LINE as wide as the rectangle drew 2 to 3 px
+-- one LINE as wide as the rectangle drew 2 to 3 px
 -- whatever its lineWidth (BHP-5), so the rectangles are filled like dots
 test("geometry: rectFill fills a turned rectangle, rows at most DOT_STEP apart across its whole width", function()
 	local function check(x, y, ux, uy, lp, wp, scale, step)
@@ -3982,7 +3982,7 @@ test("regression: with no remote probe a failure is written (only a new one; the
 	eq(w.level, "warn")
 	eq(w.where, "build:assign")
 	eq(w.detail, "got=no line line=7 what=getBestLineAssignment")
-	-- a map of counts (the streets' reasons) as k:v (review)
+	-- a map of counts (the streets' reasons) as k:v
 	eq(diag.detailOf({ why = { Collision = 3, proposal = 1 }, n = 4 }), "n=4 why={Collision:3,proposal:1}")
 	eq(w.traceback, nil)
 	-- the newest 50
@@ -6414,7 +6414,7 @@ test("plan: the hub's stop is a station hub's terminal too; an excluded stop of 
 	eq(#plan.groupStops(s, g.id), 1, "excluded but on the game's line: in")
 	eq(plan.counts(s6), true)
 	eq(plan.counts(nil), false)
-	-- review: put back and excluded again in the window: out of its lines
+	-- put back and excluded again in the window: out of its lines
 	truthy(plan.restore(s, "g6"))
 	truthy(plan.exclude(s, "g6"))
 	eq(s6.lineIn, nil)
@@ -6973,7 +6973,7 @@ test("geometry.sideOffset (2026-12-12): where the side changes the moved pieces 
 	end
 	-- a change of side at a slight turn (10, 30 degrees, either way, either
 	-- change): a step across the street at the bend, each piece at d and
-	-- parallel (review 2026-12-12: the inner limit sent one point 2 d back
+	-- parallel (the inner limit sent one point 2 d back
 	-- along the street, both pieces across it)
 	for _, deg in ipairs({ 10, -10, 30, -30 }) do
 		local t = math.rad(deg)
@@ -7694,7 +7694,7 @@ end)
 
 test("spec 11.5 fill: by size class at first; the size classes 8 to 268 px by 2 (BHP-33); the class names", function()
 	eq(present.FILL_DEFAULT.mode, "class")
-	-- white at 0.10, the hovered 0.3 (spec 11.26 item 1, 0.22 before the e2e's review)
+	-- white at 0.10, the hovered 0.3 (spec 11.26 item 1, 0.22 before)
 	eq(present.FILL_DEFAULT.alpha, 0.1)
 	eq(present.FILL_DEFAULT.order, "under")
 	eq(present.FILL.HOVER_ALPHA, 0.3)
@@ -8446,6 +8446,36 @@ test("spec 11.11 consist.toReplace/quote: others of the kind; the difference whe
 	eq(q4.n, 0)
 	eq(q4.cost, 0)
 	eq(#consist.toReplace(nil, "tram", "10"), 0)
+end)
+
+test("consist.toReplace with the lifespan shown: the row's own consist past its lifespan too, counted apart from the others; without it as before", function()
+	local vs = {
+		{ entity = 1, kind = "tram", models = { 10, 10 }, life = { reached = true } },
+		{ entity = 2, kind = "tram", models = { 10, 10 }, life = { reached = false } },
+		{ entity = 3, kind = "tram", models = { 10, 10 } },
+		{ entity = 4, kind = "tram", models = { 11 }, life = { reached = false } },
+		{ entity = 5, kind = "bus", models = { 10, 10 }, life = { reached = true } },
+		{ entity = 6, kind = "tram", models = { 10, 10 }, life = "junk" },
+	}
+	local function ents(list)
+		local out = {}
+		for _, v in ipairs(list) do out[#out + 1] = tostring(v.entity) end
+		return table.concat(out, ",")
+	end
+	local olds, by = consist.toReplace(vs, "tram", "10,10", true)
+	eq(ents(olds), "1,4")
+	eq(by.other, 1)
+	eq(by.aged, 1)
+	olds, by = consist.toReplace(vs, "tram", "10,10", false)
+	eq(ents(olds), "4")
+	eq(by.other, 1)
+	eq(by.aged, 0)
+	olds, by = consist.toReplace(vs, "tram", "10,10")
+	eq(ents(olds), "4")
+	olds, by = consist.toReplace(nil, "tram", "10", true)
+	eq(#olds, 0)
+	eq(by.aged, 0)
+	eq(consist.replaceCounts(nil, "10").other, 0)
 end)
 
 test("spec 4.5 11.11 consist.buyCount: a new group the plan on each line; old lines none; an added line its first line's", function()
@@ -9270,7 +9300,7 @@ do
 		eq(measured, 1)
 	end)
 
-	test("regression BHP-48 (review): a held size is let go when the window changes, also while the follow is failed or forced", function()
+	test("regression BHP-48: a held size is let go when the window changes, also while the follow is failed or forced", function()
 		for _, how in ipairs({ "failed", "forced" }) do
 			local m = measuredModel(5, 2, 1280, 1040)
 			m.resize.uiScale = 2
@@ -9292,7 +9322,7 @@ do
 		end
 	end)
 
-	test("regression BHP-48 (review): no UI scale from the opening's draw is logged once", function()
+	test("regression BHP-48: no UI scale from the opening's draw is logged once", function()
 		local m = measuredModel(3, 2, 2532, 882)
 		local logged = {}
 		local function log(msg) logged[#logged + 1] = msg end
@@ -11657,7 +11687,7 @@ do
 		eq(res.sameHow, "mouths")
 		eq(#res.same, 1); eq(res.same[1].terminal, 3); eq(res.same[1].key, PLATFORMS[4])
 		-- 無視: in and out at +x, the loop once at any platform: only the
-		-- picked one's row direction (the review of stage 11: the rows the
+		-- picked one's row direction (the rows the
 		-- other way are not taken though they loop as often)
 		res = lanes.hubLegs(g, lanes.hubCosts(base, info, { route = R(0) }), info, A, B)
 		eq(res.hubLoops, 1)
@@ -12581,7 +12611,7 @@ test("spec 11.40 S11 occlog: fromSave and load with want decode the wanted lines
 	eq(occlog.count(got), 3)
 end)
 
-test("spec 11.40 S9 review occlog: fromSave keeps a whole line's text as read (not made again), makes a line with dropped values again; peek counts and sums the texts with no decode", function()
+test("spec 11.40 S9 occlog: fromSave keeps a whole line's text as read (not made again), makes a line with dropped values again; peek counts and sums the texts with no decode", function()
 	local st = occlog.newState()
 	for _, k in ipairs({ "1", "2" }) do
 		local rec = occlog.newRec({ 10, 20 })
@@ -12781,7 +12811,7 @@ test("spec 11.40 occrec: found at a stop after a departure is skipped; departure
 	eq(warns, 1)
 end)
 
-test("spec 11.40 occrec: a vehicle whose last departure is not read is counted apart (departures) and said once; nothing counted (BHP-84 review)", function()
+test("spec 11.40 occrec: a vehicle whose last departure is not read is counted apart (departures) and said once; nothing counted (BHP-84)", function()
 	local g = occGame()
 	g.lines[500] = { stops = { 11, 12, 13 }, vehicles = { 1, 2 } }
 	g.veh[1] = { state = 1, stopIndex = 1, dep = nil, cap = 40, pax = 10 }

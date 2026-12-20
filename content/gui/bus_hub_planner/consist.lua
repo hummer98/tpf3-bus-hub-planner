@@ -343,12 +343,34 @@ function consist.buyParts(row, t)
 end
 
 -- The vehicles of a line to replace with the row (spec 3.7): those of the
--- kind whose consist is another. vehicles: the line's, as the live read
--- has them ({ entity, kind, models, value }).
-function consist.toReplace(vehicles, kind, key)
+-- kind whose consist is another; with aged (Age of Mobility's ageing on,
+-- the game shows the lifespan) also those of the row's consist that have
+-- reached their lifespan (v.life.reached, as the vehicle list paints them
+-- red): past it they cost more to run, and a new one of the same consist
+-- starts its lifespan again. vehicles: the line's, as the live read has
+-- them ({ entity, kind, models, value, life }). Second: how many of them
+-- are another consist (other) and how many are the row's and reached
+-- (aged), consist.replaceCounts.
+function consist.toReplace(vehicles, kind, key, aged)
 	local out = {}
 	for _, v in ipairs(type(vehicles) == "table" and vehicles or {}) do
-		if v.kind == kind and consist.key(v.models) ~= key then out[#out + 1] = v end
+		if v.kind == kind then
+			if consist.key(v.models) ~= key then
+				out[#out + 1] = v
+			elseif aged and type(v.life) == "table" and v.life.reached == true then
+				out[#out + 1] = v
+			end
+		end
+	end
+	return out, consist.replaceCounts(out, key)
+end
+
+-- Of the vehicles to replace (consist.toReplace's), { other (another
+-- consist than key), aged (key's own: there only for their lifespan) }.
+function consist.replaceCounts(olds, key)
+	local out = { other = 0, aged = 0 }
+	for _, v in ipairs(type(olds) == "table" and olds or {}) do
+		if consist.key(v.models) == key then out.aged = out.aged + 1 else out.other = out.other + 1 end
 	end
 	return out
 end

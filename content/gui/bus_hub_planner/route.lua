@@ -55,7 +55,7 @@ route.FLAT = 0.01
 -- A round nearly on one line runs from its nearer end only when one end
 -- (its first or last stop) is clearly nearer the hub: the nearer at most
 -- this part short of the other's straight line from the hub. Else it
--- stays clockwise (the inspection of 48ad37b): a thin long round, out
+-- stays clockwise: a thin long round, out
 -- along one street and back along the next, has both ends by the hub, and
 -- with ends 0.1 % apart it ran anticlockwise; the rule is "from the
 -- stop nearer the hub", which such a round does not have. 20 %: a stop
@@ -324,7 +324,7 @@ local function allOrders(hub, list, dist)
 		if area <= 0 then
 			-- the way it runs (route.orient: nearly on one line from the
 			-- nearer stop): a cost may differ by the way, so the round is
-			-- weighed as it runs (the review of 1fe2bdf). One with no area
+			-- weighed as it runs. One with no area
 			-- turned is the other way's twin, counted itself: left out
 			local turned = false
 			if n >= 2 then

@@ -102,6 +102,33 @@ class StringsTest(unittest.TestCase):
         self.assertEqual(i18n_lib.check_structure(strings, "yy"),
                          [("yy", "BHP_D", "not a string")])
 
+    def test_the_replace_dialog_may_break_its_first_sentence(self):
+        # the dialog wraps CJK text at any character: a translation of its
+        # body may add a break between words, never drop one of en's
+        key = sorted(i18n_lib.MORE_BREAKS_OK)[0]
+        strings = {"en": {key: "a {n}.\nb {c}"},
+                   "xx": {key: "{n}\na\nb {c}"},
+                   "yy": {key: "a {n}. b {c}"},
+                   # as many breaks as en, or more, but en's one dropped
+                   "zz": {key: "a\n{n}. b {c}"},
+                   "ww": {key: "a\n{n}\nb {c}\nd"},
+                   # en's lines the other way round
+                   "vv": {key: "b {c}\na {n}."}}
+        self.assertEqual(i18n_lib.check_structure(strings, "xx"), [])
+        self.assertEqual(i18n_lib.check_structure(strings, "yy"),
+                         [("yy", key, "0 line breaks, en has 1")])
+        lost = "{n} and {c} not on lines in en's order: en breaks the line between them"
+        self.assertEqual(i18n_lib.check_structure(strings, "zz"), [("zz", key, lost)])
+        self.assertEqual(i18n_lib.check_structure(strings, "ww"), [])
+        self.assertEqual(i18n_lib.check_structure(strings, "vv"), [("vv", key, lost)])
+        # a key not in the set keeps en's count exactly
+        strings = {"en": {"BHP_X": "a {n}.\nb"}, "xx": {"BHP_X": "{n}\na\nb"}}
+        self.assertEqual(i18n_lib.check_structure(strings, "xx"),
+                         [("xx", "BHP_X", "2 line breaks, en has 1")])
+        # only the dialog's body keys
+        self.assertEqual(i18n_lib.MORE_BREAKS_OK,
+                         {"BHP_REPLACE_BODY", "BHP_REPLACE_BODY_NOSELL"})
+
     def test_languages_order(self):
         self.assertEqual(i18n_lib.languages({"de": {}, "ja": {}, "en": {},
                                              "zh_CN": {}, "ko": {}}),

@@ -171,7 +171,7 @@ end
 -- the list
 ------------------------------------------------------------------------
 
--- The list is read a unit at a time (the review of S5-S8: its end done
+-- The list is read a unit at a time (its end done
 -- in one unit was 1.4 ms for 350 lines): the player's lines; then a line
 -- a unit (its LINE's stops, its vehicles, and its record against them:
 -- a line whose stops turned keeps its record turned, one whose stops
@@ -184,8 +184,7 @@ end
 -- Between a line's stops changing and the next list (10 s at most and a
 -- round), its vehicles' passes go to the legs of its old order: a record
 -- taken again drops them; one only turned keeps them turned, a few
--- passes on the wrong legs until they go past KEEP [推測: rare, the
--- review of S5-S8].
+-- passes on the wrong legs until they go past KEEP [推測: rare].
 local function adoptLine(S, env, e)
 	local rec = occlog.get(S.st, e.key)
 	if not rec then return end
@@ -301,7 +300,7 @@ end
 local function recordOf(S, env, e)
 	local rec = occlog.get(S.st, e.key)
 	if rec then return rec end
-	-- (estimateBytes: no text made in a frame, the review of S5-S8)
+	-- (estimateBytes: no text made in a frame)
 	local est = occlog.estimateBytes(S.st)
 	if est + occlog.fullLineBytes(e.n) > occlog.MAX_BYTES_PROVISIONAL then
 		S.counts.capped = S.counts.capped + 1
@@ -339,8 +338,7 @@ local function readUnit(S, env, now)
 			-- its last departure not read (lineStopDepartures missing, not a
 			-- list, or no slot at stopIndex: game_read's lastDeparture):
 			-- counted apart, and said once, since with it no pass is ever
-			-- counted and the field stays "まだ 1 周していません" (the review
-			-- of BHP-84)
+			-- counted and the field stays "まだ 1 周していません"
 			fail(S, "departures")
 			log(S, env, "departures", "occupancy record: a vehicle's last departure not read", "warn",
 				{ what = "reading lineStopDepartures at stopIndex", line = e.line, vehicle = v, stopIndex = cur.stopIndex,

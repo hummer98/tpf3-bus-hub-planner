@@ -27,6 +27,12 @@ PLACEHOLDER = re.compile(r"\{([A-Za-z0-9]+)\}")
 # What goes between two sentences: "" or spaces (model.sentenceSep); the
 # one key whose value may be empty
 MAY_BE_EMPTY = {"BHP_SENTENCE_SEP"}
+# The replace confirmation's body: the dialog wraps CJK text at any
+# character, so a translation may add a break where a word would be cut;
+# it keeps every one of en's. en's lines are told apart by their
+# placeholders: two that en puts on different lines stay on different
+# lines, in en's order (a line of en with none is not followed)
+MORE_BREAKS_OK = {"BHP_REPLACE_BODY", "BHP_REPLACE_BODY_NOSELL"}
 # U+2011 (the non-breaking hyphen): Lato does not have it
 NO_CHARS = {"\u2011": "U+2011 non-breaking hyphen (not in Lato)"}
 # The symbols the English text and the Lua code may use past ASCII: Lato
@@ -89,10 +95,35 @@ def check_structure(strings, lang):
             out.append((lang, key, "placeholders %s, en has %s" % (
                 " ".join("{%s}" % p for p in got) or "none",
                 " ".join("{%s}" % p for p in want) or "none")))
-        if v.count("\n") != e.count("\n"):
+        if key in MORE_BREAKS_OK and v.count("\n") >= e.count("\n"):
+            lost = dropped_break(e, v)
+            if lost:
+                out.append((lang, key, "{%s} and {%s} not on lines in en's "
+                            "order: en breaks the line between them" % lost))
+        elif v.count("\n") != e.count("\n"):
             out.append((lang, key, "%d line breaks, en has %d" % (
                 v.count("\n"), e.count("\n"))))
     return out
+
+
+def dropped_break(en, text):
+    """The first two placeholders en puts on different lines that text puts
+    on one line or in the other order, or None: a break of en's is kept
+    when every placeholder of a later line of en is on a later line of
+    text."""
+    def line_of(s):
+        at = {}
+        for i, line in enumerate(s.split("\n")):
+            for p in PLACEHOLDER.findall(line):
+                at.setdefault(p, i)
+        return at
+    e, t = line_of(en), line_of(text)
+    names = sorted(e, key=lambda p: (e[p], en.index("{%s}" % p)))
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            if e[a] < e[b] and a in t and b in t and not t[a] < t[b]:
+                return a, b
+    return None
 
 
 def bad_chars(text, have):

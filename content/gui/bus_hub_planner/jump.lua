@@ -287,8 +287,10 @@ end
 
 -- What a press shows in the model m (after its read): { group (nil: the
 -- plan has none), list ("stops", "vehicles" or nil), k (a line's place in
--- its group; the vehicle list's key), why (the lines tab only: why no
--- group of its own) }. Pure: m is read, not changed.
+-- its group; the vehicle list's key), stop (the plan's stop, a stop's
+-- list) or vehicle (the entity, a vehicle's list): the row to mark, why
+-- (the lines tab only: why no group of its own) }. Pure: m is read, not
+-- changed.
 function jump.focusFor(m, kind, entity, line)
 	local groups = m.state.groups or {}
 	local first = groups[1] and groups[1].id or nil
@@ -303,7 +305,8 @@ function jump.focusFor(m, kind, entity, line)
 		if kind == "vehicle" then
 			-- a built group's line row has its own list (controls.toggleVehicles)
 			local mod = jump.env.model()
-			return { group = g.id, k = k, list = "vehicles", vehK = mod.hasLineRows(g) and k or 0 }
+			-- (the vehicle: its row in that list is the one marked, jump.apply)
+			return { group = g.id, k = k, list = "vehicles", vehK = mod.hasLineRows(g) and k or 0, vehicle = entity }
 		end
 		return { group = g.id, k = k }
 	end
@@ -324,9 +327,17 @@ end
 
 -- Puts focus f on the model m: the lines tab, f's group current, its list
 -- open (never closed: the toggles switch, so they are not called), and the
--- list scrolled to the group. Returns nothing.
+-- list scrolled to the group. With a list opened, the pressed stop's or
+-- vehicle's row in it is marked (controls.markRow) and the scroll goes to
+-- that row: in a long list the row is hard to find at a glance. A press
+-- that marks no row (a line's, the hub's, a stop of no group's) takes
+-- away the mark an earlier press set: it was of a row of another open.
+-- The model's own setters are called here, not the traced actions, so the
+-- mark set is not taken away by them. Returns nothing.
 function jump.apply(m, f)
 	local mod, controls = jump.env.model(), jump.env.controls()
+	local marks = f.group ~= nil and ((f.list == "stops" and f.stop ~= nil) or (f.list == "vehicles" and f.vehicle ~= nil))
+	if not marks then controls.clearMark(m, "jump") end
 	mod.setTab(m, "lines")
 	if f.group == nil then return end
 	mod.setCurrent(m, f.group)
@@ -338,7 +349,13 @@ function jump.apply(m, f)
 		open[f.vehK or 0] = true
 		m.openVeh[f.group] = open
 	end
-	if f.list ~= nil or f.why == nil then controls.askScroll(m, f.group) end
+	local mark = nil
+	if f.list == "stops" and f.stop ~= nil then
+		mark = controls.markRow(m, { kind = "stop", group = f.group, stop = f.stop })
+	elseif f.list == "vehicles" and f.vehicle ~= nil then
+		mark = controls.markRow(m, { kind = "vehicle", group = f.group, vehicle = f.vehicle, vehK = f.vehK or 0 })
+	end
+	if f.list ~= nil or f.why == nil then controls.askScroll(m, f.group, nil, mark) end
 end
 
 ------------------------------------------------------------------------
@@ -363,13 +380,19 @@ local function note(r, f)
 	r.group, r.list, r.k, r.why = f.group, f.list, f.k, f.why
 end
 
+-- the row mark the press set: its n, nil when none (a line's, the hub's)
+local function markOf(m)
+	return type(m.jumpMark) == "table" and m.jumpMark.n or nil
+end
+
 -- One press. gameCtx: the window's (its windowContainer); nil: base's
 -- default container. via: the button pressed, "bar" (the window's action
 -- bar, jumpbar.lua) or "title" (under the window's title); nil for the
 -- e2e's jump. Returns { seq, at, via, kind, entity, line, town, action
 -- ("open": closed, "switch": open on another town, "refocus": the same
 -- town, not read again, "reload": the same town read again, "none": no
--- button for it now, "failed"), group, list, k, why }.
+-- button for it now, "failed"), group, list, k, why, mark (the row
+-- mark's n, controls.markRow; nil: none) }.
 -- Main thread (a button's onClick, the bridge's poll).
 function jump.press(kind, entity, gameCtx, via)
 	local env = jump.env
@@ -402,6 +425,7 @@ function jump.press(kind, entity, gameCtx, via)
 					local f = jump.focusFor(mm, kind, entity, sh.line)
 					note(r, f)
 					jump.apply(mm, f)
+					r.mark = markOf(mm)
 				end)
 				if not okR then
 					fail("jump.refocus", "refocus failed: " .. tostring(done))
@@ -429,6 +453,7 @@ function jump.press(kind, entity, gameCtx, via)
 							r.missing = true
 						end
 						jump.apply(mm, f)
+						r.mark = markOf(mm)
 					end)
 					if not okO then fail("jump.open", "open failed: " .. tostring(err)) end
 				end

@@ -46,7 +46,8 @@ Plan a town's bus and tram network on one map, then build the stops, the lines a
 - When you open the planner, a loop through the hub is set to start at the hub. The order around the loop and its route stay the same.
 - Lines that leave the town, or that are neither out-and-back nor a loop, are only shown on the map and never changed.
 - If you change a loop both ways to one way or out-and-back and press "Build lines", one of its two lines is deleted and its vehicles move to the other.
-- Vehicles are sold only when you press "Replace" and confirm.
+- Vehicles are sold only when you press "Replace" and confirm, or choose "Sell" in a vehicle's right-click menu.
+- Right-click a vehicle in a line's vehicle list to sell it, replace that one vehicle, or send it to the line of the selected group or of the newest group (to a loop both ways: the line with fewer vehicles).
 - With Age of Mobility and its vehicle ageing on, vehicles that have reached their lifespan show their age in red in the vehicle list, and their line's row shows a red alert icon (its tooltip gives how many). The age's tooltip shows how much of the lifespan a vehicle has used and how long is left.
 
 Languages: English, Japanese, German, Spanish, French, Italian, Korean, Dutch, Polish, Portuguese (Brazil), Russian, Chinese (Simplified and Traditional). Translation corrections are welcome (open an issue on GitHub or comment on the mod.io page).
@@ -95,8 +96,9 @@ Languages: English, Japanese, German, Spanish, French, Italian, Korean, Dutch, P
 - プランナーを開くと、ハブを通るループは、ハブから始まる並びにそろえます。回る順と通る道は変わりません。
 - 町の外へ出る路線と、往復でもループでもない路線は、地図に表示するだけで変えません。
 - 両回りループを片回りか往復に替えて「路線を作る」を押すと、2 本のうち 1 本が削除され、車両は残る路線に移ります。
-- 車両を売却するのは、「入れ替え」を押して確認したときだけです。
-- Age of Mobility が入っていて、車両の経年劣化がオンのゲームでは、耐用年数に達した車両の年数が車両の一覧で赤くなり、その路線の行に赤い警告のアイコンが出ます（ツールチップに台数）。年数のツールチップには、耐用年数のうちどれだけ使ったかと、残りの期間が出ます。
+- 車両を売却するのは、「入れ替え」を押して確認したときと、車両の右クリックのメニューで「売却する」を選んだときだけです。
+- 路線の車両の一覧で車両を右クリックすると、その車両の売却、その 1 台の買い替え、選択中のグループか新しく作成したグループの路線へ送る、が選べます（両回りループへは、車両の少ない方の路線へ送ります）。
+- Age of Mobility が入っていて、車両の経年劣化がオンのゲームでは、耐用期限に達した車両の年数が車両の一覧で赤くなり、その路線の行に赤い警告のアイコンが出ます（ツールチップに台数）。年数のツールチップには、耐用期限のうちどれだけ使ったかと、残りの期間が出ます。
 
 対応言語：英語・日本語・ドイツ語・スペイン語・フランス語・イタリア語・韓国語・オランダ語・ポーランド語・ポルトガル語（ブラジル）・ロシア語・中国語（簡体字・繁体字）。訳の直しの提案を歓迎します（GitHub の issue か mod.io のページのコメントへ）。
 

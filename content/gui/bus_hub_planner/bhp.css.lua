@@ -28,6 +28,8 @@ function data()
 		Info = { 0.176, 0.408, 0.769, 1 }, Invisible = { 0, 0, 0, 0 }, NeutralVeryLight = { 0.8, 0.8, 0.8, 1 },
 		AccentMedium = { 0.294, 0.471, 0.651, 1 }, NeutralMedium = { 0.502, 0.502, 0.502, 1 },
 		BaseDarkMedium = { 0.133, 0.157, 0.180, 1 },
+		-- (base's default_colors: HSV(210, .25, .27), #343c45)
+		BaseLight = { 0.204, 0.235, 0.271, 1 },
 		Positive = { 0.541, 0.725, 0.945, 1 }, Negative = { 0.941, 0.502, 0.502, 1 },
 		AccentLight = { 0.384, 0.616, 0.851, 1 }, AccentVeryLight = { 0.427, 0.690, 0.949, 1 },
 		Warning = { 0.855, 0.647, 0.125, 1 } }
@@ -105,7 +107,7 @@ function data()
 	-- the two in a column without padding or spacing of its own
 	local ROW2 = okS and section.LEGEND_ROW2 or 24
 	-- (stretched across as its first line's wider width classes are, so
-	-- that line reaches the map's width in a wider window: review)
+	-- that line reaches the map's width in a wider window)
 	add("R::Component!bhp-bar-two", { padding = { 0, 0, 0, 0 }, gravity = { -1, 0 } })
 	add("R::Component!bhp-bar-two > BoxLayout", { innerSpacing = { 0, 0 } })
 	add("R::Component!bhp-legend-row2", { padding = { 0, 0, 0, 0 }, margin = { 0, 0, 0, 0 },
@@ -129,8 +131,8 @@ function data()
 	end
 	-- the × on the excluded swatch: base's window close icon (section.ICON.x,
 	-- the kit's symbol_close_18) LEGEND_X_SHARE of the swatch's size, in
-	-- its middle by an even margin, in NeutralVeryLight (the look review:
-	-- the text × of before sat about 4.5 screen px low
+	-- its middle by an even margin, in NeutralVeryLight
+	-- (the text × of before sat about 4.5 screen px low
 	-- in the square, S09; a picture has no font's line to sit on)
 	local XS = { 14, 14 }
 	if okP and present.LEGEND then
@@ -313,7 +315,7 @@ function data()
 	-- the excluded stop's × on the map: the legend's (bhp-legend-x), base's
 	-- window close icon in the dark mark's middle at section.xMark of its 16
 	-- (12, margin 2), NeutralVeryLight; the text × of before differed from
-	-- the legend's (the look review of 9f9967c, U7)
+	-- the legend's
 	local MX, MXM = 12, 2
 	if okS then MX, MXM = section.xMark(16) end
 	add("ImageView!bhp-map-x", { size = { MX, MX }, minSize = { MX, MX }, maxSize = { MX, MX },
@@ -709,7 +711,7 @@ function data()
 	add("R::Component!bhp-value > BoxLayout", { innerSpacing = { TIGHT, 0 } })
 	add("R::Component!bhp-spacer", { gravity = { -1, 0 } })
 	-- a row whose name runs to more lines (the lines tab's stop list): its parts at the row's top, by the name's first
-	-- line, not in its middle (the look review, S10, S10b, S11b). As
+	-- line, not in its middle. As
 	-- base's "Window!entity-window !card-center > *"
 	-- (entity_window_util.css.lua 62) [ソース]: gravity's y 0 is the top
 	-- [ソース]. The spacer keeps its stretch
@@ -720,6 +722,11 @@ function data()
 	-- a sentence in a card wraps inside it (BHP-9): INNER less the
 	-- alert icon (18) and the gap before the text
 	add("TextView!bhp-wrap", { textAutoWrap = true, maxSize = { INNER - 18 - TIGHT, -1 } })
+	-- the rows with the tram track icon after the alert (could not be laid,
+	-- a cut line): both icons and their gaps off the width, a class of
+	-- its own in place of bhp-wrap
+	add("TextView!bhp-wrap2", { textAutoWrap = true,
+		maxSize = { okS and section.noteWrapWidth({ "alert", "track" }) or (INNER - 18 - 24 - 2 * TIGHT), -1 } })
 	-- buttons beside values: base's EntityWindowContent Button (card
 	-- textures, padding {3,4,3,4}, entity_window.css.lua:74-86); with base's
 	-- class secondary the border is AccentDark
@@ -798,7 +805,7 @@ function data()
 	-- ground). Base grounds it BaseMedium
 	-- (builtin.css.lua "ToggleButton!unchecked"), the other cards' own
 	-- ground, so it reads as none there; on the current card's
-	-- AccentVeryDark it was a dark block (the look review). The rule names
+	-- AccentVeryDark it was a dark block. The rule names
 	-- the card, so the other cards
 	-- and the stops tab keep base's. Pressed and disabled are written again
 	-- after it as base has them (BaseDark, NeutralMedium), so the grey of a
@@ -834,8 +841,8 @@ function data()
 		end
 	end
 	-- their word in the middle of its button, whatever its width ("BHP"
-	-- sat left of the middle; measured on the
-	-- frame of 5b158db: 14 screen px left of "BHP", 39 right, the button's
+	-- sat left of the middle; measured on a
+	-- frame of the game: 14 screen px left of "BHP", 39 right, the button's
 	-- minSize wider than the word): the text centred in its view
 	-- (textAlignment, as the HUB tag's) for a view as wide as the button,
 	-- and the view centred in the button (gravity, base's "ToggleButton >
@@ -882,7 +889,7 @@ function data()
 	add(CUR_SEG .. "!disabled", { backgroundColor1 = C.NeutralMedium })
 	-- (the mouse on it or pressing it: the same grey; the button is
 	-- enabled, so base's :hover and :active would ground it as a pressable
-	-- one; review)
+	-- one)
 	for _, st in ipairs({ ":hover", ":active" }) do
 		add("ToggleButtonGroup!bhp-seg ToggleButton!unchecked!disabled" .. st, { backgroundColor1 = C.NeutralMedium })
 		add("ToggleButtonGroup!bhp-seg ToggleButton!checked!disabled" .. st, { backgroundColor1 = C.NeutralLight })
@@ -1004,6 +1011,13 @@ function data()
 	-- each as wide as the menu, a stop row's height
 	local GT = okS and section.GAP_TIGHT or 4
 	add("Window!popover!bhp-term-menu", { size = { -1, -1 } })
+	-- the vehicle row's menu (vehmenu.lua WINDOW_CLASS): down from the
+	-- name's bottom left and opaque, as base's line manager popovers
+	-- (Window!management!popover anchorPoint 0, 0; Window!select-terminal
+	-- BaseLight, AccentLight border: line_vehicle_mgmt.css.lua 982-1001
+	-- [ソース 40464]); the anchor set here too, not left to that sheet
+	add("Window!popover!bhp-vehmenu", { anchorPoint = { 0, 0 }, backgroundColor1 = C.BaseLight,
+		borderColor = C.AccentLight })
 	-- no title bar: the menu has no title to give, and base's
 	-- PopoverWindow hands its Window the windowTitle as is
 	-- (popover_react_util.tl 35 [ソース 40444, 40460]). With none, "Name"
@@ -1030,6 +1044,13 @@ function data()
 	-- stretches across the card as the plain rows do (bhp-srow's gravity)
 	add("R::BhpStopRow", { gravity = { -1, 0 }, margin = { 0, 0, 0, 0 }, padding = { 0, 0, 0, 0 } })
 	add("FloatingLayout!bhp-dnd-float", { padding = { 0, 0, 0, 0 } })
+	-- the row a stop's or a vehicle's window opened the planner for
+	-- (ui.lua, controls.markRow): base's line manager's chosen row,
+	-- NeutralLight at 0.25 (line_vehicle_mgmt.css.lua 488-494). Before the
+	-- taken row's, so a row dragged shows as taken (the colour is a first
+	-- choice, to be looked at in the game). backgroundColor, not
+	-- backgroundColor1: a part with no picture draws no backgroundColor1
+	add("R::Component!bhp-row-mark", { backgroundColor = c4(C.NeutralLight, 0.25) })
 	add("R::Component!bhp-dnd-grabbed", { backgroundColor = c4(C.AccentLight, 0.5) })
 	add("R::Component!bhp-dnd-guide-on", { size = { -1, 2 }, backgroundColor = c4(C.AccentVeryLight) })
 	-- the occupancy record's field (spec 11.40 5, ui.lua recordField): in

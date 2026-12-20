@@ -431,8 +431,8 @@ end
 -- key -> the text last made of it and its numbers (remade for a line
 -- marked dirty only); total the sum of sizes; unsaved: changed since the
 -- last write that went through (occlog.changed; apart from dirty, which a
--- read of bytes or checksum clears as it makes the texts: the review of
--- S5-S8, a read must not decide whether a write is due); encodes counts
+-- read of bytes or checksum clears as it makes the texts: a read must not
+-- decide whether a write is due); encodes counts
 -- the texts made (the unit tests').
 function occlog.newState()
 	return { lines = {}, texts = {}, hashes = {}, sizes = {}, dirty = {}, total = 0, unsaved = false, encodes = 0 }

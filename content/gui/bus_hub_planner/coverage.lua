@@ -305,7 +305,11 @@ end
 -- cells round it as it takes, near). A building reaching farther than half
 -- the radius is kept in a list of its own, looked at for every circle, so
 -- one very large box does not make every cell large (and every look slow).
+-- (coverage.gridsMade counts them: the tests of how often an open makes
+-- one)
+coverage.gridsMade = 0
 local function makeGrid(buildings, radius)
+	coverage.gridsMade = coverage.gridsMade + 1
 	local reach, large = 0, {}
 	for i, b in ipairs(buildings) do
 		local r = reachOf(b)
@@ -452,7 +456,17 @@ end
 -- coverage.visitorsOfStop's.
 function coverage.numbersOfStop(buildings, p, radius)
 	if type(buildings) ~= "table" then return 0, nil end
-	local reached = coverage.reachedBy(buildings, p, radius)
+	return coverage.numbersOfStopOn(nil, buildings, p, radius)
+end
+
+-- The same on a grid of coverage.grid of these buildings at this radius,
+-- made once for many stops (model.open's: a grid per stop was made of
+-- every building of a large town again for each of its stops, several
+-- times an open [ソース]); nil: one made here, as numbersOfStop.
+function coverage.numbersOfStopOn(grid, buildings, p, radius)
+	if type(buildings) ~= "table" then return 0, nil end
+	radius = radius or coverage.RADIUS
+	local reached = reachedBy(grid or makeGrid(buildings, radius), buildings, p, radius)
 	local people = 0
 	for _, i in ipairs(reached) do people = people + coverage.peopleIn(buildings[i]) end
 	return people, visitorsOf(buildings, reached)

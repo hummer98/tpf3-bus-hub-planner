@@ -317,8 +317,24 @@ end
 -- only way to a later call in this state; the probe does not hold a reads
 -- command back from ctx.sendCommand (remote_modext.lua). Once read, the ask
 -- is marked done, so the window never answers it again.
+-- There is one ask: while another read waits on its own, this one returns
+-- done(nil, why, true) at once, rather than taking its place (the earlier
+-- read then waited for an answer that was never coming and ran out with a
+-- wrong reason). An ask left not done for longer than any read waits (a
+-- read cut off, a save loaded) is no longer in the way, nor is one with no
+-- time of its own: without it nothing tells whether it still waits, and
+-- blocking on it could block every read for good.
+local ASK_BUSY_WALL = 10     -- seconds (os.time): more than PICKUP and a tick's lag
 local function ask(ctx, op, a, pickup, done)
 	local M = mods()
+	local other = plain(env.getData(M.proto.ASK_KEY))
+	local now = env.wallTime()
+	if type(other) == "table" and type(other.seq) == "number" and other.done ~= true
+		and type(other.wall) == "number"
+		and not (type(now) == "number" and math.abs(now - other.wall) > ASK_BUSY_WALL) then
+		return done(nil, string.format("another read (%s) is in progress: send this one again when it has "
+			.. "finished", tostring(other.op)), true)
+	end
 	local seq = nextSeq()
 	local okW, errW = env.setData(M.proto.ASK_KEY, { v = M.proto.VERSION, seq = seq, op = op, args = a,
 		wall = env.wallTime() })
@@ -328,7 +344,12 @@ local function ask(ctx, op, a, pickup, done)
 	local function finish(d, why)
 		if over then return end
 		over = true
-		env.setData(M.proto.ASK_KEY, { v = M.proto.VERSION, seq = seq, done = true })
+		-- only this read's own ask: a later one in its place stays for the
+		-- window to answer
+		local cur = plain(env.getData(M.proto.ASK_KEY))
+		if type(cur) == "table" and cur.seq == seq then
+			env.setData(M.proto.ASK_KEY, { v = M.proto.VERSION, seq = seq, done = true })
+		end
 		return done(d, why)
 	end
 	local function check()
@@ -450,7 +471,10 @@ withUi = function(ctx, fn)
 	local finish = ctx.defer()
 	-- within the probe's own timeout, so the plan's answer still comes
 	local pickup = math.min(M.proto.ASK_PICKUP, math.max(0.5, (ctx.timeout or 20) - 1))
-	ask(ctx, "ui", {}, pickup, function(d)
+	ask(ctx, "ui", {}, pickup, function(d, why, busy)
+		-- another read waiting: not an answer from the plan alone, which
+		-- would say no window is open
+		if busy then return finish(nil, why) end
 		local u = d and type(d.result) == "table" and plain(d.result) or nil
 		local okF, res, err = pcall(fn, u, true)
 		if not okF then return finish(nil, "the command raised an error: " .. tostring(res)) end

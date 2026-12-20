@@ -90,9 +90,13 @@ function M.shown()
 end
 
 -- "入れ替える" pressed (the tests): false when no dialog is open
+-- As base's button does: its window first (dialog_react_util.tl 81-84,
+-- onClose then the choice's onClick [ソース 40464]), then 入れ替える.
 function M.confirm()
 	local c = current
 	if not c then return false end
+	local r = recipe()
+	if c.windows and r then pcall(c.windows.removeWindow, r, M.KEY) end
 	return c.confirm()
 end
 

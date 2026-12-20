@@ -1217,8 +1217,8 @@ end
 -- picked one's, and of its rows' direction: entered and left without going
 -- round by the same mouths as the picked one, when the picked one has such
 -- mouths (a line in and out by one side drives the loop at every
--- platform: the rows the other way are not taken, the review of stage
--- 11) (how "mouths"). Without them: a platform entered and left without
+-- platform: the rows the other way are not taken) (how "mouths").
+-- Without them: a platform entered and left without
 -- going round (lanes.hubWays' 0 loops) by the same mouths as the picked
 -- one (how "sides"). Returns the list ({ { terminal, key } } in info's
 -- order, the picked one left out) and how; nil and why when it cannot be

@@ -107,7 +107,7 @@ function resize.observe(st, win, scale)
 	st.reads = st.reads + 1
 	-- the window read is kept even when not followed (failed, forced): a
 	-- held draw again of the map is let go when the window changes
-	-- (resize.wantsRefit; the review of BHP-48's fix)
+	-- (resize.wantsRefit)
 	local usable = type(win) == "table" and finite(win.w) and finite(win.h)
 	if usable then st.window = { w = win.w, h = win.h } end
 	if st.failed then return nil, "failed" end

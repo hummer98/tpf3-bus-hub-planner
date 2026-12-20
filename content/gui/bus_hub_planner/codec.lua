@@ -359,6 +359,9 @@ function codec.toSaved(plan, opts)
 				routeBase = routeText(g.routeBase), routeStored = g.routeStored == true or nil,
 				-- a tram group's 標準｜カスタム (plan.tramMode, spec 3.9 11.51)
 				tramMode = (g.tramMode == "vanilla" or g.tramMode == "bhp") and g.tramMode or nil,
+				-- its number in the save's order of the groups (orderstore.lua),
+				-- nil none: the e2e's state reads it from this form
+				orderNo = int(g.orderNo),
 			}
 		end
 	end
@@ -457,6 +460,7 @@ function codec.fromSaved(t)
 				route = weights.decode(g.route), routeBase = routeText(g.routeBase),
 				routeStored = g.routeStored == true or nil, routeMark = g.routeMark == true or nil,
 				tramMode = (g.tramMode == "vanilla" or g.tramMode == "bhp") and g.tramMode or nil,
+				orderNo = int(g.orderNo),
 				-- (wpDrop: the waypoints a version before spec 11.48 kept to
 				-- take off at the next build; read and left out: a waypoint is
 				-- taken off the game's line at once now)

@@ -105,7 +105,7 @@ local function markOf(mk)
 		-- people in reach
 		if mk.hoverLabel then
 			out.hoverLabel = true
-			-- right over its mark since the look review:
+			-- right over its mark:
 			-- the mark it is over (markX, markY, world), the mark's top
 			-- (markTop, map px over its middle), how far the label's
 			-- bottom is over the mark's middle (lift: markTop + 2 unless

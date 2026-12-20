@@ -35,7 +35,7 @@
 -- the window's content is one too: base's C++ react_transform takes only a
 -- layout as a recipe's child ("Recipe child must be a layout", in the game
 -- binary) and fails the whole step after the recipe returned, out of reach of
--- any pcall (AoM 01e8015 found it with a Component as a plugin's root; the
+-- any pcall (found with a Component as a plugin's root; the
 -- planner's root was a Component, BHP-1). A Component goes inside one.
 --
 -- Opening the window leaves marks (diag.lua) while an e2e runs, and the
@@ -86,6 +86,8 @@ local function build()
 	-- base's "Select Terminals" from a built group's stop row (spec 11.47
 	-- stage 2)
 	local terminal = require "hummer_bus_hub_planner::/gui/bus_hub_planner/terminal.lua"
+	-- a vehicle row's right-click menu (spec 11.72)
+	local vehmenu = require "hummer_bus_hub_planner::/gui/bus_hub_planner/vehmenu.lua"
 	-- the content follows the window's size
 	local resizeMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/resize.lua"
 	-- spike: what the window's onMovedChange hands over (the e2e's state
@@ -575,6 +577,33 @@ local function build()
 		return i and nodes.cardsM == m and nodes.cards and nodes.cards[i] or nil
 	end
 
+	-- the node ref on the marked row (controls.markRow) as the last draw
+	-- made it, or nil: a stop row's own (StopRow, told by noteRef), else
+	-- the draw's mark ref. Looked up on each call, as cardRef
+	local function markRefOf(m)
+		local mk = type(m.jumpMark) == "table" and m.jumpMark or nil
+		if not mk or not mk.drawn then return nil end
+		if mk.via == "stoprow" then
+			local r = nodes.markStop
+			return type(r) == "table" and r.m == m and r.n == mk.n and r.ref or nil
+		end
+		return nodes.markRefM == m and nodes.markRef or nil
+	end
+
+	-- ensureVisible on a ref's node, as far as this build has it: the
+	-- refs of a plain useNodeRef() have it in 40464's types, not in
+	-- 40444's, so its absence is one more answer, not an error.
+	-- Returns ok and why.
+	local function ensureVisibleOn(ref)
+		local okN, node = pcall(function() return ref:get() end)
+		if not okN or node == nil then return false, "no node on the ref" end
+		local okF, f = pcall(function() return node.ensureVisible end)
+		if not okF or type(f) ~= "function" then return false, "no ensureVisible on the ref" end
+		local ok, err = pcall(f, node)
+		if not ok then return false, tostring(err) end
+		return true
+	end
+
 	-- Scrolls the list to m.scrollTo's group (controls' askScroll) once
 	-- the planner drew after the ask, on the main thread (a join, as the
 	-- measures), one call a frame: each reads where the section is
@@ -617,6 +646,13 @@ local function build()
 	-- the number of calls for each (resized, short, out: not in the
 	-- list); capped:
 	-- the reason SCROLL_TRIES stopped).
+	-- An ask with a row mark (want.mark: jump.apply) goes to the marked row
+	-- instead, by the same calls (tried.target "row"), when the draw after
+	-- the ask made that row; else to the section, as before (tried.target
+	-- "section", tried.rowWhy says why). Either way once: a row drawn
+	-- later, a redraw or a read is no new ask (the player may have
+	-- scrolled since). A row this build cannot scroll to keeps its ground
+	-- only (tried.why).
 	local function scrollToCurrent(m)
 		local want = m.scrollTo
 		if type(want) ~= "table" or want.done or want.pending or (m.plannerDraws or 0) <= (want.at or 0) then return end
@@ -627,17 +663,46 @@ local function build()
 		local tried = m.scrollTried
 		if not (type(tried) == "table" and tried.n == want.n and tried.group == want.group) then
 			tried = { group = want.group, n = want.n, retry = controls.scrollRetry(), tries = 0, calls = {},
-				again = { resized = 0, short = 0, out = 0 } }
+				again = { resized = 0, short = 0, out = 0 }, target = "section" }
+			-- the row asked for: chosen once, at the ask's first call
+			if want.mark ~= nil then
+				tried.mark = want.mark
+				local mk = type(m.jumpMark) == "table" and m.jumpMark or nil
+				if not mk or mk.n ~= want.mark then
+					tried.rowWhy = "the mark is gone"
+				elseif not mk.drawn then
+					tried.rowWhy = "the row was not drawn"
+				elseif not markRefOf(m) then
+					tried.rowWhy = "no node ref on the row"
+				else
+					tried.target = "row"
+				end
+			end
 			m.scrollTried = tried
 		end
-		if not cardRef(m, want.group) then
+		local toRow = tried.target == "row"
+		local function targetRef()
+			if toRow then return markRefOf(m) end
+			return cardRef(m, want.group)
+		end
+		if toRow and not targetRef() then
+			tried.why = "no node ref on the row"
+			want.done = true
+			return
+		end
+		if not toRow and not cardRef(m, want.group) then
 			tried.why = "no node ref on the group's section"
 			want.done = true
 			return
 		end
 		want.pending = true
 		local function body()
-			local okP, place, whyP = pcall(bridge.cardPlace, m, want.group)
+			local okP, place, whyP
+			if toRow then
+				okP, place, whyP = pcall(bridge.markPlace, m, markRefOf(m))
+			else
+				okP, place, whyP = pcall(bridge.cardPlace, m, want.group)
+			end
 			if not okP then place, whyP = nil, tostring(place) end
 			place = place or { why = whyP }
 			local call = { k = #tried.calls + 1, draw = m.plannerDraws, card = place.card, scroll = place.scroll,
@@ -681,6 +746,9 @@ local function build()
 			end
 			local function capped(reason)
 				call.capped = reason
+				-- a row out of reach keeps its ground: the record says why,
+				-- no warning (a build whose refs cannot scroll is no fault)
+				if toRow then return end
 				read.log("scroll cap", "scroll to group " .. tostring(want.group) .. ": " .. tostring(SCROLL_TRIES)
 					.. " ensureVisible calls, still " .. reason .. " (BHP-40, BHP-62, card.tried)")
 			end
@@ -700,11 +768,20 @@ local function build()
 				if call.short then tried.again.short = tried.again.short + 1 end
 				if not inList then tried.again.out = tried.again.out + 1 end
 			end
-			local ref = cardRef(m, want.group)
-			local ok, err = pcall(function() ref:get():ensureVisible() end)
+			local ref = targetRef()
+			if not ref then
+				call.what, tried.why, want.done = "no node ref", "no node ref on the " .. tried.target, true
+				return
+			end
+			local ok, err = ensureVisibleOn(ref)
 			tried.tries = tried.tries + 1
 			call.what, call.ok, tried.ok = "ensureVisible", ok, ok
-			if not ok then call.why, tried.why = tostring(err), tostring(err) end
+			if not ok then
+				call.why, tried.why = err, err
+				-- a row: nothing to call again, its ground is what is left
+				-- (a section is called again, as before)
+				if toRow then want.done = true end
+			end
 			-- off: the one call of before, nothing read after it
 			if not tried.retry then want.done = true end
 		end
@@ -997,6 +1074,10 @@ local function build()
 		local tokenRef = react.useRef(nil)
 		if tokenRef:get() == nil then tokenRef:set({}) end
 		local token = tokenRef:get()
+		-- the row's own ref, told on every draw: the part may show
+		-- another stop after a redraw, so whether it is the marked row is
+		-- the stop list's to say (q.noteRef)
+		if q.noteRef then q.noteRef(rowRef, token) end
 		-- the part now shows another stop than the one the mouse hovered on
 		-- it (after ↑ ↓ or a drop): the hover follows to it, in the step
 		-- (not in the body: a redraw asked while drawing)
@@ -1124,6 +1205,89 @@ local function build()
 			return false
 		end, false))
 		local ok, out = guard.call("render BhpTraceHead", function() return root({ q.make() }) end)
+		if not ok then return errorView(out) end
+		return out
+	end)
+
+	------------------------------------------------------------------
+	-- a vehicle's row of an open vehicle list, where its right-click
+	-- menu opens (spec 11.72). A right press in the planner closed the
+	-- planner while the card under it answered false [計測]; the row takes
+	-- the right button's Pressed, Released and Clicked (answers true), and
+	-- with that the planner stays open on a real right click [計測, build
+	-- 40464]. Every
+	-- other event is not taken (false, as when the row had no handler):
+	-- the left press and release still reach the card, which makes the
+	-- group current; the buttons in the row keep theirs; and the wheel
+	-- still scrolls the list (a part that takes the wheel stops the list's
+	-- scroll over it). Each event goes to the mouse trace (part "vrow",
+	-- with the vehicle and the line row k); a taken one also to
+	-- q.onRight(type, evt, entry, x, y) (the state's vehMenu; the press
+	-- opens the menu at x, y). q.make(ref) draws the row, ref on its first
+	-- part (the name's button, at the row's left), whose bottom left is
+	-- where the menu opens (x, y: shares of the screen, as a stop row's
+	-- terminal button opens base's popover; nil when not read). The row's
+	-- other ref, the row mark's, stays on the row itself: one ref, one part.
+	-- q.opener (a table): its open() opens the menu as the press does (the
+	-- e2e's vehmenu). q.group, q.k, q.vehicle: whose row.
+	------------------------------------------------------------------
+	local VEH_ROW_RIGHT = { "Pressed", "Released", "Clicked" }
+	local VehRow = react.RegisterRecipe("BhpVehRow", function(q)
+		local ref = canRef and react.useNodeRef() or nil
+		-- the name button's bottom left (shares of the screen), nil, nil when
+		-- it cannot be read
+		local function place()
+			local x, y = nil, nil
+			if ref then
+				pcall(function()
+					if not ref:hasExpired() and ref:get() ~= nil then
+						local p = ref:get():getPosition(0.0, 1.0)
+						x, y = tonumber(p.x), tonumber(p.y)
+					end
+				end)
+			end
+			return x, y
+		end
+		-- the name button's box (shares of the screen: x, y its top left,
+		-- w, h), nil when not read: the e2e's state.vehMenu.menu.row, to tell
+		-- by numbers whether the menu hangs below the row or covers it
+		local function rect()
+			local out = nil
+			if ref then
+				pcall(function()
+					if not ref:hasExpired() and ref:get() ~= nil then
+						local a, b = ref:get():getPosition(0.0, 0.0), ref:get():getPosition(1.0, 1.0)
+						local x0, y0, x1, y1 = tonumber(a.x), tonumber(a.y), tonumber(b.x), tonumber(b.y)
+						if x0 and y0 and x1 and y1 then out = { x = x0, y = y0, w = x1 - x0, h = y1 - y0 } end
+					end
+				end)
+			end
+			return out
+		end
+		if type(q.opener) == "table" then q.opener.place, q.opener.rect = place, rect end
+		react.onMouseEvent(guard.wrap("mouse BhpVehRow", function(evt)
+			local right = nil
+			local okT, Type = pcall(function() return api.gui.mouse.Event.Type end)
+			local okB, button = pcall(function() return evt.button end)
+			if okT and Type ~= nil and okB and button == 2 then
+				local okE, t = pcall(function() return evt.type end)
+				for _, name in ipairs(VEH_ROW_RIGHT) do
+					local okV, v = pcall(function() return Type[name] end)
+					if okE and okV and v ~= nil and t == v then right = name end
+				end
+			end
+			local took = right ~= nil
+			-- the trace and the record after the answer, each guarded on
+			-- its own: neither changes what the row takes
+			local okM, entry = pcall(mousetrace.mouse, "vrow", q.group, evt, took, { vehicle = q.vehicle, k = q.k })
+			if took and q.onRight then
+				local x, y = nil, nil
+				if right == "Pressed" then x, y = place() end
+				pcall(q.onRight, right, evt, okM and entry or nil, x, y)
+			end
+			return took
+		end, false))
+		local ok, out = guard.call("render BhpVehRow", function() return root({ q.make(ref) }) end)
 		if not ok then return errorView(out) end
 		return out
 	end)
@@ -1437,8 +1601,7 @@ local function build()
 				end
 				-- a count of its own: the red keeps all of MAX_TRACK_SERIES
 				-- (item 4: every outline first, then every yellow, so an
-				-- outline does not cut the yellow of a street met before;
-				-- review)
+				-- outline does not cut the yellow of a street met before)
 				local chains = {}
 				for _, line in ipairs(geometry.chainEdges(recs)) do
 					if #chains >= MAX_TRACK_SERIES then break end
@@ -1625,7 +1788,7 @@ local function build()
 			otherWays = m.otherWaysRev,
 			-- the one-way streets drawn while the 両回りループ is hovered (what
 			-- is drawn, not the hover: a hover that draws nothing, a pressable
-			-- button's, keeps the lines; review)
+			-- button's, keeps the lines)
 			oneways = table.concat(model.onewayDrawn(m), ","),
 			-- the red of cut track (BHP-108): from the live read, a
 			-- cut that went (or came) draws the lines again
@@ -1749,6 +1912,9 @@ local function build()
 	local Map = react.RegisterRecipe("BhpMap", function(p)
 		diag.mark("body BhpMap start")
 		local m = p.m
+		-- the map's first draw after the window's (m.firstDraw.mapMs)
+		local mapFirst = type(m) == "table" and type(m.firstDraw) == "table" and m.firstDraw.mapMs == nil
+		local mapAt = mapFirst and read.clockNow and read.clockNow() or nil
 		-- map-empty: the chart and the layout only; map: with the lines;
 		-- markers and all: everything
 		local parts = partsOf(p.parts)
@@ -2538,7 +2704,7 @@ local function build()
 				local was = m.hoverHub == true
 				if on then
 					-- a stop's range left by a row or a locate press
-					-- goes with its ground circle (review)
+					-- goes with its ground circle
 					if m.hover ~= nil then hoverZone.clear() end
 					m.hover, m.hoverHub = nil, true
 					m.hoverKept, m.hoverRow = nil, nil
@@ -2789,7 +2955,7 @@ local function build()
 				-- .tip) right over the stop's mark, kept inside the map,
 				-- mouse-transparent. Over the range disc's top edge, as
 				-- before, it was some 95 px off its stop and read as another
-				-- stop's name (the look review).
+				-- stop's name.
 				-- The hub's tag or H (as chosen after that e2e): its
 				-- name over the tag, which stays; its stop's people, or the
 				-- name only for a hub with no stop of its own (no range)
@@ -2935,6 +3101,10 @@ local function build()
 			-- 5a: topBar)
 			return finish()
 		end)
+		if mapFirst then
+			local t1 = mapAt and read.clockNow() or nil
+			m.firstDraw.mapMs = t1 and math.floor((t1 - mapAt) * 10000 + 0.5) / 10 or false
+		end
 		diag.mark("body BhpMap end")
 		if not ok then return errorView(out) end
 		return out
@@ -3153,6 +3323,52 @@ local function build()
 	end)
 	terminal.menuRecipe = TermMenu
 	------------------------------------------------------------------
+	-- a vehicle row's right-click menu (spec 11.72, vehmenu.open: q.items
+	-- = { {key, text, tip, disabled, why, pick} }, the shown lines only),
+	-- drawn in base's PopoverWindow as the stop row's small menu, with its
+	-- look (one button a line, as wide as the menu). A grey line keeps its
+	-- reason as its tooltip and does nothing; a send line's tooltip says
+	-- which line it goes to
+	------------------------------------------------------------------
+	local VehMenu = react.RegisterRecipe("BhpVehMenu", function(q)
+		-- the box it is drawn in (shares of the screen), told each step
+		-- (q.report: state.vehMenu.menu.drawn): where the game put it.
+		-- Read as the vehicle row's rect: the game's getPosition gives a
+		-- Vec2f, a userdata to Lua, so its type is not checked, only x and
+		-- y as numbers. A step that cannot read it tells where it stopped
+		-- (q.report(nil, why): state.vehMenu.menu.drawnWhy), as the e2e
+		-- cannot tell a missing ref from a node not laid out otherwise
+		local selfRef = react.useSelfRef and react.useSelfRef() or nil
+		if type(q) == "table" and type(q.report) == "function" then
+			react.onStep(guard.wrap("step BhpVehMenu", function()
+				if not selfRef then return q.report(nil, "noRef") end
+				local okE, expired = pcall(function() return selfRef.hasExpired ~= nil and selfRef:hasExpired() end)
+				if okE and expired == true then return q.report(nil, "expired") end
+				local okN, n = pcall(function() return selfRef:get() end)
+				if not okN or n == nil then return q.report(nil, "noNode") end
+				local okP, a, b = pcall(function() return n:getPosition(0.0, 0.0), n:getPosition(1.0, 1.0) end)
+				if not okP then return q.report(nil, "getPosition: " .. tostring(a)) end
+				local okX, x0, y0, x1, y1 = pcall(function() return tonumber(a.x), tonumber(a.y), tonumber(b.x), tonumber(b.y) end)
+				if not (okX and x0 and y0 and x1 and y1) then return q.report(nil, "noNumbers") end
+				q.report({ x = x0, y = y0, w = x1 - x0, h = y1 - y0 })
+			end))
+		end
+		local ok, out = guard.call("render BhpVehMenu", function()
+			local kids = {}
+			for _, it in ipairs(type(q) == "table" and type(q.items) == "table" and q.items or {}) do
+				kids[#kids + 1] = partsButton("vehicle menu " .. tostring(it.key), { tostring(it.text or "") }, function()
+					if type(it.pick) == "function" then it.pick() end
+				end, { class = "bhp-ew, secondary, bhp-term-item", textClass = "bhp-text, " .. A,
+					enabled = it.disabled ~= true, why = it.disabled and it.tip or nil, tooltip = it.tip })
+			end
+			-- (in a layout: a recipe's root must be one, as BhpTermButton's)
+			return hbox({ col(kids, "bhp-term-menu") })
+		end)
+		if not ok then return errorView(out) end
+		return out
+	end)
+	vehmenu.menuRecipe = VehMenu
+	------------------------------------------------------------------
 	-- the content of the popover or menu terminal.lua opens (q.bhpInner
 	-- with q less BHP's fields: base's TerminalSelection, or BhpTermMenu), in BHP's
 	-- own recipe so terminal.lua hears when its window is gone, however
@@ -3218,7 +3434,7 @@ local function build()
 		for i, c in ipairs(section.SEG[name]) do
 			-- a refused button (only / blocked / opt.off): its content made
 			-- disabled (base's react reads meta when the node is made, so it
-			-- is passed then, not set after; review)
+			-- is passed then, not set after)
 			local off = (only ~= nil and c.value ~= only) or (blocked ~= nil and blocked[c.value] ~= nil)
 				or opt.off == true
 			local en = nil
@@ -3397,12 +3613,9 @@ local function build()
 		for _, mt in ipairs(model.turnWarnings(m, g)) do
 			out[#out + 1] = { T("BHP_SEC_NO_TURN"), T("BHP_NO_TURN", { stop = mt.name or "?" }), true }
 		end
-		-- a built tram group short of trams with no tram depot on its
-		-- line: nothing is built (the planner builds no depot), the player
-		-- builds one and presses +
-		if model.noTramDepot(m, g) then
-			out[#out + 1] = { T("BHP_SEC_TRAM_NODEPOT"), T("BHP_TRAM_NODEPOT"), true }
-		end
+		-- (no row for a built tram group whose line no tram depot reaches:
+		-- the game is asked only when a vehicle is bought, and its message
+		-- says so then)
 		-- (the lines with a stop the game finds no way to: the lines' short
 		-- rows, model.lineNotes, read every 2 s; the build's own answer,
 		-- model.noPath, is no row of its own any more, spec 6.1, 11.50)
@@ -3429,6 +3642,15 @@ local function build()
 		local drawn = {}
 		m.listDrawn = m.listDrawn or {}
 		m.listDrawn[tostring(g.id)] = drawn
+		-- the row a stop window's button opened the planner for
+		-- (controls.markRow): in its group's list only, and of a stop
+		-- listed twice there (a loop's) the first row only
+		local mk = type(m.jumpMark) == "table" and m.jumpMark or nil
+		local markStop = mk and mk.kind == "stop" and mk.group == g.id and mk.stop or nil
+		local markTaken = false
+		-- (the draw's mark ref, taken here: a row's own lay below is its
+		-- name's layout)
+		local markRef = lay and lay.markRef or nil
 		-- the grip's empty column of a row that cannot be taken (spec 11.26
 		-- 11a: the hub, turn-back and order rows), so the badges and the
 		-- names start at one place
@@ -3542,6 +3764,20 @@ local function build()
 			local rec = { kind = stopId and "stop" or "hub", stop = stopId or hubId or (target and target.id) or nil, n = num,
 				grip = stopId ~= nil and section.icon("grip") ~= nil }
 			drawn[#drawn + 1] = rec
+			-- its place in the list: a locate press says which row it was
+			-- (controls.rowLocate's at; a stop can be listed twice)
+			local at = { group = g.id, row = #drawn }
+			-- the marked row: a stop's (its own recipe's ref), or the
+			-- group's own first stop heading the list (no recipe: the
+			-- draw's mark ref); never the plan's hub (no mark is set for it)
+			local marked = false
+			if markStop ~= nil and not markTaken and not hubRow
+				and (stopId == markStop or (not stopId and g.start and hubId == markStop)) then
+				marked, markTaken = true, true
+				rec.mark = true
+				mk.drawn, mk.via, mk.row = true, stopId and "stoprow" or "ref", at.row
+			end
+			local markClass = marked and ", bhp-row-mark" or ""
 			-- the terminal button (spec 3.6, 11.47 stage 2): on a row whose
 			-- stop the group's game line stops at now (terminal.row: from
 			-- what refreshLive read, no game call here); else its room kept,
@@ -3566,7 +3802,7 @@ local function build()
 			-- the name and its tags (section.stopRowLayout): on one line
 			-- when the whole name fits beside the tags, else the tags on a
 			-- line of their own under the name, which wraps only past the
-			-- row's room without them (the look review of 3bf3ac5 (b));
+			-- row's room without them;
 			-- never cut (spec 3.6). An excluded stop's row
 			-- (exclLine)
 			-- has the grey word right of the name
@@ -3661,10 +3897,10 @@ local function build()
 						-- a stop's: its disc kept after the mouse leaves the
 						-- row (spec 3.6, 11.24, controls.rowLocate)
 						if stopId then
-							if controls.rowLocate(m, stopId) then refresh() end
+							if controls.rowLocate(m, stopId, at) then refresh() end
 						elseif target then
 							-- the hub row's: the game's camera too (spec 11.29 3)
-							controls.hubLocate(m, target, hubId)
+							controls.hubLocate(m, target, hubId, at)
 							refresh()
 						end
 					end, { tooltip = T("BHP_TIP_STOPROW") }),
@@ -3673,7 +3909,10 @@ local function build()
 					-- 974-1100 [ソース]); one button for a row with two stops
 					-- of the group's lines, which opens a small menu
 					term.shown and TermButton{ tooltip = T("BHP_TIP_TERMINALS"), press = function(x, y)
+						local had = m.jumpMark
 						controls.terminalPress(m, g.id, termKey, nil, x, y)
+						-- another row's: the row mark went (controls.markTouch)
+						if had ~= nil and m.jumpMark == nil then refresh() end
 					end }
 						or builtin.Component{ meta = { class = "bhp-term-none" }, mouseTransparent = true, layout = hbox({}) },
 				}) do kids[#kids + 1] = k end
@@ -3683,14 +3922,26 @@ local function build()
 				return kids
 			end
 			if not stopId then
-				list[#list + 1] = srow(parts(), rowClass)
+				list[#list + 1] = srow(parts(), rowClass .. markClass, nil, nil, marked and markRef or nil)
 				return
 			end
 			-- a stop's row is dragged too (StopRow, spec 11.23); the hub
 			-- rows are not
+			local markN = marked and mk.n or nil
 			list[#list + 1] = StopRow{ group = g.id, stop = stopId,
 				make = function(grabbed, ref, hot)
-					return srow(parts(hot), rowClass .. (grabbed and ", bhp-dnd-grabbed" or ""), nil, nil, ref)
+					-- (the taken row's ground after the mark's, so it wins:
+					-- bhp.css.lua)
+					return srow(parts(hot), rowClass .. markClass .. (grabbed and ", bhp-dnd-grabbed" or ""), nil, nil, ref)
+				end,
+				-- the marked row's ref for the scroll (scrollToCurrent);
+				-- a part that showed it and now shows another stop drops it
+				noteRef = function(ref, token)
+					if markN then
+						nodes.markStop = { ref = ref, token = token, m = m, n = markN }
+					elseif type(nodes.markStop) == "table" and nodes.markStop.token == token then
+						nodes.markStop = nil
+					end
 				end,
 				grab = function(make) return controls.grabStop(m, g.id, stopId, make) end,
 				place = function(data)
@@ -3859,7 +4110,9 @@ local function build()
 	-- button. The names take what the list's widest occupancy and age leave
 	-- (section.vehNameRoom, the font setting's sizes). What was drawn, for the
 	-- e2e (m.vehRowsDrawn["<group>:<k>"])
-	local function vehicleList(m, g, k, vs, tram)
+	-- (a vehicle row's menu: defined below with the replace dialog's)
+	local openVehMenu
+	local function vehicleList(m, g, k, vs, tram, refresh)
 		local list = {}
 		m.vehRowsDrawn = m.vehRowsDrawn or {}
 		local F = section.fonts(m.fontScale)
@@ -3877,6 +4130,12 @@ local function build()
 		local room = section.vehNameRoom(occW, ageW)
 		local drawn = { nameRoom = room, width = room + section.vehRowRest(occW, ageW), rows = {} }
 		m.vehRowsDrawn[tostring(g.id) .. ":" .. tostring(k or 0)] = drawn
+		-- the row a vehicle window's button opened the planner for
+		-- (controls.markRow): in that list only, its first row of the
+		-- vehicle, with the draw's one mark ref
+		local mk = type(m.jumpMark) == "table" and m.jumpMark or nil
+		local markVeh = mk and mk.kind == "vehicle" and mk.group == g.id and (mk.vehK or 0) == (k or 0)
+			and not mk.drawn and mk.vehicle or nil
 		if #vs == 0 then
 			list[1] = text(T(tram and "BHP_NO_TRAMS" or "BHP_NO_VEHICLES"), "bhp-text, " .. A)
 		else
@@ -3890,14 +4149,23 @@ local function build()
 					winTip = (T("BHP_TIP_VEH_WINDOW_NAMED"):gsub("{name}", function() return tostring(v.name or "") end))
 				end
 				local ageClass = "bhp-text, " .. (lifes[i].reached and "negative, " or "") .. A
-				drawn.rows[i] = { entity = v.entity, name = name, occ = occs[i], age = ages[i],
+				local marked = markVeh ~= nil and v.entity == markVeh
+				if marked then
+					markVeh = nil
+					mk.drawn, mk.via = true, "ref"
+				end
+				drawn.rows[i] = { entity = v.entity, name = name, occ = occs[i], age = ages[i], mark = marked or nil,
 					band = model.recordBand(v.occ), nameButton = { class = "secondary", tooltip = winTip },
 					reached = lifes[i].reached, ageClass = ageClass, ageTip = lifes[i].tip,
 					-- (what the red was worked out from: the purchase and
 					-- the lifespan in game ms, as read)
 					purchase = type(v.life) == "table" and v.life.purchase or nil,
 					lifespan = type(v.life) == "table" and v.life.lifespan or nil }
-				list[#list + 1] = srow({
+				-- (the mark's ref is this draw's, read now: lay is gone once
+				-- the planner's body is drawn, before the BhpVehRow draws)
+				local rowRef = marked and lay and lay.markRef or nil
+				local function makeRow(nameRef)
+				return srow({
 					-- the name opens the vehicle's window:
 					-- base's secondary frame, as the row's other button, since
 					-- the row holds values (the occupancy's icon and number): a
@@ -3906,9 +4174,12 @@ local function build()
 					-- a link's bare AccentLight word. The e2e's vehwindow
 					-- presses it (m.pressDrawn "vehwin:<entity>")
 					partsButton("vehicle window", { name }, function()
+						local had = m.jumpMark
 						controls.openVehicleWindow(react.fireEvent, m, v.entity)
+						-- another row's: the row mark went (controls.markTouch)
+						if had ~= nil and m.jumpMark == nil and refresh then refresh() end
 					end, { tooltip = winTip, textClass = "bhp-text, bhp-vname, bhp-vnamew-" .. room .. ", " .. B,
-						m = m, key = "vehwin:" .. tostring(v.entity) }),
+						m = m, key = "vehwin:" .. tostring(v.entity), ref = nameRef }),
 					-- the occupancy record's ground and bands
 					-- (bhp.css.lua bhp-vehbar); no band for an
 					-- unknown count
@@ -3930,8 +4201,32 @@ local function build()
 					-- (view_manager.tl:263-270)
 					smallButton("follow vehicle", "locate", "o", function()
 						pcall(api.gui.camera.followEntity, v.entity, true)
+						-- the row mark of another row goes (controls.markTouch)
+						if controls.markTouch(m, "followVehicle", nil, { vehicle = v.entity }) and refresh then refresh() end
 					end, { tooltip = T(tram and "BHP_TIP_VEHROW_TRAM" or "BHP_TIP_VEHROW") }),
-				}, "bhp-srow, bhp-srow-tight")
+				}, "bhp-srow, bhp-srow-tight" .. (marked and ", bhp-row-mark" or ""), nil, nil, rowRef)
+				end
+				-- the row in a BhpVehRow, which takes the right button and
+				-- opens the row's menu on its press (spec 11.72). The row is
+				-- made by make, as a card's children are (the row's nodes are no
+				-- parameter of the recipe), with the BhpVehRow's ref on the
+				-- name's button: where the menu opens. opener: the same open
+				-- for the e2e's vehmenu (m.vehMenuRows, by the vehicle)
+				local gid, kk, entity = g.id, k or 0, v.entity
+				local opener = { group = gid, k = kk, vehicle = entity }
+				opener.open = function(x, y)
+					-- (x, y given: the e2e's place; else the name's)
+					if x == nil and type(opener.place) == "function" then x, y = opener.place() end
+					return openVehMenu(m, gid, kk, entity, x, y, refresh, opener.rect)
+				end
+				m.vehMenuRows = m.vehMenuRows or {}
+				if entity ~= nil then m.vehMenuRows[entity] = opener end
+				list[#list + 1] = VehRow{ group = gid, k = kk, vehicle = entity, opener = opener,
+					onRight = function(kind, evt, entry, x, y)
+						controls.vehRowRight(m, gid, kk, entity, kind, evt, entry)
+						if kind == "Pressed" then openVehMenu(m, gid, kk, entity, x, y, refresh, opener.rect) end
+					end,
+					make = makeRow }
 			end
 		end
 		return col(list, "bhp-card-sub")
@@ -4091,7 +4386,7 @@ local function build()
 			return kids
 		end
 		-- (the head wraps: the notes' sentences run past the field at the
-		-- medium and large fonts, the review of S15-S16; its lines counted
+		-- medium and large fonts; its lines counted
 		-- for the list's height)
 		drawn.headLines = #section.wrapLines(head, px, section.SUB_INNER)
 		local list = { builtin.TextView{ meta = { class = "bhp-rechead, " .. A .. (headCls and (", " .. headCls) or ""),
@@ -4222,6 +4517,8 @@ local function build()
 		local g = planMod.group(m.state, gid)
 		local d = g and model.replaceDialog(m, g, k)
 		if not d then return end
+		-- another group's replace: the row mark goes (controls.markTouch)
+		if controls.markTouch(m, "replaceDialog", gid) then refresh() end
 		local windows = nil
 		pcall(function() windows = current.gameCtx.windowContainer:get():getApi() end)
 		local shown = { n = d.n, label = d.label, cost = d.cost, costKind = d.costKind, text = d.text, line = d.line,
@@ -4240,6 +4537,47 @@ local function build()
 			model.say(m, T("BHP_REPLACE_NODIALOG"), "lines", "fail")
 			refresh()
 		end
+	end
+
+	-- "この車両を買い替え" of a vehicle row's menu (spec 11.72): the line
+	-- row's replace dialog for that one vehicle (model.replaceOneDialog); its
+	-- "入れ替える" replaces it (model.replaceOne). What it showed is kept as
+	-- the row's is (state.lastBuy.dialog). true when the dialog opened; when
+	-- it cannot be shown nothing is replaced and the failures' dialog says so.
+	local function openReplaceOneDialog(m, gid, k, entity, refresh)
+		local g = planMod.group(m.state, gid)
+		local d = g and model.replaceOneDialog(m, g, k, entity)
+		if not d then return false end
+		local windows = nil
+		pcall(function() windows = current.gameCtx.windowContainer:get():getApi() end)
+		local shown = { n = d.n, label = d.label, cost = d.cost, costKind = d.costKind, text = d.text, line = d.line,
+			group = gid, k = k, consist = d.consist, vehicles = d.vehicles, wire = d.wire, one = true }
+		m.lastBuy = { action = "dialog", items = {}, dialog = shown }
+		local ok = replaceDialog.open(windows, d, function()
+			-- only on the window it was asked from (as the line row's)
+			if not current or not current.opened or current.opened.m ~= m then return end
+			model.replaceOne(m, buildMod, gid, k, entity, refresh, shown)
+			refresh()
+		end)
+		if not ok then
+			model.say(m, T("BHP_REPLACE_NODIALOG"), "lines", "fail")
+			refresh()
+		end
+		return ok == true
+	end
+
+	-- A vehicle row's right press (or the e2e's vehmenu): its menu
+	-- (controls.openVehMenu) with what its lines need from the window: the
+	-- planner's gameCtx (base's protected entities, vehmenu.protectedOf),
+	-- the redraw, the replace dialog. true, or false and why.
+	openVehMenu = function(m, gid, k, entity, x, y, refresh, rowRect)
+		return controls.openVehMenu(m, gid, k, entity, x, y, {
+			rowRect = rowRect,
+			gameCtx = current and current.gameCtx or nil,
+			refresh = refresh,
+			buildMod = buildMod,
+			replaceOne = function(g2, k2, e2) return openReplaceOneDialog(m, g2, k2, e2, refresh) end,
+		})
 	end
 
 	-- A press that failed or did only part (model.say "fail" / "partial",
@@ -4400,14 +4738,14 @@ local function build()
 				spacer(),
 			}, "bhp-srow, bhp-srow-tight", nil, 4, R("row2"))
 			if open then
-				children[#children + 1] = vehicleList(m, g, 0, vs, tram)
+				children[#children + 1] = vehicleList(m, g, 0, vs, tram, refresh)
 				vehRows = vehRows + math.max(1, #vs) - 1
 			end
 		else
 			-- a line row's values go under its buttons when a row's
 			-- estimate is past the card at the font setting's sizes, both
 			-- rows of a loop both ways together (section.lineValuesWrap;
-			-- the look review of 9f9967c: by width, not "large only"); what
+			-- by width, not "large only"); what
 			-- was drawn, for the e2e's state (groups[].valuesBelow,
 			-- valuesWidth)
 			local lineRows = model.lineRows(m, g)
@@ -4543,7 +4881,7 @@ local function build()
 						+ (fd.turn == "row" and 1 or 0)) - 1
 				end
 				if open then
-					children[#children + 1] = vehicleList(m, g, k, mine, tram)
+					children[#children + 1] = vehicleList(m, g, k, mine, tram, refresh)
 					vehRows = vehRows + math.max(1, #mine) - 1
 				end
 			end
@@ -4564,7 +4902,7 @@ local function build()
 				local r
 				if nt.icon and section.icon(nt.icon) then
 					r = srow({ icon("alert", "warning"), icon(nt.icon, "warning"),
-						text(nt[1], "bhp-text, warning, bhp-wrap, " .. A) }, "bhp-srow, bhp-srow-tight", nt[2], 3)
+						text(nt[1], "bhp-text, warning, bhp-wrap2, " .. A) }, "bhp-srow, bhp-srow-tight", nt[2], 3)
 				else
 					r = note(nt[1], nt[2], nt[3])
 				end
@@ -4597,7 +4935,7 @@ local function build()
 		for _, ln in ipairs(lineNotes) do
 			if ln.kind == "cut" and section.icon("track") then
 				notes[#notes + 1] = srow({ icon("alert", "warning"), icon("track", "warning"),
-					text(ln.text, "bhp-text, warning, bhp-wrap, " .. A) }, "bhp-srow, bhp-srow-tight", ln.tip, 3)
+					text(ln.text, "bhp-text, warning, bhp-wrap2, " .. A) }, "bhp-srow, bhp-srow-tight", ln.tip, 3)
 			else
 				notes[#notes + 1] = note(ln.text, ln.tip, true)
 			end
@@ -4738,7 +5076,7 @@ local function build()
 			-- the name as a stop's in the lines tab's list, at the font
 			-- setting's sizes: never cut with "...", the tag under it when
 			-- the whole name does not fit beside it (section.
-			-- excludedRowLayout; the look review of 3bf3ac5 (c));
+			-- excludedRowLayout);
 			-- what was drawn, for the e2e's state (excludedRows)
 			local F = section.fonts(m.fontScale)
 			local drawn = {}
@@ -5284,6 +5622,11 @@ local function build()
 	------------------------------------------------------------------
 	local Planner = react.RegisterRecipe("BhpPlanner", function(p)
 		diag.mark("body BhpPlanner start")
+		-- the first draw of a model, head to end (m.firstDraw, to the record
+		-- from the main thread: model.timedLive); later draws take no clock
+		local firstOf = type(p.opened) == "table" and type(p.opened.m) == "table" and p.opened.m.firstDraw == nil
+			and p.opened.m or nil
+		local firstAt = firstOf and read.clockNow and read.clockNow() or nil
 		local parts = partsOf(p.parts)
 		local rev = react.useState(0)
 		-- refresh: something changed (the map works its lines out again);
@@ -5361,6 +5704,11 @@ local function build()
 			for _, k in ipairs(REC_REFS) do recRefs[k] = react.useNodeRef() end
 		end
 		nodes.rec, nodes.recM = recRefs, m
+		-- the marked row (controls.markRow) when it is no stop row of its
+		-- own recipe (a vehicle's, a group's own first stop): one ref on
+		-- every draw, put on that row only (one widget a ref, as ROW1_REFS)
+		local markRef = canRef and react.useNodeRef() or nil
+		nodes.markRef, nodes.markRefM = markRef, m
 		-- the vehicle numbers and the waiting people change while the game
 		-- runs: read in a join (main thread). A full redraw every 2 s for
 		-- nothing would cost frame time with many streets, so model.liveDraw
@@ -5380,7 +5728,7 @@ local function build()
 				local lm = cur:get() and cur:get().m
 				if not lm then return end
 				local before = lm.liveSig
-				lm.liveSig = model.refreshLive(lm, buildMod)
+				lm.liveSig = model.timedLive(lm, buildMod)
 				if model.liveDraw(lm, before) then liveRefresh() end
 			end), "BhpPlanner:live")
 		end), 2, false)
@@ -5443,7 +5791,10 @@ local function build()
 		local classes = SIDE_CLASSES[lo.side] or SIDE_CLASSES.cap
 		if classes == SIDE_CLASSES.cap then classes = capClasses(size.sideH) end
 		lay = { refs = layRefs, cards = cardRefs, row1 = rowRefs, rec = recRefs, recFree = true, tab = m.tab, side = lo.side,
-			sheets = {}, classes = classes }
+			sheets = {}, classes = classes, markRef = markRef }
+		-- the row mark: gone with a change of the plan, its row found again
+		-- by this draw (stopList, vehicleList)
+		controls.markCheck(m)
 		-- the occupancy fields this draw makes (recordField), for layoutrect
 		m.recFieldsDrawn = {}
 		local drawn = { side = lo.side, classes = { side = classes.side, tabs = classes.tabs, tab = classes.tab,
@@ -5476,6 +5827,10 @@ local function build()
 		m.rowsDrawn = ok and m.tab == "lines" and (parts == "all" or parts == "list") and model.rowNumbers(m) or nil
 		m.plannerMs = watch()
 		m.plannerDraws = (m.plannerDraws or 0) + 1
+		if firstOf == m then
+			local t1 = firstAt and read.clockNow() or nil
+			m.firstDraw = { ms = t1 and math.floor((t1 - firstAt) * 10000 + 0.5) / 10 or false, plannerMs = m.plannerMs }
+		end
 		diag.mark("body BhpPlanner end")
 		if not ok then return errorView(body) end
 		return body
@@ -5587,7 +5942,13 @@ local function build()
 		local opened = { serial = serial, town = town }
 		-- a new window opens at the base size (the view is fitted to it)
 		geometry.setSize(geometry.BASE_WIDTH, geometry.BASE_HEIGHT)
+		-- (the times of the steps below: model.openTimes, the record's
+		-- window.open)
+		local function readWatch() return read.stopwatch and read.stopwatch() or function() return nil end end
+		local times = {}
+		local watch = readWatch()
 		local ok, m, err = guard.call("open " .. tostring(town), model.open, town)
+		times.openMs = watch()
 		if ok and m then
 			opened.m = m
 			m.resize = resizeMod.new()
@@ -5595,11 +5956,15 @@ local function build()
 			-- back to the game (spec 11.26 11b). The
 			-- game answers in a later frame: the window drawn by then
 			-- (the bridge's planner) is drawn again
+			watch = readWatch()
 			guard.call("rotate " .. tostring(town), model.rotateLoops, m, buildMod, function()
 				local p = bridge.planner
 				if p and p.m == m and p.refresh then p.refresh() end
 			end)
-			local okL, sig = guard.call("live " .. tostring(town), model.refreshLive, m, buildMod)
+			times.rotateMs = watch()
+			watch = readWatch()
+			local okL, sig = guard.call("live " .. tostring(town), model.timedLive, m, buildMod)
+			times.liveMs = watch()
 			if okL then m.liveSig = sig end
 			-- the first draw shows this read's numbers (model.liveDraw)
 			m.rowsAt, m.rowsReadAt = model.now(), model.now()
@@ -5611,9 +5976,16 @@ local function build()
 		end
 		diag.mark("open: prepare end", opened.m and "model ok" or ("error: " .. tostring(opened.error)))
 		local om = opened.m
+		local okT, t = pcall(model.openTimes, om, times)
+		t = okT and t or {}
 		pcall(trace.add, "window.open", { town = town, name = om and om.snap and om.snap.name or nil,
 			tab = om and om.tab or nil, groups = om and om.state and #om.state.groups or nil,
-			stops = om and om.state and #om.state.stops or nil, error = opened.error })
+			stops = om and om.state and #om.state.stops or nil, error = opened.error, snapMs = t.snapMs,
+			openMs = t.openMs, rotateMs = t.rotateMs, liveMs = t.liveMs, totalMs = t.totalMs,
+			-- model.open's steps, what none holds, the open's search of the
+			-- ways' steps, the live read's when slow (model.openTimes)
+			steps = t.steps, stepsMs = t.stepsMs, restMs = t.restMs, ways = t.ways, live = t.live,
+			liveGroups = t.liveGroups })
 		return opened
 	end
 
@@ -5644,6 +6016,8 @@ local function build()
 			local entry
 			local function onClose()
 				pcall(trace.add, "window.close", { town = town })
+				-- the row a window's button marked goes with the planner
+				if entry and type(entry.opened) == "table" then controls.clearMark(entry.opened.m, "close") end
 				clearZone()
 				-- the replace dialog and a failure's asked from this window go
 				-- with it
@@ -5716,6 +6090,8 @@ local function build()
 		hoverZone = hoverZone,
 		-- the measured widgets (e2e_bridge.measure)
 		nodes = function() return nodes end, WINDOW_ID = WINDOW_ID,
+		-- the marked row's node ref (layoutrect's mark)
+		markRef = markRefOf,
 		-- a failure's dialog of the shown window (refresh; the e2e)
 		showDialog = showDialog }
 end

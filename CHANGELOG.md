@@ -7,6 +7,56 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+### Added
+- Opened from a stop's or a vehicle's window, the planner marks that stop's or
+  vehicle's row in the list it opens with a light background and, where the game
+  supports it, scrolls the list to it. The mark stays until you work on another
+  row or group, change the plan, switch the tab or close the planner.
+- Right-click a vehicle in a line's vehicle list for a menu: sell that vehicle
+  (no confirmation), replace that one vehicle with the vehicle chosen below
+  "Build lines", or send it to the line of the selected group or of the newest
+  group. A loop both ways gets it on the line with fewer vehicles.
+
+### Changed
+- Whether a tram depot reaches a built tram line is now checked only when you
+  buy trams: the group's card no longer shows "No tram depot connected", and a
+  purchase that finds no depot says so in its message as before. Keeping the
+  planner open no longer stalls every 10 seconds in a town with many tram lines.
+- The groups keep the order they were made in: saving and loading no longer
+  swaps them. A group read from a line made in the Line Manager is placed after
+  the groups the planner already knows.
+- Testing tools: the record now tells how long opening the planner, its first
+  draw, each reading of the streets and the reads every 2 seconds take.
+
+### Fixed
+- The "Track cut" row and the "Track could not be laid" row no longer run past
+  the right edge of the group's card at the large font.
+- Japanese: the replace confirmation no longer puts a space before の after the
+  line's name, and its first sentence breaks after 編成を, not inside a word.
+- Japanese: the lifespan icon's tooltip says 耐用期限, the game's own word in the
+  age's tooltip beside it.
+- With Age of Mobility's vehicle ageing on, a line's replace button now also
+  replaces the vehicles of the chosen consist that have reached their lifespan
+  (its tooltip says how many); before, they were left on a line that also ran
+  another consist, and a line of only that consist could not be replaced.
+- Testing tools: a second read-only command sent while another one waits now
+  fails at once with a message that another read is in progress, instead of
+  making the first one end with a wrong reason.
+- Replacing the vehicles of a tram line, or adding one with +, no longer works
+  out every line's route again when no track or catenary was laid; in a large
+  town each press took more than a second.
+- Opening the planner, or its lines tab, no longer looks for the routes of the
+  player's other bus and tram lines that run elsewhere in the game, far from
+  the town.
+- Opening the planner is faster in a large town: the stops' numbers are counted
+  without going over all the town's buildings again for each stop, and a saved
+  plan's placement options are worked out once. Opened again on a town whose
+  streets and plan have not changed, the routes of the groups on the Custom
+  route are not searched again but taken from the last time, and are the same.
+- Testing tools: opening the planner and the reads every 2 seconds now record
+  which of their steps took the time, and the state shows these times (they
+  were in the record only).
+
 ## [1.2.0] - 2026-12-20
 
 ### Added

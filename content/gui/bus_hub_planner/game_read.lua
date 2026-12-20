@@ -2882,8 +2882,8 @@ function read.gameTime()
 	return okT and present.num(now) or nil, okD and present.num(day) or nil
 end
 
--- Whether the game is the map editor (api.gui.game.isMapEditor, or the
--- mod params' isMapEditor, as the residents' record of 061dc86 asked).
+-- Whether the game is the map editor (api.gui.game.isMapEditor, or else the
+-- mod params' isMapEditor: either one saying so is enough).
 function read.isMapEditor()
 	local okG, g = pcall(function() return api.gui.game.isMapEditor() end)
 	if okG and g == true then return true end

@@ -161,6 +161,8 @@ KINDS.segname = enum({ "mode", "kind" })
 -- the lines tab's Buttons the e2e presses through the click's function
 -- (buttonpress, BHP-88)
 KINDS.pressbutton = enum({ "add", "replace", "build" })
+-- the vehicle row menu's lines (spec 11.72, vehmenu.ITEMS)
+KINDS.vmenuitem = enum({ "sell", "replace", "sendCurrent", "sendLast" })
 -- a group's route (spec 3.9, 11.36, weights.lua): Vanilla or BHP, and a
 -- weight's level 0..3 (無視・弱・中・強)
 KINDS.routemode = enum({ "vanilla", "bhp" })
@@ -317,6 +319,12 @@ proto.COMMANDS = {
 		description = "a press of a lines tab's button through the click's own function as last drawn (BHP-88): add (a line row's 1 編成増やす), replace (its 入れ替え: opens the dialog as the click does) or build (Build lines); group (add, replace) and lane cw / ccw for a loop both ways. A grey one (state.refusedButtons: the reason in its tooltip) does nothing; a pressable one does what the click does (buys, builds). Answers pressed, refused, changed, busy and key" },
 	vehwindow = { tag = "changes", planner = true, args = { vehicle = { kind = "entity", required = true } },
 		description = "a press of a vehicle row's name in an open vehicle list (2026-12-12) through the click's own function as last drawn: the vehicle's window opens (selectEntity with stack true: the planner stays). The plan does not change. Answers pressed, sent (the event went out), why, fireType (the type of the fireEvent it was given) and pressSeq (state.lastVehWindow's seq)" },
+	vehmenu = { tag = "changes", planner = true,
+		args = { vehicle = { kind = "entity", required = true }, item = { kind = "vmenuitem" }, confirm = { kind = "flag" },
+			x = { kind = "unit" }, y = { kind = "unit" } },
+		description = "spec 11.72: a vehicle row's right-click menu, as its right press (at the name's bottom left; x, y: there). item: that line's press: sell, replace (its dialog for that one vehicle; confirm: 入れ替える too), sendCurrent, sendLast. sell and sends change the game (test maps only); a grey or hidden line sends nothing. Answers once the game did: changed, opened, why, picked, dialog, confirmed, vehMenu" },
+	vehmenuclose = { tag = "changes", args = {},
+		description = "spec 11.72: closes the vehicle row's menu (its own key only). Answers changed (one was open), vehMenu" },
 	dialogclose = { tag = "changes", args = {},
 		description = "closes the planner's failure dialog (a press that failed or did only part), as its Close button: the e2e cannot click it. Answers changed (false when none was open). state.dialog.open says whether one is up" },
 	tab = { tag = "changes", planner = true, args = { tab = { kind = "tab", required = true } },
@@ -352,7 +360,7 @@ proto.COMMANDS = {
 		description = "a line row's 1 編成増やす (lane cw / ccw for a loop both ways): a tram group's hub track and extras first, then one vehicle of the consist chosen on that line (answers once started; busy in state until it ends; state.lastBuy then)" },
 	replace = { tag = "changes", planner = true,
 		args = { group = { kind = "group", required = true }, lane = { kind = "lane" }, confirm = { kind = "flag" } },
-		description = "a line row's 入れ替え: without confirm, what its dialog says (n, label, cost, costKind) and nothing changes; with confirm true, as 入れ替える in the dialog: each vehicle of another consist replaced by the one chosen (answers once started). The same values are in state.groups[].lineRows[].replace with --read-only" },
+		description = "a line row's 入れ替え: without confirm, what its dialog says (n, label, cost, costKind) and nothing changes; with confirm true, as 入れ替える in the dialog: each vehicle of another consist replaced by the one chosen, and with the lifespan shown each of the consist chosen past it (answers once started). The same values are in state.groups[].lineRows[].replace with --read-only, with other and aged: of n, another consist's and the consist's own past their lifespan" },
 	build = { tag = "changes", planner = true, args = { skipFirst = { kind = "flag" } },
 		description = "the Build lines button (answers once started; busy in state until it ends). skipFirst true (tests only): the tram lines are made without the waypoints worked out before, so the one rewrite after it (built.lines[].refix) puts them" },
 	move = { tag = "changes", planner = true,
@@ -381,8 +389,9 @@ proto.COMMANDS = {
 		args = { group = { kind = "group", required = true }, stop = { kind = "onto" }, index = { kind = "positive" } },
 		description = "the mouse on a waypoint row of a stop list (spec 11.30), through the row's own function (controls.wpRowHover): its map mark lit (waypointMarks[].hot), state hover and the map unchanged. stop, index: the row's (groups[].rows[] kind waypoint); no index: the mouse leaves. A group not the current one lights nothing. Answers changed, hot (the lit wp) and hover" },
 	rowlocate = { tag = "changes", planner = true,
-		args = { group = { kind = "group", required = true }, stop = { kind = "stop", required = true } },
-		description = "a stop row's locate button (o) in a group's stop list, the same function (controls.rowLocate): the map goes to the stop and its range disc stays after the mouse leaves the row, until another stop or row is hovered; no ground circle. The game's 3D camera goes there too, its height and angles kept (spec 11.29 3). Answers changed, hover and locate (state.locate)" },
+		args = { group = { kind = "group", required = true }, stop = { kind = "stop", required = true },
+			row = { kind = "positive" } },
+		description = "a stop row's locate button (o) in a group's stop list, the same function (controls.rowLocate): the map goes to the stop and its range disc stays after the mouse leaves the row, until another stop or row is hovered; no ground circle. The game's 3D camera goes there too, its height and angles kept (spec 11.29 3). row: the row's place in the group's list (groups[].rows), for the row mark (a stop listed twice); none: the stop's first row. Answers changed, hover and locate (state.locate)" },
 	exlocate = { tag = "changes", planner = true,
 		args = { stop = { kind = "stop", required = true } },
 		description = "an excluded stop's locate button (o) in the stops tab's excluded list (spec 3.4 4, 11.29 3), the same function (controls.exLocate): the map and the game's 3D camera go to the stop (x and y only: its height and angles kept); its range shown. A stop not excluded is refused. Answers changed, hover and locate (state.locate)" },
@@ -472,7 +481,7 @@ proto.COMMANDS = {
 		description = "a press of the game bar's BHP button, the same function (gamebar.press): the town whose centre is nearest the camera's x, y; the planner closed: opens on it, open on it: closes, open on another town: opens on it. Answers changed, gamebar (as gamebarstate's) once the window came or went. Needs a town window or the planner open (the request's pickup)" },
 	jump = { tag = "changes", args = { kind = { kind = "jumpkind", required = true },
 			entity = { kind = "entity", required = true } },
-		description = "spec 11.68: a press of the planner button of base's line, vehicle or station window (kind; jump.press), for entity (line, vehicle, station group; its window need not be open): its town's planner on the lines tab, its group chosen, a vehicle's line list or a stop's list open; the same town open: not read again unless it does not know it. Answers changed, jump (as state.jump). Needs a town window or the planner open (the line, vehicle and station windows do not answer)" },
+		description = "spec 11.68: a press of the planner button of base's line, vehicle or station window (kind; jump.press), for entity (line, vehicle, station group; its window need not be open): its town's planner on the lines tab, its group chosen, a vehicle's line list or a stop's list open; the same town open: not read again unless it does not know it. Answers changed, jump (as state.jump; the row marked: state.mark). Needs a town window or the planner open (the line, vehicle and station windows do not answer)" },
 	jumpshow = { tag = "reads", args = { kind = { kind = "jumpkind" }, entity = { kind = "entity" } },
 		description = "the planner button of base's line, vehicle and station windows: with kind and entity, whether it is shown for that entity now (jump.shows: show, town, line, why); drawn, the buttons drawn and what each read last (kind, entity, show, town, why, reads), newest first; last, the last press. No log, no save. Also in the player's own game" },
 	gamebarstate = { tag = "reads", args = {},
@@ -655,6 +664,11 @@ function proto.answer(rep)
 			rep.sent, rep.termPopover
 		out.closed, out.picked = rep.closed, rep.picked
 	end
+	-- the vehicle row menu's (spec 11.72)
+	if rep.op == "vehmenu" or rep.op == "vehmenuclose" then
+		out.why, out.opened, out.picked, out.dialog, out.confirmed, out.vehMenu = rep.why, rep.opened, rep.picked,
+			rep.dialog, rep.confirmed, rep.vehMenu
+	end
 	-- flow's: the settings after it
 	if rep.op == "flow" then out.flow = rep.flow end
 	-- calib's: on or off after it
@@ -794,6 +808,11 @@ function proto.state(input)
 	-- the last press of a line, vehicle or station window's planner button
 	-- (jump.press): kind, entity, line, town, action, group, list, k, why
 	if ui and type(ui.jump) == "table" then out.jump = ui.jump end
+	-- the row that press marked (controls.markRow): kind, group, stop or
+	-- vehicle, vehK, n, drawn (the last draw made its row), gone (what took
+	-- the last mark away), scroll (the scroll to it: target, rowWhy, tries,
+	-- ok, reached, why); nil with no planner open
+	if ui and type(ui.mark) == "table" then out.mark = ui.mark end
 	-- the window's buildings: { read, drawn, series, cellPx, inView, covered,
 	-- mode, sample } (BHP-3, BHP-13)
 	if ui and type(ui.buildings) == "table" then
@@ -811,6 +830,11 @@ function proto.state(input)
 			plannerMs = mp.plannerMs, plannerDraws = mp.plannerDraws,
 			-- the 2 s read's draws by why, the line rows' numbers as drawn (BHP-116)
 			liveDraws = mp.liveDraws, rowsDrawn = mp.rowsDrawn,
+			-- what the open took and its first draw, the last live read's
+			-- ms and steps (the bridge's map; left out here before, so the
+			-- state had none of them though the record did)
+			openTimes = mp.openTimes, firstDraw = mp.firstDraw, liveMs = mp.liveMs, liveSteps = mp.liveSteps,
+			liveGroups = mp.liveGroups, liveCounts = mp.liveCounts,
 			-- the range discs of the toggle placed and the toggle; the marks of stops to
 			-- place and Place stops' number (that also counts the hub
 			-- station's street stop to place, which has no mark)
@@ -822,8 +846,8 @@ function proto.state(input)
 			layers = mp.layers }
 	end
 	if ui then out.showRanges = ui.showRanges == true end
-	-- the stops tab's excluded list's rows as last drawn (the look review
-	-- of 3bf3ac5 (c): no "...", the tag under the name when the whole name
+	-- the stops tab's excluded list's rows as last drawn (no
+	-- "...", the tag under the name when the whole name
 	-- does not fit beside it): [{ stop, room, width, beside, lines,
 	-- tagBelow, fontPx, text }]; window only, after that tab drew one
 	if ui and type(ui.excludedRows) == "table" then out.excludedRows = array(ui.excludedRows) end
@@ -857,7 +881,6 @@ function proto.state(input)
 		}
 		-- what a swatch has on it, by the entry's key: { icon (the path),
 		-- class }; the excluded stop's × is base's window close icon
-		-- (the look review)
 		if type(b.legendMarks) == "table" then
 			local marks = {}
 			for k, x in pairs(b.legendMarks) do
@@ -1098,6 +1121,9 @@ function proto.state(input)
 		end
 		groups[#groups + 1] = {
 			id = g.id, name = g.name, kind = g.kind, color = g.color, status = plan.status(p, g),
+			-- its number in the save's order of the groups (orderstore.lua; the
+			-- groups are listed by it), nil none yet
+			orderNo = g.orderNo,
 			-- its kind follows its stops (spec 11.64: the first group of a
 			-- town with no lines, till the player chooses or builds); nil none
 			kindAuto = kindAutos[tostring(g.id)] == true or nil,
@@ -1301,6 +1327,23 @@ function proto.state(input)
 		end
 		out.routeStore = { lines = lines, last = type(rs.last) == "string" and rs.last or nil }
 	end
+	-- the groups' order kept in the save (orderstore.lua) as the window has
+	-- it: { lines = { ["<line id>"] = n }, next, read }; read false: the open
+	-- could not read it; window only
+	if ui and type(ui.orderStore) == "table" then
+		local ost = ui.orderStore
+		local lines = {}
+		for k, v in pairs(type(ost.lines) == "table" and ost.lines or {}) do
+			if type(k) == "string" and type(v) == "number" then lines[k] = v end
+		end
+		out.orderStore = { lines = lines, next = type(ost.next) == "number" and ost.next or nil, read = ui.orderRead == true }
+		-- the last write of it (nil: none since the open, nothing to write)
+		local wr = ui.orderWrite
+		if type(wr) == "table" then
+			out.orderStore.write = { what = type(wr.what) == "string" and wr.what or nil, ok = wr.ok == true,
+				put = type(wr.put) == "number" and wr.put or nil, why = type(wr.why) == "string" and wr.why or nil }
+		end
+	end
 	-- how the lines' platforms are picked now (spec 5.8, 11.49: "round" or
 	-- "greedy", the e2e's platformchoice); window only
 	if ui and (ui.platformChoice == "round" or ui.platformChoice == "greedy") then
@@ -1458,7 +1501,9 @@ function proto.state(input)
 						-- (spec 11.67: past its lifespan, the age's class and
 						-- tooltip as drawn)
 						reached = r.reached, ageClass = r.ageClass, ageTip = r.ageTip, purchase = r.purchase,
-						lifespan = r.lifespan }
+						lifespan = r.lifespan,
+						-- the row a vehicle window's button marked
+						mark = r.mark }
 				end
 				out.vehicleRows[tostring(key)] = { nameRoom = l.nameRoom, width = l.width, rows = array(rows) }
 			end
@@ -1468,6 +1513,31 @@ function proto.state(input)
 	if ui and type(ui.lastVehWindow) == "table" then
 		local w = ui.lastVehWindow
 		out.lastVehWindow = { entity = w.entity, ok = w.ok == true, why = w.why, seq = w.seq, fireType = w.fireType }
+	end
+	-- the right button on a vehicle row (controls.vehRowRight, spec
+	-- 11.72): how many taken, the last one and the last press (where)
+	if ui and type(ui.vehMenu) == "table" then
+		local v = ui.vehMenu
+		local function one(e, press)
+			if type(e) ~= "table" then return nil end
+			local o = { vehicle = e.vehicle, group = e.group, k = e.k, seq = e.seq, at = e.at }
+			if press then o.x, o.y = e.x, e.y else o.type = e.type end
+			return o
+		end
+		out.vehMenu = { n = v.n, last = one(v.last), lastPress = one(v.lastPress, true) }
+		-- the menu itself (vehmenu.read, docs/e2e.md): open, the menu open
+		-- (vehicle, group, k, at, items: key, shown, disabled, why, text,
+		-- tip, dest), the last line pressed and the game's answer, why the
+		-- last one did not open, the last close, opens
+		-- (plain values, vehmenu.lua's own: as vehmenu.read has them)
+		local menu = nil
+		if type(v.menu) == "table" then
+			menu = {}
+			for key, x in pairs(v.menu) do menu[key] = x end
+			if type(menu.items) == "table" then menu.items = array(menu.items) end
+		end
+		out.vehMenu.open, out.vehMenu.menu, out.vehMenu.lastSent = v.menu ~= nil, menu, v.lastSent
+		out.vehMenu.notOpened, out.vehMenu.closed, out.vehMenu.opens = v.notOpened, v.closed, v.opens
 	end
 	-- the lines tab's Buttons drawn grey with their reason as the tooltip
 	-- (ui.lua partsButton, BHP-88): { key, tooltip, class }

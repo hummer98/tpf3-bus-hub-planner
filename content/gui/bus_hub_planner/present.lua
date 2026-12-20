@@ -105,7 +105,7 @@ function present.km(metres)
 end
 
 -- Money as the build's button writes it, every digit with "," every three
--- ($950, $311,210; the look review: the partial
+-- ($950, $311,210; the partial
 -- build's dialog said "$311k" while the button said "$311,210"); "-"
 -- when not a number (the build reports what the game answered, and it
 -- may not).
@@ -897,7 +897,8 @@ end
 present.FILL = {
 	MODES = { "off", "style", "class" },
 	-- (0.22: the hovered stop's of the first draft of spec 11.26 item 1, kept for
-	-- the e2e's fill alpha; 0.3 the hovered stop's since the look review)
+	-- the e2e's fill alpha; 0.3 the hovered stop's since, to tell it from
+	-- the discs it overlaps)
 	ALPHAS = { 0.05, 0.1, 0.15, 0.2, 0.22, 0.3, 0.4, 0.5, 0.7 },
 	ORDERS = { "under", "over" },
 	OVERFLOWS = { "none", "overflow", "keepinside" },
@@ -932,8 +933,7 @@ present.FILL = {
 	-- the alpha of the stop under the mouse's disc: darker than the
 	-- others' (fill.alpha, 0.1) [spec 11.26 item 1; was 0.4
 	-- on the blue]. 0.3, not the first 0.22: with the toggle on, the
-	-- hovered disc was hard to tell from the 0.10 ones it overlaps (the
-	-- look review, S04)
+	-- hovered disc was hard to tell from the 0.10 ones it overlaps
 	HOVER_ALPHA = 0.3,
 	-- the widest catchment area a stop has: a bus station's 175 m, the
 	-- base game's road station entrance [計測 2026-12-01, spec 11.5 追記: St
