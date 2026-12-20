@@ -7,6 +7,8 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-21
+
 ### Added
 - Opened from a stop's or a vehicle's window, the planner marks that stop's or
   vehicle's row in the list it opens with a light background and, where the game
