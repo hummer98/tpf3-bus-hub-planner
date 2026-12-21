@@ -7,6 +7,12 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+### Fixed
+- Stations only trams can use (light rail and underground tram stations of
+  other mods, stops on track-only streets) were left out of the planner, and so
+  were the lines that stop there. They are stops now, for tram groups only: they
+  never join a bus group, and they cannot be the hub.
+
 ## [1.3.0] - 2026-12-21
 
 ### Added

@@ -6391,6 +6391,63 @@ test("plan: the toggle (setNoHub) moves a group's own first stop into its order;
 	eq(plan.setNoHub(s, nil, true), false)
 end)
 
+test("plan: a stop only trams stop at is for tram groups alone, whichever way it gets to a group", function()
+	local function town(mode, hasLines)
+		return plan.fresh(1, 2, {}, { { id = "g5", x = 0, y = 0, entity = 5, terminal = true, tramOnly = true },
+			{ id = "g6", x = 1, y = 0, entity = 6 }, { id = "g7", x = 2, y = 0, entity = 7 } }, nil, hasLines, mode)
+	end
+	local s = town("bus")
+	eq(plan.stop(s, "g5").tramOnly, true, "fresh keeps it")
+	eq(plan.stop(s, "g5").group, nil, "not in the first group of buses")
+	eq(plan.stop(s, "g6").group, 0)
+	eq(plan.stop(town("tram"), "g5").group, 0, "in the first group of trams")
+	-- by hand
+	eq(plan.canJoin(s, "g5"), false)
+	eq(plan.join(s, "g5"), false)
+	truthy(plan.newGroupFrom(s, "g5", nil))
+	local g = plan.group(s, plan.stop(s, "g5").group)
+	eq(plan.mode(g), "tram", "a new group with it is a tram group")
+	truthy(plan.join(s, "g6"), "a stop trams and buses use joins it")
+	eq(plan.setMode(s, g.id, "bus"), false)
+	eq(plan.mode(g), "tram")
+	-- out of it, the group may be a bus group; excluded meanwhile, the stop
+	-- does not come back into the buses' group
+	truthy(plan.exclude(s, "g5"))
+	truthy(plan.setMode(s, g.id, "bus"))
+	truthy(plan.restore(s, "g5", true))
+	eq(plan.stop(s, "g5").group, nil)
+	-- nor into another group of buses it was in as well (a stop two lines share)
+	for _, back in ipairs({ function(x) return plan.restore(x, "g5", true) end,
+		function(x) plan.stop(x, "g5").cargoOut = true; return plan.excludeCargo(x, {}, true) == 1 end }) do
+		local two = town("tram")
+		truthy(plan.newGroupFrom(two, "g6", nil))
+		local other = plan.stop(two, "g6").group
+		plan.group(two, other).mode = "tram"
+		local g5 = plan.stop(two, "g5")
+		g5.alsoIn, g5.excluded = { [other] = true }, true
+		plan.group(two, other).mode = nil
+		truthy(back(two))
+		eq(g5.group, 0, "still in the trams' group")
+		eq(g5.alsoIn, nil, "no longer in the buses'")
+	end
+	-- never the hub, by either name
+	eq(plan.setHub(s, { kind = "stop", id = "g5" }), false)
+	eq(plan.setHub(s, { kind = "cand", id = 5 }), false)
+	truthy(plan.setHub(s, { kind = "stop", id = "g6" }))
+	-- the build's own check
+	local b = town("bus")
+	truthy(plan.buildable(b, b.groups[1]))
+	plan.stop(b, "g5").group = 0
+	eq(plan.buildable(b, b.groups[1]), false)
+	b.groups[1].mode = "tram"
+	truthy(plan.buildable(b, b.groups[1]))
+	-- the group's own first stop counts
+	local t = town("tram", true)
+	eq(plan.needsTrams(t, { id = 0, start = { stop = "g5" } }), true)
+	eq(plan.needsTrams(t, { id = 0, start = { stop = "g6" } }), false)
+	eq(plan.needsTrams(t, nil), false)
+end)
+
 test("plan: the hub's stop is a station hub's terminal too; an excluded stop of a game line counts in its group", function()
 	local s = plan.fresh(1, 2, {}, { { id = "g5", x = 0, y = 0, entity = 5, terminal = true, mx = 3, my = 4 },
 		{ id = "g6", x = 1, y = 0, entity = 6 }, { id = "g7", x = 2, y = 0, entity = 7 } }, { kind = "cand", id = 5 }, true)

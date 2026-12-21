@@ -564,8 +564,15 @@ end
 -- adds a read of DEPOT_READ metres round it (spec 11.22), so its way to
 -- the lines is found and laid on streets that were read; the read is
 -- centred on the depot, so depotFrozen marks its own streets there too.
-function read.townStreets(shape, hubs, depots)
-	local areas = roads.readAreas(shape, hubs, read.STREET_EXTRA, nil, depots)
+-- stops: the town's (read.stations); one only trams stop at is no hub
+-- candidate, so the streets around one past the circle are read for it too.
+function read.townStreets(shape, hubs, depots, stops)
+	local at = {}
+	for _, h in ipairs(hubs or {}) do at[#at + 1] = h end
+	for _, s in ipairs(stops or {}) do
+		if s.tramOnly then at[#at + 1] = { id = s.entity, x = s.x, y = s.y } end
+	end
+	local areas = roads.readAreas(shape, at, read.STREET_EXTRA, nil, depots)
 	if #areas == 0 then return {}, areas end
 	local lists = { read.streets(shape) }
 	for i = 2, #areas do
@@ -1475,6 +1482,15 @@ function read.takesTrams(group)
 	return (tram and modes[tram] or etram and modes[etram]) and true or false
 end
 
+-- Whether trams stop at the group and nothing else the planner runs does: it
+-- takes trams (read.takesTrams), no buses and no trains. A light rail or
+-- underground tram station of a mod is one (its terminals' transportModes
+-- are TRAM and ELECTRIC_TRAM), and so is a stop on a track-only street. By
+-- what the game says the group takes, never by the station's own name or mod.
+function read.tramOnly(group)
+	return read.takesTrams(group) == true and not read.takesBuses(group) and not read.takesTrains(group)
+end
+
 -- Whether the trams' stop at the group has the catenary: true with
 -- ELECTRIC_TRAM in its modes, false with TRAM alone (a bus station built
 -- or given Tram Track "Yes"), nil when it takes no trams or the game gives
@@ -1652,7 +1668,10 @@ end
 --                      the names of the lines stopping there, cargo = true
 --                      when only cargo stops there (present.cargoOnly),
 --                      terminal = true for a bus station (also a hub
---                      candidate below) with mx, my as there} },
+--                      candidate below) with mx, my as there,
+--                      tramOnly = true for a stop only trams stop at
+--                      (read.tramOnly; a station then has terminal,
+--                      mx and my too, but is no hub candidate)} },
 --           hubs  = { {id = group, x, y, mx, my = where the map draws its
 --                      mark (read.stationCentre; x, y: stationPosition, what
 --                      the window works with), name, kind = "rail"|"bus", busReady,
@@ -1703,6 +1722,7 @@ function read.stations(town, shape)
 			local isStreet = read.comp(s, "EDGE_OBJECT") ~= nil
 			local carriers = carriersOf(group)
 			local buses = read.takesBuses(group)
+			local tramOnly = not buses and read.tramOnly(group) or nil
 			-- nil for a station buses do not stop at (it gets a street stop)
 			-- and for a train station (the bus station's tram track is what
 			-- was read, model.hubNoTram)
@@ -1729,13 +1749,23 @@ function read.stations(town, shape)
 			local cx, cy = geometry.centroid(areas)
 			if not cx then cx, cy = x, y end
 			if #areas == 0 then areas = { { x = x, y = y, r = coverage.RADIUS } } end
-			if isStreet and buses then
+			if isStreet and (buses or tramOnly) then
 				local info = read.stopLines(group, loads)
 				info.station = read.cargoStation(group)
 				-- boxes: its platforms, drawn as rectangles (read.stopBoxes)
 				stops[#stops + 1] = { id = "g" .. group, entity = group, x = x, y = y, cx = cx, cy = cy,
 					areas = areas, boxes = read.stopBoxes(group), name = read.name(group), lines = info.names,
-					cargo = present.cargoOnly(info) or nil }
+					cargo = present.cargoOnly(info) or nil, tramOnly = tramOnly }
+			elseif tramOnly then
+				-- a station only trams stop at: a stop as a terminal is, for
+				-- tram groups alone (plan.takes), and no hub candidate (the
+				-- bus groups' lines meet at the hub too)
+				local mx, my = read.stationCentre(s)
+				local info = read.stopLines(group, loads)
+				info.station = read.cargoStation(group)
+				stops[#stops + 1] = { id = "g" .. group, entity = group, x = x, y = y, mx = mx, my = my,
+					cx = cx, cy = cy, areas = areas, name = read.name(group), lines = info.names,
+					cargo = present.cargoOnly(info) or nil, terminal = true, tramOnly = true }
 			elseif not isStreet and (rail and carriers[rail] or buses) then
 				local isRail = rail and carriers[rail] and true or false
 				-- a freight station is no hub for buses (St Mary
@@ -2991,7 +3021,7 @@ function read.snapshot(town)
 	-- keeps this list as m.depots, so the streets and the depots agree
 	local depots = read.tramDepots(shape)
 	-- after the hubs: the streets around those off the town's circle too
-	local streets, areas = read.townStreets(shape, hubs, depots)
+	local streets, areas = read.townStreets(shape, hubs, depots, stops)
 	return {
 		town = town, name = read.name(town), shape = shape, buildings = buildings,
 		streets = streets, streetAreas = areas, stops = stops, hubs = hubs, lines = read.lines(read.player()),
