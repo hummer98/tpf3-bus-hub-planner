@@ -440,6 +440,8 @@ local function sync(m)
 			-- as excluded (a plan saved before BHP-19): it is not in the game
 			gone = true
 		end
+		-- a hub stop buses no longer stop at (only trams do now) is no hub
+		if s.tramOnly and st.hub and st.hub.kind == "stop" and st.hub.id == s.id then st.hub = nil end
 		if gone then
 			m.gone = (m.gone or 0) + 1
 			if st.hub and st.hub.kind == "stop" and st.hub.id == s.id then st.hub = nil end
@@ -509,7 +511,7 @@ function model.groupHub(m, g)
 	if type(st) ~= "table" then return model.hub(m) end
 	local s = st.stop ~= nil and planMod.stop(m.state, st.stop)
 	if s then return { x = s.x, y = s.y, cx = s.cx, cy = s.cy, name = s.name, group = s.entity, busReady = true,
-		stopId = s.id, terminal = s.terminal == true or nil } end
+		stopId = s.id, terminal = s.terminal == true or nil, tramOnly = s.tramOnly } end
 	for _, c in ipairs(m.snap.hubs or {}) do
 		if c.id == st.group then
 			return { x = c.x, y = c.y, mx = c.mx, my = c.my, name = c.name, group = c.id, busReady = c.busReady,
@@ -826,7 +828,14 @@ function model.readGroups(m)
 		lines = m.snap.lines, town = m.snap.townGroups, hub = hub.group,
 		orderOf = ost and function(line) return orderstore.lineNo(ost, line) end or nil,
 		stopId = function(sg) return byEntity[sg] and byEntity[sg].id or nil end,
-		emptyMode = function(_, info) return model.emptyMode(m, info) end,
+		emptyMode = function(_, info)
+			-- a line that stops where only trams do is a tram line, known before
+			-- the two ways of a loop are paired by their mode
+			for _, sg in ipairs(info.groups or {}) do
+				if byEntity[sg] and byEntity[sg].tramOnly then return { mode = "tram", why = "tramOnly" } end
+			end
+			return model.emptyMode(m, info)
+		end,
 		-- the plan's hub, a stop of the plan, or a station buses stop at
 		canStart = function(sg)
 			if sg == hub.group or byEntity[sg] then return true end
@@ -931,7 +940,8 @@ function model.readGroups(m)
 			route = planMod.newRoute({ routeLast = m.routeLast }) }
 		st.nextGroup = 1
 		if not model.hasLines(m) then
-			for _, s in ipairs(st.stops) do s.group = 0 end
+			-- (a stop only trams stop at stays out of a bus group)
+			for _, s in ipairs(st.stops) do s.group = planMod.takes(st.groups[1], s) and 0 or nil end
 			-- its kind follows its stops (spec 11.64): out-and-back in a town
 			-- too small for a loop. Not in a town whose lines made no group:
 			-- its stops are not in #1, the player sorts them
@@ -1727,7 +1737,7 @@ function model.hub(m)
 		-- cx, cy: the stop's mark (geometry.markAt), so its name and the
 		-- legs drawn meet it
 		if s then return { x = s.x, y = s.y, cx = s.cx, cy = s.cy, name = s.name, group = s.entity, busReady = true,
-			stopId = s.id, terminal = s.terminal == true or nil } end
+			stopId = s.id, terminal = s.terminal == true or nil, tramOnly = s.tramOnly } end
 	elseif h and h.kind == "cand" then
 		for _, c in ipairs(m.snap.hubs) do
 			if c.id == h.id then
@@ -1840,7 +1850,7 @@ function model.reloadStreets(m, why, ifChanged)
 	-- a hub off the town's circle keeps its way to the roads; and those
 	-- around the tram depots read last (m.depots) past the town's read, so
 	-- the way to a depot built since is on the streets too (spec 11.22)
-	local streets, areas = read.townStreets(m.snap.shape, m.snap.hubs, m.depots)
+	local streets, areas = read.townStreets(m.snap.shape, m.snap.hubs, m.depots, m.snap.stops)
 	-- a read that came back empty (findEntitiesInCircle failing gives {})
 	-- is no town without streets: taken as it is, the candidates went too,
 	-- and the options worked out from them placed no new stop, so the next
@@ -2507,6 +2517,8 @@ model.UNREAD_WAY = { noGraph = true, noCosts = true }
 -- played game an out-and-back to a terminal with one way in ran with
 -- no warning from the game, spec 5.6, 11.33), so it gets no turn track
 -- and no warning.
+-- Nor does a stop only trams stop at: the street nearest to it on the map may
+-- run above or below it.
 function model.extras(m, g, r, at, order, lineWays, legs)
 	local out = { ways = {}, turns = {}, missingTurns = {}, noDepot = false, depotNoWay = false, depotTried = {} }
 	if planMod.mode(g) ~= "tram" or not r or not r.graph then return out end
@@ -2518,14 +2530,14 @@ function model.extras(m, g, r, at, order, lineWays, legs)
 			-- a group that does not stop at the hub turns at its first stop
 			-- (route.lineStops)
 			local near = order[1]
-			if near.terminal ~= true then
+			if near.terminal ~= true and not near.tramOnly then
 				ends[#ends + 1] = { key = "hub", leg = 1, p = { x = near.x, y = near.y, snap = roads.SNAP_STOP }, name = near.name }
 			end
 		elseif at and at.turn ~= false then
 			ends[#ends + 1] = { key = "hub", leg = 1, p = { x = at.x, y = at.y, snap = at.snap or roads.SNAP_HUB }, name = at.name }
 		end
 		local far = order[#order]
-		if far.terminal ~= true then
+		if far.terminal ~= true and not far.tramOnly then
 			ends[#ends + 1] = { key = "far", leg = #order + (g.noHub and 0 or 1), p = { x = far.x, y = far.y, snap = roads.SNAP_STOP }, name = far.name }
 		end
 		local inside = insideRead(m)
@@ -2599,8 +2611,8 @@ end
 -- spec 5.6, 11.33).
 local function hubAt(m, g)
 	local hub = model.groupHub(m, g)
-	return { x = hub.x, y = hub.y, snap = roads.SNAP_HUB, name = hub.name,
-		turn = not ((hub.candId ~= nil and hub.busReady == true) or hub.terminal == true) }
+	return { x = hub.x, y = hub.y, snap = roads.SNAP_HUB, name = hub.name, tramOnly = hub.tramOnly,
+		turn = not ((hub.candId ~= nil and hub.busReady == true) or hub.terminal == true or hub.tramOnly == true) }
 end
 
 -- The track the tram groups need (the reservation): the streets their
@@ -3067,7 +3079,7 @@ function model.trackJobs(m, hubGroup, only)
 				local seq = route.lineStops(g.kind, at, order, g.noHub)
 				for i, s in ipairs(seq) do
 					if s == at then
-						pts[#pts + 1] = { x = at.x, y = at.y, snap = at.snap }
+						pts[#pts + 1] = { x = at.x, y = at.y, snap = at.snap, tramOnly = at.tramOnly }
 						-- the hub's bus stop placed by the build, or the
 						-- group's own first stop
 						ents[i] = (g.start == nil and hubGroup and not hub.busReady) and hubGroup
@@ -3374,7 +3386,9 @@ compute = function(m, g, hub, stops, key)
 						info.noRoad[s.id] = true
 					end
 				end
-			elseif w and w.edges then
+			elseif w and w.edges and not (lg.source == "self" and (a.tramOnly or b.tramOnly)) then
+				-- (the planner's own way to a stop only trams stop at is drawn,
+				-- but no track is counted on it: trackJobs lays none there)
 				info.ways[#info.ways + 1] = w.edges
 			end
 		end

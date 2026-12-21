@@ -21893,6 +21893,46 @@ test("tram track: the hub a terminal stop (a stop hub): its end is not looked at
 	end)
 end)
 
+test("tram track: none is laid or counted by the planner's own search at a stop only trams stop at, nor to turn back there", function()
+	shortReach(function()
+		roads.TURN_REACH = 300
+		local function laid(change)
+			local m, g = tramOut()
+			change(m, g)
+			m.routes, m.track = {}, nil
+			local tg = model.track(m).groups[g.id]
+			local jobs = model.trackJobs(m, nil)
+			return tg, jobs, jobs.extras[g.id], g
+		end
+		local function first(tramOnly)
+			return function(m, g)
+				m.state.stops[#m.state.stops + 1] = { id = "h1", x = -100, y = 0, name = "Light rail", excluded = false, cap = 0,
+					phys = true, entity = 99002, tramOnly = tramOnly }
+				g.start = { group = 99002, stop = "h1" }
+			end
+		end
+		local tg, jobs, ex = laid(function() end)
+		truthy(tg.lay + tg.laid > 0, "a stop buses use too: as before")
+		eq(jobs.noWay, 0)
+		truthy(ex.turns.far ~= nil)
+		-- the far stop: no way to it, no turn there
+		tg, jobs, ex = laid(function(m) planMod.stop(m.state, "n1").tramOnly = true end)
+		eq(tg.lay + tg.laid, 0)
+		eq(tg.turns.far, nil)
+		eq(#tg.missingTurns, 0, "nor a warning")
+		eq(jobs.noWay, 2)
+		eq(ex.turns.far, nil)
+		-- the group's own first stop: the same
+		tg, jobs, ex = laid(first(nil))
+		eq(jobs.noWay, 0)
+		truthy(ex.turns.hub ~= nil)
+		tg, jobs, ex = laid(first(true))
+		eq(tg.lay + tg.laid, 0)
+		eq(jobs.noWay, 2)
+		eq(ex.turns.hub, nil)
+	end)
+end)
+
 test("tram track: a built out-and-back with a path is not warned of a missing turn (BHP-65 c, d)", function()
 	shortReach(function()
 		local m, g = tramOut()
@@ -23111,6 +23151,89 @@ test("a tram line at stations only trams stop at is a group; it stays a tram gro
 	fakeRead.snapshot = real
 	for i = 1, 3 do alive[600 + i], fakeTramOnly[600 + i] = nil, nil end
 	if not ok then error(err, 0) end
+end)
+
+-- the made-up town with three light rail stations (tram-only stops) added and
+-- its hubs left out of the way; edit(snap) changes it further
+do
+local function withLightRail(edit, fn)
+	local real = fakeRead.snapshot
+	fakeRead.snapshot = function(t)
+		local snap = assert(real(t))
+		snap.townGroups = { [300] = true }
+		snap.lines = {}
+		for i = 1, 3 do
+			local id = 600 + i
+			alive[id], fakeTramOnly[id] = true, true
+			snap.townGroups[id] = true
+			snap.stops[#snap.stops + 1] = { id = "g" .. id, entity = id, x = i * 200, y = i == 2 and 600 or 300,
+				name = "Light rail " .. i, terminal = true, tramOnly = true, mx = i * 200, my = 300 }
+		end
+		if edit then edit(snap) end
+		return snap
+	end
+	local ok, err = pcall(fn)
+	fakeRead.snapshot = real
+	for i = 1, 3 do alive[600 + i], fakeTramOnly[600 + i] = nil, nil end
+	if not ok then error(err, 0) end
+end
+
+test("a town with no lines and no tram depot: a stop only trams stop at stays out of the first group of buses", function()
+	reset()
+	withLightRail(nil, function()
+		local m = assert(model.open(42))
+		local g = m.state.groups[1]
+		eq(planMod.mode(g), "bus")
+		eq(planMod.stop(m.state, "g601").group, nil, "not in it")
+		eq(planMod.stop(m.state, "g300").group, g.id, "the bus stop is")
+		truthy(planMod.buildable(m.state, g), "the group can be built")
+	end)
+end)
+
+test("a saved hub stop only trams stop at now is the hub no longer", function()
+	reset()
+	withLightRail(nil, function()
+		local function reopened(id)
+			local m = assert(model.open(42))
+			m.state.hub = { kind = "stop", id = id }
+			eq(store.save(42, m.state), true)
+			return assert(model.open(42)).state.hub
+		end
+		eq(reopened("g300").id, "g300", "one buses stop at stays")
+		local hub = reopened("g601")
+		truthy(hub == nil or hub.id ~= "g601", "another hub, or none")
+	end)
+	reset()
+end)
+
+test("a loop both ways at stations only trams stop at is one group when one of its lines has no trams", function()
+	reset()
+	withLightRail(function(snap)
+		local function line(groups, trams)
+			local points = {}
+			for i, g in ipairs(groups) do points[i] = { x = g, y = 0, group = g } end
+			return { name = "LC", groups = groups, points = points, veh = { bus = 0, tram = trams, other = 0 } }
+		end
+		snap.lines = { [811] = line({ 601, 602, 603 }, 2), [812] = line({ 603, 602, 601 }, 0) }
+	end, function()
+		local m = assert(model.open(42))
+		eq(#m.state.groups, 1)
+		local g = m.state.groups[1]
+		eq(#g.lines, 2)
+		eq(g.kind, "loop")
+		eq(planMod.mode(g), "tram")
+	end)
+end)
+
+end
+
+test("the real townStreets reads round a stop only trams stop at past the town's circle", function()
+	local real = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
+	local shape = { x = 0, y = 0, radius = 300 }
+	local far = { entity = 61, x = 900, y = 0, tramOnly = true }
+	local _, areas = real.townStreets(shape, {}, nil, { far, { entity = 62, x = 0, y = 900 }, { entity = 63, x = 10, y = 0, tramOnly = true } })
+	eq(#areas, 2, "the town's circle and the far station's")
+	eq(areas[2].x, 900)
 end)
 
 test("the real read.stations marks a freight train station cargo, not a passenger one, and keeps both in the list", function()

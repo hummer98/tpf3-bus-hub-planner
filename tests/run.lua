@@ -6416,6 +6416,20 @@ test("plan: a stop only trams stop at is for tram groups alone, whichever way it
 	truthy(plan.setMode(s, g.id, "bus"))
 	truthy(plan.restore(s, "g5", true))
 	eq(plan.stop(s, "g5").group, nil)
+	-- nor into another group of buses it was in as well (a stop two lines share)
+	for _, back in ipairs({ function(x) return plan.restore(x, "g5", true) end,
+		function(x) plan.stop(x, "g5").cargoOut = true; return plan.excludeCargo(x, {}, true) == 1 end }) do
+		local two = town("tram")
+		truthy(plan.newGroupFrom(two, "g6", nil))
+		local other = plan.stop(two, "g6").group
+		plan.group(two, other).mode = "tram"
+		local g5 = plan.stop(two, "g5")
+		g5.alsoIn, g5.excluded = { [other] = true }, true
+		plan.group(two, other).mode = nil
+		truthy(back(two))
+		eq(g5.group, 0, "still in the trams' group")
+		eq(g5.alsoIn, nil, "no longer in the buses'")
+	end
 	-- never the hub, by either name
 	eq(plan.setHub(s, { kind = "stop", id = "g5" }), false)
 	eq(plan.setHub(s, { kind = "cand", id = 5 }), false)

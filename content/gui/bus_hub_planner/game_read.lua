@@ -564,8 +564,15 @@ end
 -- adds a read of DEPOT_READ metres round it (spec 11.22), so its way to
 -- the lines is found and laid on streets that were read; the read is
 -- centred on the depot, so depotFrozen marks its own streets there too.
-function read.townStreets(shape, hubs, depots)
-	local areas = roads.readAreas(shape, hubs, read.STREET_EXTRA, nil, depots)
+-- stops: the town's (read.stations); one only trams stop at is no hub
+-- candidate, so the streets around one past the circle are read for it too.
+function read.townStreets(shape, hubs, depots, stops)
+	local at = {}
+	for _, h in ipairs(hubs or {}) do at[#at + 1] = h end
+	for _, s in ipairs(stops or {}) do
+		if s.tramOnly then at[#at + 1] = { id = s.entity, x = s.x, y = s.y } end
+	end
+	local areas = roads.readAreas(shape, at, read.STREET_EXTRA, nil, depots)
 	if #areas == 0 then return {}, areas end
 	local lists = { read.streets(shape) }
 	for i = 2, #areas do
@@ -3014,7 +3021,7 @@ function read.snapshot(town)
 	-- keeps this list as m.depots, so the streets and the depots agree
 	local depots = read.tramDepots(shape)
 	-- after the hubs: the streets around those off the town's circle too
-	local streets, areas = read.townStreets(shape, hubs, depots)
+	local streets, areas = read.townStreets(shape, hubs, depots, stops)
 	return {
 		town = town, name = read.name(town), shape = shape, buildings = buildings,
 		streets = streets, streetAreas = areas, stops = stops, hubs = hubs, lines = read.lines(read.player()),

@@ -1007,6 +1007,18 @@ function plan.exclude(state, id)
 	return true
 end
 
+-- Takes a stop out of its other groups (alsoIn) whose lines cannot stop at it
+-- (plan.takes): a group's kind may have changed while the stop was out.
+local function leaveOthers(state, s)
+	if type(s.alsoIn) ~= "table" then return end
+	local kept = {}
+	for gid in pairs(s.alsoIn) do
+		local g = plan.group(state, gid)
+		if g ~= nil and plan.takes(g, s) then kept[gid] = true end
+	end
+	s.alsoIn = next(kept) ~= nil and kept or nil
+end
+
 -- Back into the plan (the stop's menu, the excluded list's button; not a
 -- click on the map since spec 11.13). The stop goes back to the group it was
 -- in when that group is still there, at its place in the group's hand order
@@ -1018,6 +1030,7 @@ function plan.restore(state, id, hasLines)
 	local s = plan.stop(state, id)
 	if not s or not s.excluded then return false end
 	backIn(s)
+	leaveOthers(state, s)
 	local g = plan.group(state, s.group)
 	if g == nil or not plan.takes(g, s) then s.group = plan.newStopGroup(state, hasLines, s) end
 	plan.pruneEmpty(state)
@@ -1047,6 +1060,7 @@ function plan.excludeCargo(state, cargo, hasLines)
 			s.cargoOut = nil
 			if s.excluded then
 				s.excluded = false
+				leaveOthers(state, s)
 				local g = plan.group(state, s.group)
 				if g == nil or not plan.takes(g, s) then s.group = plan.newStopGroup(state, hasLines, s) end
 				n = n + 1
