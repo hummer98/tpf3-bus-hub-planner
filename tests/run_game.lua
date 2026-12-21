@@ -221,6 +221,9 @@ function fakeRead.streets() return fakeStreets end
 function fakeRead.townStreets() return fakeStreets end
 function fakeRead.groupPosition() return nil end
 function fakeRead.takesBuses(e) return alive[e] == true end
+-- the stops only trams stop at (read.tramOnly); a test may set them
+fakeTramOnly = {}
+function fakeRead.tramOnly(e) return fakeTramOnly[e] == true end
 function fakeRead.lineProblems() return 0 end
 -- the game's problems of a line (read.lineProblemInfo: { legs, problemLegs,
 -- stops }, spec 11.50); a test may set them
@@ -23028,6 +23031,86 @@ test("BHP-14: the real read.stations marks a bus station without tram track as o
 			realUnpack(keep, 1, 9)
 		if not ok then error(err, 0) end
 	end)
+end)
+
+test("the real read.stations takes a station only trams stop at as a tram-only stop, by what it takes: no hub candidate", function()
+	withStationsApi(function(real)
+		local E, SS, SGS, O, U = api.type, api.engine.system.stationSystem, api.engine.system.stationGroupSystem,
+			api.engine.util.octree, api.engine.util
+		local keep = { E.ComponentType.STATION, E.enum, SS.getStations, SGS.getStationGroup, SGS.getCarriers,
+			O.findEntitiesInCircle, U.getEntityName, api.engine.getComponent, E.ComponentType.EDGE_OBJECT }
+		local ok, err = pcall(function()
+			E.ComponentType.STATION, E.ComponentType.EDGE_OBJECT = 4, 77
+			E.enum = { Carrier = { ROAD = 0, RAIL = 1, TRAM = 2 }, TransportMode = { BUS = 2, TRAM = 5, ELECTRIC_TRAM = 6 } }
+			-- 701 a light rail station, 702 a bus station with tram track, 703
+			-- a train station trams may use too, 704 a stop on a track-only
+			-- street, 705 a station that takes neither
+			SS.getStations = function() return { 701, 702, 703, 704, 705 } end
+			O.findEntitiesInCircle = function() return {} end
+			SGS.getStationGroup = function(st) return st >= 701 and st <= 705 and st - 640 or -1 end
+			local takes = { [61] = { { 2 }, { 5, 6 } }, [62] = { { 0, 2 }, { 2, 5, 6 } }, [63] = { { 1, 2 }, { 5 } },
+				[64] = { { 2 }, { 6 } }, [65] = { { 3 }, { 9 } } }
+			SGS.getCarriers = function(g) return takes[g] end
+			U.getEntityName = function(e) return "S" .. tostring(e) end
+			local inner = api.engine.getComponent
+			api.engine.getComponent = function(e, t)
+				if t == 4 and e >= 701 and e <= 705 then return { catchmentAreas = { { position = { x = e, y = 0 } } } } end
+				if t == 77 then return e == 704 and {} or nil end
+				return inner(e, t)
+			end
+			local stops, hubs = real.stations(45, { x = 0, y = 0, radius = 300 })
+			local s, h = {}, {}
+			for _, x in ipairs(stops) do s[x.entity] = x end
+			for _, x in ipairs(hubs) do h[x.id] = x end
+			eq(#stops, 3)
+			eq(s[61].tramOnly, true); eq(s[61].terminal, true); eq(h[61], nil, "no hub candidate")
+			eq(s[62].tramOnly, nil, "buses stop there too"); eq(h[62].kind, "bus")
+			eq(s[63], nil); eq(h[63].kind, "rail", "a train station as before")
+			eq(s[64].tramOnly, true); eq(s[64].terminal, nil, "a street stop")
+			eq(s[65], nil); eq(h[65], nil)
+			eq(real.tramOnly(61), true); eq(real.tramOnly(62), false); eq(real.tramOnly(63), false)
+		end)
+		E.ComponentType.STATION, E.enum, SS.getStations, SGS.getStationGroup, SGS.getCarriers,
+			O.findEntitiesInCircle, U.getEntityName, api.engine.getComponent, E.ComponentType.EDGE_OBJECT =
+			realUnpack(keep, 1, 9)
+		if not ok then error(err, 0) end
+	end)
+end)
+
+test("a tram line at stations only trams stop at is a group; it stays a tram group, with and without vehicles", function()
+	reset()
+	local real = fakeRead.snapshot
+	local ok, err = pcall(function()
+		for _, trams in ipairs({ 2, 0 }) do
+			fakeRead.snapshot = function(t)
+				local snap = assert(real(t))
+				for i = 1, 3 do
+					alive[600 + i], fakeTramOnly[600 + i] = true, true
+					snap.stops[#snap.stops + 1] = { id = "g" .. (600 + i), entity = 600 + i, x = i * 200, y = 300,
+						name = "Light rail " .. i, terminal = true, tramOnly = true, mx = i * 200, my = 300 }
+				end
+				snap.townGroups = { [601] = true, [602] = true, [603] = true, [300] = true }
+				snap.lines = { [810] = { name = "LC-TM-001", groups = { 601, 602, 603 }, points = { { x = 200, y = 300, group = 601 },
+					{ x = 400, y = 300, group = 602 }, { x = 600, y = 300, group = 603 } },
+					veh = { bus = 0, tram = trams, other = 0 }, stops = { { tram = true }, { tram = true }, { tram = true } } } }
+				return snap
+			end
+			local m = assert(model.open(42))
+			eq((m.readSkipped or {})[810], nil, "not left out")
+			local g = m.state.groups[1]
+			eq(g.lines[1], 810)
+			eq(planMod.mode(g), "tram", trams .. " trams")
+			eq(#g.order, 3)
+			eq(planMod.status(m.state, g), "built", "read, not changed")
+			eq(model.modeLock(m, g), "tram")
+			eq(model.setMode(m, g.id, "bus"), false)
+			eq(model.stopToHub(m, planMod.stop(m.state, "g602")), false, "no hub")
+			truthy(m.state.hub == nil or (m.state.hub.id ~= 601 and m.state.hub.id ~= "g601"), "not picked as the hub")
+		end
+	end)
+	fakeRead.snapshot = real
+	for i = 1, 3 do alive[600 + i], fakeTramOnly[600 + i] = nil, nil end
+	if not ok then error(err, 0) end
 end)
 
 test("the real read.stations marks a freight train station cargo, not a passenger one, and keeps both in the list", function()
@@ -63614,6 +63697,7 @@ local function fakeWorld()
 	end
 	e.takesBuses = function(g) return w.groups[g].buses == true end
 	e.takesTrains = function(g) return w.groups[g].trains == true end
+	e.tramOnly = function(g) return w.groups[g].tramOnly == true end
 	e.getTown = function(station)
 		if w.noGetTown then error("stationSystem.getTown is not there") end
 		local t = w.towns[station]

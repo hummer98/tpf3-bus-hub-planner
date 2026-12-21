@@ -4693,9 +4693,11 @@ local function build()
 				end) }),
 			-- bus or tram (per group, bus by default);
 			-- a group whose lines run vehicles: only their kind (spec 3.6,
-			-- 11.7; model.modeLock, read again with the live numbers)
+			-- 11.7; model.modeLock, read again with the live numbers), and a
+			-- group with a stop only trams stop at: trams
 			segment("mode", mode, function(v) if controls.setMode(m, g.id, v) then refresh() end end,
-				model.modeLock(m, g), T("BHP_TIP_MODE_LOCKED"), orange.mode, R("mode"), nil, blockedOut, pressOut),
+				model.modeLock(m, g), T(planMod.needsTrams(m.state, g) and "BHP_VMENU_TIP_ONLY_TRAM" or "BHP_TIP_MODE_LOCKED"),
+				orange.mode, R("mode"), nil, blockedOut, pressOut),
 			-- the loop both ways grey while the first line runs on a one-way
 			-- street (spec 11.28); both loops while the group
 			-- is short of stops for one (spec 11.38, BHP-81): model.kindRefused

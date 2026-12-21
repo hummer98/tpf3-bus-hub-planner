@@ -111,6 +111,7 @@ jump.env = {
 		return out
 	end,
 	takesBuses = function(g) return read().takesBuses(g) end,
+	tramOnly = function(g) return read().tramOnly(g) end,
 	takesTrains = function(g) return read().takesTrains(g) end,
 	-- the town of a station (stationSystem.getTown, in the types of 40444
 	-- and 40464); raises when this build has no such function
@@ -191,7 +192,7 @@ local function stationShows(env, group)
 	local owner = env.owner(group)
 	if owner ~= nil and owner ~= env.player() then return false, nil, "not the player's" end
 	if env.takesTrains(group) then return false, nil, "a train station" end
-	if not env.takesBuses(group) then return false, nil, "no buses stop" end
+	if not env.takesBuses(group) and not env.tramOnly(group) then return false, nil, "no buses stop" end
 	local why = "no station"
 	for _, st in ipairs(stations) do
 		local t, w = townOf(env, st)

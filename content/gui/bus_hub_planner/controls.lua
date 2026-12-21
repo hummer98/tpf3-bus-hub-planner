@@ -600,7 +600,8 @@ end
 function controls.openMenu(m, id)
 	local s = planMod.stop(m.state, id)
 	if not s then return false end
-	if m.tab ~= "stops" and (s.excluded or not s.phys) and not (s.excluded and s.terminal and s.phys) then return false end
+	if m.tab ~= "stops" and (s.excluded or not s.phys)
+		and not (s.excluded and s.terminal and s.phys and not s.tramOnly) then return false end
 	m.menu = { id = id }
 	m.wpMenu = nil
 	return true
@@ -720,6 +721,7 @@ function controls.menuItems(m, stopId)
 	-- an excluded terminal (a freight one, excluded from the start): only
 	-- the hub, as its square chose it before the list of 2026-11-30
 	if s.excluded and s.terminal and s.phys then
+		if s.tramOnly then return {} end
 		item("hub", T("BHP_MENU_HUB"), function() model.stopToHub(m, s) end)
 		item("close", T("BHP_MENU_CLOSE"), function() end)
 		return items
@@ -741,8 +743,9 @@ function controls.menuItems(m, stopId)
 		item("leave", T("BHP_MENU_LEAVE"), function() model.leave(m, s.id) end)
 	end
 	item("newgroup", T("BHP_MENU_NEWGROUP"), function() newGroupAt(m, s.id) end)
-	-- a terminal becomes the hub as a station (model.stopToHub)
-	item("hub", T("BHP_MENU_HUB"), function() model.stopToHub(m, s) end)
+	-- a terminal becomes the hub as a station (model.stopToHub); a stop only
+	-- trams stop at is no hub (plan.setHub)
+	if not s.tramOnly then item("hub", T("BHP_MENU_HUB"), function() model.stopToHub(m, s) end) end
 	item("close", T("BHP_MENU_CLOSE"), function() end)
 	return items
 end
