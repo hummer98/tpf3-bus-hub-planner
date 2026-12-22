@@ -7,6 +7,8 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-22
+
 ### Added
 - A tram-only stop outside the town, such as a light rail station, now works in a
   tram line: the planner reads the streets and the track up to about 900 m past
