@@ -846,7 +846,10 @@ function proto.state(input)
 			-- while there is one to draw, 0 when none; no blinking second)
 			rectSeries = mp.rectSeries, rectCharts = mp.rectCharts,
 			-- the map's layers bottom up: { name, n: what each holds }
-			layers = mp.layers }
+			layers = mp.layers,
+			-- the circles whose streets were read, the town's first: { r,
+			-- hub, depot or stop (what one past it was read for) }
+			readAreas = array(type(mp.readAreas) == "table" and mp.readAreas or {}) }
 	end
 	if ui then out.showRanges = ui.showRanges == true end
 	-- the stops tab's excluded list's rows as last drawn (no
@@ -1256,7 +1259,9 @@ function proto.state(input)
 			-- the hub on no street (BHP-22)
 			path = type(path) == "table" and { legs = path.legs, roadLegs = path.roadLegs, points = path.points,
 				length = path.length, hubNoRoad = path.hubNoRoad == true or nil, hubOff = path.hubOff == true or nil,
-				noRoad = array(type(path.noRoad) == "table" and path.noRoad or {}) } or nil,
+				noRoad = array(type(path.noRoad) == "table" and path.noRoad or {}),
+				-- the tram-only stops too far for their streets to be read
+				tooFar = array(type(path.tooFar) == "table" and path.tooFar or {}) } or nil,
 			current = g.id == out.current, stopsOpen = openStops[g.id] == true, vehiclesOpen = openVeh[g.id] == true,
 			-- which of them: the line rows' k (0: the button of a group with no lines)
 			vehiclesOpenLines = ui and openVeh[g.id] and type(ui.openVehLines) == "table"

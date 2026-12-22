@@ -516,7 +516,7 @@ function model.groupHub(m, g)
 	if type(st) ~= "table" then return model.hub(m) end
 	local s = st.stop ~= nil and planMod.stop(m.state, st.stop)
 	if s then return { x = s.x, y = s.y, cx = s.cx, cy = s.cy, name = s.name, group = s.entity, busReady = true,
-		stopId = s.id, terminal = s.terminal == true or nil } end
+		stopId = s.id, terminal = s.terminal == true or nil, tramOnly = s.tramOnly } end
 	for _, c in ipairs(m.snap.hubs or {}) do
 		if c.id == st.group then
 			return { x = c.x, y = c.y, mx = c.mx, my = c.my, name = c.name, group = c.id, busReady = c.busReady,
@@ -537,7 +537,7 @@ function model.lineStart(m, g)
 		local first = model.orders(m, g)[1]
 		local s = first and first[1]
 		if s then return { x = s.x, y = s.y, cx = s.cx, cy = s.cy, name = s.name, group = s.entity, busReady = true,
-			stopId = s.id } end
+			stopId = s.id, tramOnly = s.tramOnly } end
 	end
 	return model.groupHub(m, g)
 end
@@ -1754,7 +1754,7 @@ function model.hub(m)
 		-- cx, cy: the stop's mark (geometry.markAt), so its name and the
 		-- legs drawn meet it
 		if s then return { x = s.x, y = s.y, cx = s.cx, cy = s.cy, name = s.name, group = s.entity, busReady = true,
-			stopId = s.id, terminal = s.terminal == true or nil } end
+			stopId = s.id, terminal = s.terminal == true or nil, tramOnly = s.tramOnly } end
 	elseif h and h.kind == "cand" then
 		for _, c in ipairs(m.snap.hubs) do
 			if c.id == h.id then
@@ -1866,8 +1866,9 @@ function model.reloadStreets(m, why, ifChanged)
 	-- the town's and those around its hub candidates, as at open (BHP-22):
 	-- a hub off the town's circle keeps its way to the roads; and those
 	-- around the tram depots read last (m.depots) past the town's read, so
-	-- the way to a depot built since is on the streets too (spec 11.22)
-	local streets, areas = read.townStreets(m.snap.shape, m.snap.hubs, m.depots)
+	-- the way to a depot built since is on the streets too (spec 11.22); and
+	-- those of the tram-only stops past the town's read
+	local streets, areas = read.townStreets(m.snap.shape, m.snap.hubs, m.depots, m.snap.stops)
 	-- a read that came back empty (findEntitiesInCircle failing gives {})
 	-- is no town without streets: taken as it is, the candidates went too,
 	-- and the options worked out from them placed no new stop, so the next
@@ -1887,6 +1888,9 @@ function model.reloadStreets(m, why, ifChanged)
 			kept = #(m.snap.streets or {}) })
 		return false
 	end
+	-- whether a depot reaches the lines (model.askDepots) is asked again too:
+	-- a station the trams pass through is in no street's fields
+	m.depotAskStale = true
 	if ifChanged and model.sameStreets(m.snap.streets, m.snap.streetAreas, streets, areas) then
 		-- (a lane graph wanted since the last read is read by the next
 		-- search of the ways, model.prepareWays, as with no read here)
@@ -2279,6 +2283,11 @@ end
 --     is on no street itself or a leg without the hub has no way), and the
 --     group's note names the hub (BHP-22). A tram group on 標準: its
 --     legs with source "none" (no track) count in neither (spec 11.52 6)
+--   tooFar: { [stop id] = true } for the tram-only stops with such a leg
+--     whose streets were not read (roads.pointRead): whether they are
+--     joined is not known, so they and the leg's other end are in no noRoad
+--   waitLegs: legs between a tram-only stop and a hub still to place, how
+--     many: no way yet and nothing wrong (drawn as a pending one)
 --   noTrackLegs: those legs of a tram group on 標準, how many (its
 --     section's BHP_NOTRACK_STD)
 --   hand: the group has a hand order
@@ -2326,6 +2335,14 @@ function model.noteOrder(m, g, ev, orderBy)
 	return true
 end
 
+-- Whether the planner's own search of the streets has no say on a leg from a
+-- to b: an end only trams stop at. Such a stop is on none of the streets
+-- that search knows (model.MODES), so it would take another one passing over
+-- or beside it and lay track there.
+local function selfBlind(a, b)
+	return a.tramOnly == true or b.tramOnly == true
+end
+
 local compute
 function model.routeInfo(m, g)
 	m.routes = m.routes or {}
@@ -2354,6 +2371,7 @@ function model.routeInfo(m, g)
 	end
 	return { orders = orders, lengths = kept.lengths, draw = kept.draw, noRoad = kept.noRoad,
 		hubNoRoad = kept.hubNoRoad, hubOff = kept.hubOff, hand = kept.hand, ways = kept.ways,
+		tooFar = kept.tooFar, waitLegs = kept.waitLegs or 0,
 		noWayLegs = kept.noWayLegs, noTrackLegs = kept.noTrackLegs or 0, legs = kept.legs, pending = kept.pending == true, orderBy = kept.orderBy,
 		-- how a loop's automatic order was chosen (route.evalRecord; nil
 		-- for an out-and-back and a fixed order)
@@ -2502,6 +2520,267 @@ model.DEPOT_SNAP = 80
 -- (model.searchBhp's missWhy): the lane graph or the costs not made.
 model.UNREAD_WAY = { noGraph = true, noCosts = true }
 
+-- The streets as a tram from a depot may take them (roads.graph): those the
+-- tram groups' lines may be laid on, and those with track no car takes or of
+-- a construction, which it runs along as they are. Kept while the streets
+-- are the same.
+local function depotGraph(m)
+	local streets = m.snap and m.snap.streets or {}
+	local kept = m.depotRoads
+	if not (kept and kept.streets == streets and kept.rev == m.streetsRev) then
+		kept = { streets = streets, rev = m.streetsRev, g = roads.graph(streets, function(e)
+			return e.road ~= false or e.tram == true or track.satisfies(e.track or "none", "plain")
+		end, { throughCon = true }) }
+		m.depotRoads = kept
+	end
+	return kept.g
+end
+
+-- The track a depot's tram can run on to reach a line: with the catenary
+-- when the consist chosen needs it ("electric"), else any ("plain").
+local function depotTrack(m)
+	return model.consistWire(m) and "electric" or "plain"
+end
+
+-- The nodes each of the town's tram depots leaves by on the graph W
+-- (depotGraph): { { id, nodes, all (from the depot's every node), near (only
+-- a node of G within DEPOT_SNAP: see model.depotWay) } }. G nil: no near.
+local function depotStarts(m, W, G)
+	local starts = {}
+	for _, d in ipairs(m.depots or {}) do
+		local nodes, all, near = roads.entryNodes(W, d.nodes), nil, nil
+		if #nodes == 0 then
+			nodes, all = roads.entryNodes(W, d.all), true
+			if #nodes == 0 and G then nodes, near = roads.entryNodes(G, nil, d.x, d.y, model.DEPOT_SNAP), true end
+		end
+		starts[#starts + 1] = { id = d.id, nodes = nodes, all = all, near = near }
+	end
+	return starts
+end
+
+-- The shortest way from one of starts (depotStarts) to targets over the
+-- streets pass takes: { id, d, edges, by }, nil when none. which(start):
+-- those to look from, nil: all.
+local function nearestDepot(W, starts, targets, pass, by, which)
+	local best = nil
+	for _, st in ipairs(starts) do
+		local w = (not which or which(st)) and roads.reachLine(W, st.nodes, targets, pass) or nil
+		if w and (not best or w.d < best.d) then best = { id = st.id, d = w.d, edges = w.edges, by = by } end
+	end
+	return best
+end
+
+-- The streets with the track a depot's tram needs (depotTrack), and the
+-- starts that are a depot's own: a node only near a depot does not say its
+-- track is the depot's.
+local function trackedPass(m)
+	local need = depotTrack(m)
+	return function(e) return track.satisfies(e.track or "none", need) end
+end
+local function ownStart(st) return not st.near end
+
+-- The way from a tram depot to a group's lines: { id, d, edges = the street
+-- ids to have track, by }, or nil when no depot has one. by:
+--   "path", "track": a depot reaches the lines already, by the base game's
+--     search (reach, model.askDepots) or along the streets with track; no
+--     street gets new track then, however short a way without it would be.
+--     edges: the streets of that way that may still get the catenary. A
+--     way read tells before the game's search, which is not asked then
+--   "lay": over the streets a car may take, the shortest; edges: those of
+--     them. Track no car takes and a construction's own is run along as it
+--     is, never laid on, and only when it has what the consist needs
+-- A depot leaves by its own streets' nodes. Only one whose own streets meet
+-- no street of the town's or trams' at all is taken to leave at the node
+-- nearest to it within DEPOT_SNAP: beside one with track of its own that
+-- would be another street, and track would be laid from there.
+--   G: the trams' streets (roads.graph); targets: the lines' street ids (a
+--   set); tried: model.extras' depotTried, filled in
+function model.depotWay(m, G, targets, reach, tried)
+	local W = depotGraph(m)
+	local tracked = trackedPass(m)
+	local function layable(e) return e.road and not e.con end
+	local starts = depotStarts(m, W, G)
+	for _, st in ipairs(starts) do tried[#tried + 1] = { id = st.id, entries = #st.nodes, all = st.all } end
+	local best = nearestDepot(W, starts, targets, tracked, "track", ownStart)
+	if not best and reach and reach.ok then
+		-- (through a station, whose own track is in no street read: no way
+		-- here, and nothing to lay. A depot whose own streets were not read
+		-- is known to reach by now, so track near it is the way it takes,
+		-- which may still want the catenary)
+		best = nearestDepot(W, starts, targets, tracked, "path", function(st) return st.near and st.id == reach.id end)
+			or { id = reach.id, edges = {}, by = "path" }
+	end
+	best = best or nearestDepot(W, starts, targets, function(e) return layable(e) or tracked(e) end, "lay")
+	if best then
+		local edges = {}
+		for _, id in ipairs(best.edges) do
+			local e = m.streetById and m.streetById[id]
+			if e and e.road ~= false and e.con ~= true then edges[#edges + 1] = id end
+		end
+		best.edges = edges
+	end
+	return best
+end
+
+-- The street id lists of a group's lines the way to the depot goes to
+-- (model.track): the ways drawn, but for a line BHP made by its own way
+-- (markedLine) the game's way: the one drawn is worked out again and may
+-- run on other streets than the line by now (spec 3.3 【補った点 31】), and
+-- track to a street no tram of it uses is of no use (spec 5.6 【補った点 32】).
+local function depotLineWays(m, g, info)
+	if not (markedLine(m, g) and m.vanillaOn) then return info.ways end
+	local out = {}
+	for k = 1, #(info.legs or {}) do
+		for _, lg in ipairs(model.lineTramLegs(m, g, k)) do
+			if lg.w and lg.w.edges then out[#out + 1] = lg.w.edges end
+		end
+	end
+	return out
+end
+
+-- The station groups a group's lines stop at now (the hub's when they stop
+-- there and it is placed).
+local function lineGroups(m, g)
+	local out = {}
+	for _, s in ipairs(planMod.placedGroupStops(m.state, g.id)) do out[#out + 1] = s.entity end
+	if not g.noHub then out[#out + 1] = model.groupHub(m, g).group end
+	return out
+end
+
+-- What an answer of model.askDepots is of: the streets and the depots read,
+-- the track needed, the lines' streets and stops.
+local function depotAskKey(m, lineWays, ents)
+	local ids, stops, seen = {}, {}, {}
+	for _, w in ipairs(lineWays or {}) do
+		for _, id in ipairs(w) do
+			if not seen[id] then seen[id], ids[#ids + 1] = true, tostring(id) end
+		end
+	end
+	-- (once each: an out-and-back's line stops twice at its middle ones)
+	local once = {}
+	for _, e in pairs(ents) do
+		if not once[e] then once[e], stops[#stops + 1] = true, tostring(e) end
+	end
+	table.sort(ids)
+	table.sort(stops)
+	return table.concat({ depotTrack(m), tostring(m.streetsRev), tostring(m.depotsRev or 0), table.concat(ids, ","),
+		table.concat(stops, ",") }, "|")
+end
+
+-- Whether one of the town's tram depots reaches a group's lines already, by
+-- the base game's path search (read.tramPath) from the depot's network nodes
+-- to the lines' stops (ents: their station groups) or to the track that meets
+-- the lines' streets (lineWays), which may have none themselves yet: { ok,
+-- id = the depot's, asks (how many searches), tracked }. It tells what the
+-- streets read do not: a way through a station. Not asked (tracked) when
+-- the track on them reaches the lines: most towns with trams cost no search.
+-- ok nil when it was not or could not be asked. Main thread.
+local function askGame(m, key, lineWays, ents)
+	local wire = depotTrack(m) == "electric"
+	local ask = { key = key, asks = 0 }
+	local from = {}
+	for _, d in ipairs(m.depots or {}) do
+		if type(d.net) == "table" and #d.net > 0 then from[#from + 1] = d end
+	end
+	if #from == 0 then return ask end
+	local W, targets = depotGraph(m), {}
+	for _, w in ipairs(lineWays or {}) do
+		for _, id in ipairs(w) do targets[id] = true end
+	end
+	if nearestDepot(W, depotStarts(m, W), targets, trackedPass(m), "track") then
+		ask.tracked = true
+		return ask
+	end
+	local to = {}
+	for _, e in pairs(ents) do
+		for _, n in ipairs(read.stopNodes and read.stopNodes(e) or {}) do to[#to + 1] = n end
+	end
+	local at, seen = {}, {}
+	for _, w in ipairs(lineWays or {}) do
+		for _, id in ipairs(w) do
+			local line = m.streetById and m.streetById[id]
+			for _, node in ipairs(line and { line.node0, line.node1 } or {}) do
+				for _, i in ipairs(not seen[node] and W.at[node] or {}) do
+					local e = W.edges[i]
+					if track.satisfies(e.track or "none", depotTrack(m)) then at[#at + 1] = { edge = e.id, node = node } end
+				end
+				seen[node] = true
+			end
+		end
+	end
+	for _, n in ipairs(read.trackNodes and read.trackNodes(at, wire) or {}) do to[#to + 1] = n end
+	-- no more than PATH_NODES an end at a time, as the other searches
+	local max = read.PATH_NODES or 32
+	for _, d in ipairs(from) do
+		for i = 1, #to, max do
+			local part = {}
+			for j = i, math.min(#to, i + max - 1) do part[#part + 1] = to[j] end
+			ask.asks = ask.asks + 1
+			local found = read.tramPath(d.net, part, wire)
+			if found then
+				ask.ok, ask.id = true, d.id
+				return ask
+			elseif found == false then
+				ask.ok = false
+			end
+		end
+	end
+	return ask
+end
+
+-- askGame's answer for a group, kept in m.depotAsk[g.id] for the map
+-- (model.track reads it there, and only while its key is that of now). A new
+-- one, of another key too (the same answer: what was drawn meanwhile was
+-- worked out without any), makes the track worked out again (depotAskRev).
+-- Returns the answer and whether it is new. Main thread.
+function model.askDepots(m, g, lineWays, ents)
+	local ask = askGame(m, depotAskKey(m, lineWays, ents), lineWays, ents)
+	m.depotAsk = m.depotAsk or {}
+	local was = m.depotAsk[g.id]
+	m.depotAsk[g.id] = ask
+	local new = was == nil and ask.ok == true or was ~= nil and (was.key ~= ask.key or was.ok ~= ask.ok or was.id ~= ask.id)
+	if new then m.depotAskRev = (m.depotAskRev or 0) + 1 end
+	return ask, new
+end
+
+-- One line of how a group's depot is reached at a build or a + (depot:
+-- model.extras', nil for none), again only when that changed: the build asks
+-- its jobs more than once.
+local function noteDepotWay(m, g, ex, ask)
+	local d = ex.depot
+	local by = d and d.by or ex.noDepot and "noDepot" or "none"
+	-- (a build's own memory, so each build has its line)
+	local told = type(m.tramPlans) == "table" and m.tramPlans or m
+	told.depotTold = told.depotTold or {}
+	local sig = by .. ":" .. tostring(d and d.id) .. ":" .. (d and table.concat(d.edges, ",") or "")
+	if told.depotTold[g.id] == sig then return end
+	told.depotTold[g.id] = sig
+	read.log("depotway:" .. tostring(g.id), string.format("the way from the depot to tram group %s: %s (depot %s, %d streets, "
+		.. "the game asked %d times)", tostring(g.id), by, tostring(d and d.id), d and #d.edges or 0, ask.asks), "info",
+		{ what = "model.depotWay", group = g.id, by = by, depot = d and d.id, streets = d and #d.edges or 0, asks = ask.asks,
+		reached = ask.ok, depots = #(m.depots or {}) }, true)
+end
+
+-- Asks model.askDepots for the tram groups whose answer is not of the
+-- streets and lines now, all of them once the streets were read again
+-- (m.depotAskStale). Returns whether an answer changed. Main thread.
+function model.prepareDepots(m)
+	local changed = false
+	for _, g in ipairs(m.state.groups) do
+		if planMod.mode(g) == "tram" and #(m.depots or {}) > 0 then
+			local info = model.routeInfo(m, g)
+			local lineWays, ents = depotLineWays(m, g, info), lineGroups(m, g)
+			local was = m.depotAsk and m.depotAsk[g.id]
+			if #lineWays > 0 and (m.depotAskStale or not was or was.key ~= depotAskKey(m, lineWays, ents)) then
+				local _, new = model.askDepots(m, g, lineWays, ents)
+				changed = changed or new
+			end
+		end
+	end
+	m.depotAskStale = nil
+	return changed
+end
+
 -- The track a tram group needs besides its lines' streets
 -- (track to the tram depot, and where an out-and-back turns back):
 --   r: the tram router (roads.router); at: the hub's point { x, y, snap,
@@ -2515,9 +2794,8 @@ model.UNREAD_WAY = { noGraph = true, noCosts = true }
 --     place to turn back is looked for and no track laid for one; an end
 --     is in missingTurns when the trams' graph had no way out of it. nil:
 --     the search for a place, as before 11.44
--- Returns { ways = street id lists to lay, depot = { id, d, edges } (the
--- nearest depot by the streets to the lines' streets; edges empty when it
--- reaches them already), noDepot (no tram depot in town), depotNoWay (none
+-- Returns { ways = street id lists to lay, depot = model.depotWay's answer
+-- (edges empty when it reaches the lines' streets already), noDepot (no tram depot in town), depotNoWay (none
 -- reaches them), turns = { hub = , far = roads.turnaround's answer; for a
 -- group that does not stop at the hub (noHub) "hub" is its first stop },
 -- missingTurns = { {key, name, why} } (an end with no place to turn back
@@ -2533,8 +2811,11 @@ model.UNREAD_WAY = { noGraph = true, noCosts = true }
 -- looked at: the trams turn inside it, on its own streets (in a
 -- played game an out-and-back to a terminal with one way in ran with
 -- no warning from the game, spec 5.6, 11.33), so it gets no turn track
--- and no warning.
-function model.extras(m, g, r, at, order, lineWays, legs)
+-- and no warning. At an end only trams stop at (tramOnly) no place is
+-- looked for on the streets; with legs its missing way out is told.
+--   reach: whether a depot reaches the lines by the base game's search
+--     (model.askDepots' answer); nil: not asked
+function model.extras(m, g, r, at, order, lineWays, legs, reach)
 	local out = { ways = {}, turns = {}, missingTurns = {}, noDepot = false, depotNoWay = false, depotTried = {} }
 	if planMod.mode(g) ~= "tram" or not r or not r.graph then return out end
 	local G = r.graph
@@ -2546,14 +2827,14 @@ function model.extras(m, g, r, at, order, lineWays, legs)
 			-- (route.lineStops)
 			local near = order[1]
 			if near.terminal ~= true then
-				ends[#ends + 1] = { key = "hub", leg = 1, p = { x = near.x, y = near.y, snap = roads.SNAP_STOP }, name = near.name }
+				ends[#ends + 1] = { key = "hub", leg = 1, tramOnly = near.tramOnly, p = { x = near.x, y = near.y, snap = roads.SNAP_STOP }, name = near.name }
 			end
 		elseif at and at.turn ~= false then
-			ends[#ends + 1] = { key = "hub", leg = 1, p = { x = at.x, y = at.y, snap = at.snap or roads.SNAP_HUB }, name = at.name }
+			ends[#ends + 1] = { key = "hub", leg = 1, tramOnly = at.tramOnly, p = { x = at.x, y = at.y, snap = at.snap or roads.SNAP_HUB }, name = at.name }
 		end
 		local far = order[#order]
 		if far.terminal ~= true then
-			ends[#ends + 1] = { key = "far", leg = #order + (g.noHub and 0 or 1), p = { x = far.x, y = far.y, snap = roads.SNAP_STOP }, name = far.name }
+			ends[#ends + 1] = { key = "far", leg = #order + (g.noHub and 0 or 1), tramOnly = far.tramOnly, p = { x = far.x, y = far.y, snap = roads.SNAP_STOP }, name = far.name }
 		end
 		local inside = insideRead(m)
 		-- no way out of a stop: the trams' graph was asked and had none (not
@@ -2579,9 +2860,14 @@ function model.extras(m, g, r, at, order, lineWays, legs)
 			ends = {}
 		end
 		for _, e in ipairs(ends) do
-			local sp = r.snapOf(e.p)
+			-- (an end only trams stop at is on none of G's streets: the one
+			-- found near it is another's, passing over or beside it; the trams
+			-- turn on the stop's own track, as at a terminal)
+			local sp = not e.tramOnly and r.snapOf(e.p)
 			local t = sp and roads.turnaround(G, sp, roads.TURN_REACH, inside) or nil
-			if t then
+			if e.tramOnly then
+				-- no turn looked for, none missing
+			elseif t then
 				out.turns[e.key] = t
 				out.ways[#out.ways + 1] = t.edges
 			else
@@ -2598,21 +2884,9 @@ function model.extras(m, g, r, at, order, lineWays, legs)
 	if #depots == 0 then
 		out.noDepot = true
 	elseif next(targets) ~= nil then
-		local best = nil
-		for _, d in ipairs(depots) do
-			local nodes = roads.entryNodes(G, d.nodes)
-			local all = nil
-			if #nodes == 0 then
-				nodes = roads.entryNodes(G, d.all, d.x, d.y, model.DEPOT_SNAP)
-				all = true
-			end
-			out.depotTried[#out.depotTried + 1] = { id = d.id, entries = #nodes, all = all }
-			local w = roads.reachLine(G, nodes, targets)
-			if w and (not best or w.d < best.d) then best = { id = d.id, d = w.d, edges = w.edges } end
-		end
-		if best then
-			out.depot = best
-			if #best.edges > 0 then out.ways[#out.ways + 1] = best.edges end
+		out.depot = model.depotWay(m, G, targets, reach, out.depotTried)
+		if out.depot then
+			if #out.depot.edges > 0 then out.ways[#out.ways + 1] = out.depot.edges end
 		else
 			out.depotNoWay = true
 		end
@@ -2626,7 +2900,7 @@ end
 -- spec 5.6, 11.33).
 local function hubAt(m, g)
 	local hub = model.groupHub(m, g)
-	return { x = hub.x, y = hub.y, snap = roads.SNAP_HUB, name = hub.name,
+	return { x = hub.x, y = hub.y, snap = roads.SNAP_HUB, name = hub.name, tramOnly = hub.tramOnly,
 		turn = not ((hub.candId ~= nil and hub.busReady == true) or hub.terminal == true) }
 end
 
@@ -2640,13 +2914,15 @@ end
 --     bare = those of them without any track, extra = the streets to lay
 --     to the depot and to turn back (not the lines'), extraLaid, extraPlain
 --     (a built group's extras with track but not the catenary wanted), depot,
---     turns, missingTurns, noDepot, depotNoWay (model.extras) } },
+--     turns, missingTurns, noDepot, depotNoWay (model.extras), waitHub (a
+--     leg waits for the hub to be placed, model.routeInfo's waitLegs: lay
+--     is not all of its streets yet) } },
 --     failed = { [pair key] = why } }
 -- The lay and laid lists hold the extra streets too.
 function model.track(m)
 	local want = model.trackWanted(m)
 	local parts = { want, tostring(m.streetsRev or 0), tostring(m.depotsRev or 0), tostring(roads.TURN_REACH),
-		tostring(m.vrev or 0) }
+		tostring(m.vrev or 0), tostring(m.depotAskRev or 0), depotTrack(m) }
 	local list = {}
 	for _, g in ipairs(m.state.groups) do
 		if planMod.mode(g) == "tram" then
@@ -2663,20 +2939,9 @@ function model.track(m)
 	local ways, groups, noWay = {}, {}, 0
 	for _, it in ipairs(list) do
 		local at = hubAt(m, it.g)
-		-- its lines' ways for the way to the depot: the ways drawn, but for a
-		-- line BHP made by its own way (markedLine) the game's way: the one
-		-- drawn is worked out again and may run on other streets than the
-		-- line by now (spec 3.3 【補った点 31】), and track to a street no
-		-- tram of it uses is of no use (spec 5.6 【補った点 32】)
-		local lineWays = it.info.ways
-		if markedLine(m, it.g) and m.vanillaOn then
-			lineWays = {}
-			for k = 1, #(it.info.legs or {}) do
-				for _, lg in ipairs(model.lineTramLegs(m, it.g, k)) do
-					if lg.w and lg.w.edges then lineWays[#lineWays + 1] = lg.w.edges end
-				end
-			end
-		end
+		local lineWays = depotLineWays(m, it.g, it.info)
+		local ask = m.depotAsk and m.depotAsk[it.g.id]
+		if ask and ask.key ~= depotAskKey(m, lineWays, lineGroups(m, it.g)) then ask = nil end
 		-- (a group on 標準 to build: its ways are the game's TRAM way, on
 		-- track already, so only the catenary wanted on them counts, as
 		-- trackJobs lays it, spec 6.1 11.51 補った点 13)
@@ -2693,7 +2958,7 @@ function model.track(m)
 		-- to the depot and to turn back: the streets that are not the lines'
 		local first = it.info.orders[1]
 		local legs = (model.ownWays(m, it.g) or std) and m.vanillaOn and (it.info.legs or {})[1] or nil
-		local ex = model.extras(m, it.g, m.routers and m.routers.tram, at, first, lineWays, legs)
+		local ex = model.extras(m, it.g, m.routers and m.routers.tram, at, first, lineWays, legs, ask)
 		local rx = track.reserve(ex.ways, m.streetById, want)
 		local mine = {}
 		for _, e in ipairs(r.lay) do mine[e] = true end
@@ -2718,6 +2983,8 @@ function model.track(m)
 		groups[it.g.id] = { lay = #r.lay, laid = #r.laid, noWay = it.info.noWayLegs or 0, streets = r.lay, bare = bare,
 			extra = extra, extraLaid = extraLaid, extraPlain = extraPlain, depot = ex.depot, turns = ex.turns, missingTurns = ex.missingTurns,
 			turnsUnread = ex.turnsUnread,
+			-- (the streets of legs to a hub still to place are not known)
+			waitHub = (it.info.waitLegs or 0) > 0 or nil,
 			noDepot = ex.noDepot, depotNoWay = ex.depotNoWay, depotTried = ex.depotTried }
 		noWay = noWay + (it.info.noWayLegs or 0)
 		for _, w in ipairs(it.info.ways or {}) do ways[#ways + 1] = w end
@@ -3073,7 +3340,7 @@ function model.trackJobs(m, hubGroup, only)
 		-- build, spec 4.5 6.1 11.51)
 		if planMod.mode(g) == "tram" and planMod.buildable(m.state, g) and wanted and taken[g.id] and not skip[g.id] then
 			local at = atOf(g)
-			local lineWays = {}
+			local lineWays, lineEnts = {}, {}
 			-- a group to make or rewrite: its ways are planned here, once a
 			-- build (model.tramPlan), before its streets get track. A built
 			-- one: the game's way of its line
@@ -3104,6 +3371,7 @@ function model.trackJobs(m, hubGroup, only)
 						ents[i] = s.entity
 					end
 				end
+				for i = 1, #seq do lineEnts[#lineEnts + 1] = ents[i] end
 				-- the planner's own search only where the base game cannot be
 				-- asked (or, for the plan, a stop has no vehicle node)
 				local vl = plan and plan.lines[k] and plan.lines[k].vl or nil
@@ -3125,7 +3393,8 @@ function model.trackJobs(m, hubGroup, only)
 						w = { edges = plan.streets(v) }
 					elseif v and v.source == "vanilla" then
 						w = roads.stepsWay(m.streetById, v.steps, pts[i], pts[i % #pts + 1])
-					elseif (marked or std) and m.vanillaOn or (v and v.source == "none") then
+					elseif (marked or std) and m.vanillaOn or (v and v.source == "none")
+						or selfBlind(seq[i], seq[i % #seq + 1]) then
 						w = false
 					else
 						w = r.way(pts[i], pts[i % #pts + 1])
@@ -3146,9 +3415,13 @@ function model.trackJobs(m, hubGroup, only)
 			if not (only and only.extrasOnly) then
 				for _, w in ipairs(lineWays) do ways[#ways + 1] = w end
 			end
+			-- (asked now, not the map's answer: the build may have laid track
+			-- or rebuilt a station since)
+			local ask = model.askDepots(m, g, lineWays, lineEnts)
 			local ex = model.extras(m, g, r, at, orders[1], lineWays, plan and plan.lines[1] and plan.lines[1].vl.legs
-				or (marked or std) and m.vanillaOn and {} or nil)
+				or (marked or std) and m.vanillaOn and {} or nil, ask)
 			extras[g.id] = ex
+			noteDepotWay(m, g, ex, ask)
 			-- + lays the extras alone: not the lines' streets, which a turn
 			-- starts on (the stop's street)
 			local lineSet = {}
@@ -3253,7 +3526,8 @@ compute = function(m, g, hub, stops, key)
 	-- (made with no stops too: the e2e's paths count its searches)
 	groupRouter(m, g)
 	local info = { key = key, orders = {}, orderIds = {}, lengths = {}, draw = {}, noRoad = {}, hubNoRoad = false,
-		hubOff = false, hand = g.order ~= nil, ways = {}, noWayLegs = 0, noTrackLegs = 0 }
+		hubOff = false, hand = g.order ~= nil, ways = {}, noWayLegs = 0, noTrackLegs = 0,
+		tooFar = {}, waitLegs = 0 }
 	if #stops == 0 then
 		-- (no order: a press of the button has nothing to record, as below)
 		if m.orderForce and g.order == nil then m.orderForce[g.id] = nil end
@@ -3321,6 +3595,10 @@ compute = function(m, g, hub, stops, key)
 	local function idOf(s) return s == hub and "hub" or s.id end
 	info.legs, info.vrev = {}, m.vrev or 0
 	local stdTram = standardTram(g)
+	local seqs = {}
+	-- a tram-only stop whose streets were not read (roads.pointRead)
+	local areas = m.snap and m.snap.streetAreas
+	local function far(s) return s.tramOnly == true and not roads.pointRead(areas, s.x, s.y) end
 	for k, order in ipairs(info.orders) do
 		local ids = {}
 		for i, s in ipairs(order) do ids[i] = s.id end
@@ -3368,6 +3646,9 @@ compute = function(m, g, hub, stops, key)
 					lg.w = roads.stepsWay(m.streetById, v.steps, a, b) or false
 				elseif lg.source == "none" then
 					lg.w = false
+				elseif selfBlind(a, b) then
+					lg.w = false
+					lg.waitHub = (a == hub or b == hub) and hub.group == nil or nil
 				else
 					lg.w = way(a, b)
 				end
@@ -3375,6 +3656,30 @@ compute = function(m, g, hub, stops, key)
 			legs[i] = lg
 			local w = lg.w
 			L = L + (w and w.d or straight(a, b) * route.DETOUR)
+		end
+		info.legs[k], seqs[k] = legs, seq
+		-- one round: the legs' metres (route.roundLength's sum, a leg with
+		-- no way as the straight line times route.DETOUR)
+		info.lengths[k] = L
+	end
+	-- an own first stop only trams stop at is on no street the planner's
+	-- own search knows: it is off the roads only when its legs have no way
+	-- either (one too far is told as that, not as a hub with no road near)
+	if info.hubOff and hub.tramOnly then
+		if far(hub) then info.hubOff = false end
+		for k, seq in ipairs(seqs) do
+			for i, lg in ipairs(info.legs[k]) do
+				if (seq[i] == hub or seq[i % #seq + 1] == hub) and (lg.w or lg.source == "pending") then info.hubOff = false end
+			end
+		end
+	end
+	for k, seq in ipairs(seqs) do
+		local farLine = false
+		for _, s in ipairs(seq) do farLine = farLine or far(s) end
+		for i, lg in ipairs(info.legs[k]) do
+			local a, b = seq[i], seq[i % #seq + 1]
+			local w = lg.w
+			if lg.waitHub then info.waitLegs = info.waitLegs + 1 end
 			-- a stop with a leg that has no way; the streets of the legs
 			-- that have one (a tram group's track). A leg not asked yet
 			-- says nothing
@@ -3384,11 +3689,18 @@ compute = function(m, g, hub, stops, key)
 				-- row, BHP_NOTRACK_STD; neither noRoad nor hubNoRoad)
 				info.noWayLegs = info.noWayLegs + 1
 				info.noTrackLegs = info.noTrackLegs + 1
-			elseif not w and lg.source ~= "pending" then
+			elseif not w and lg.source ~= "pending" and not lg.waitHub then
 				info.noWayLegs = info.noWayLegs + 1
 				local viaHub = a == hub or b == hub
+				-- (nor from a leg whose platforms did not come out because the
+				-- legs to one too far gave none)
+				local farLeg = far(a) or far(b) or farLine and lg.missWhy == "settle"
 				for _, s in ipairs({ a, b }) do
-					if s == hub then
+					if far(s) then
+						info.tooFar[s == hub and hub.stopId or s.id] = true
+					elseif farLeg and (s == hub or s.tramOnly or r.snapOf(pt(s))) then
+						-- nothing known of this end from a leg to one too far
+					elseif s == hub then
 						info.hubNoRoad = true
 					elseif not (viaHub and info.hubOff) or not r.snapOf(pt(s)) then
 						-- a leg to a hub on no street marks the stop only
@@ -3400,10 +3712,6 @@ compute = function(m, g, hub, stops, key)
 				info.ways[#info.ways + 1] = w.edges
 			end
 		end
-		info.legs[k] = legs
-		-- one round: the legs' metres (route.roundLength's sum, a leg with
-		-- no way as the straight line times route.DETOUR)
-		info.lengths[k] = L
 	end
 	-- what the map draws of the first line: every leg of its round, as the
 	-- loop always was, the out-and-back's way back too (spec 11.7,
@@ -3443,7 +3751,7 @@ compute = function(m, g, hub, stops, key)
 			info.draw[#info.draw + 1] = { points = p, road = true, source = lg.source, sides = sides, edges = w.edges }
 		else
 			info.draw[#info.draw + 1] = { points = { markPoint(seq[i]), markPoint(seq[i + 1]) }, road = false,
-				pending = lg and lg.source == "pending" or nil, source = lg and lg.source }
+				pending = lg and (lg.source == "pending" or lg.source == "self" and selfBlind(seq[i], seq[i + 1])) or nil, source = lg and lg.source }
 		end
 	end
 	info.orders = nil
@@ -6490,7 +6798,8 @@ end
 -- refreshLive and the window's refresh (a join) call it. Returns whether
 -- there is something new to draw: ways asked or an order worked out again
 -- by BHP's costs (vrev went up: the map works its lines out again), BHP
--- waypoints worked out (the stop list's numbers) or the other lines' ways;
+-- waypoints worked out (the stop list's numbers), the other lines' ways or
+-- whether a depot reaches a group (the track to lay);
 -- false with the base game's search off (m.vanillaOn).
 function model.prepareWays(m, atOpen)
 	if type(m) ~= "table" or type(m.state) ~= "table" then return false end
@@ -6795,6 +7104,14 @@ function model.prepareWays(m, atOpen)
 	-- (an order worked out again by BHP's costs is something new too: the
 	-- map works its lines out again)
 	if asked > 0 or ordered > 0 then m.vrev = (m.vrev or 0) + 1 end
+	-- whether a depot reaches the lines as they run now (model.track)
+	local okD, depots = pcall(model.prepareDepots, m)
+	if not okD then
+		read.log("model:askdepots", "whether a depot reaches the lines not asked: " .. tostring(depots), "warn",
+			{ what = "prepareDepots (the way by the streets read)", got = tostring(depots) })
+		depots = false
+	end
+	laps.lap("depots")
 	-- the other lines' ways (spec 11.29 2), on the lines tab only
 	local others = model.prepareOtherWays(m)
 	laps.lap("others")
@@ -6803,7 +7120,7 @@ function model.prepareWays(m, atOpen)
 	if read.slowReport then pcall(read.slowReport, "ways") end
 	-- (something new to draw: an order worked out again by BHP's costs, or
 	-- waypoints worked out, which change the stop list's numbers)
-	return asked > 0 or ordered > 0 or others or planned
+	return asked > 0 or ordered > 0 or others or planned or depots
 end
 
 ------------------------------------------------------------------------
@@ -9192,7 +9509,7 @@ function model.lineRound(m, g, k, sec, vehicles)
 	local info = model.routeInfo(m, g)
 	-- (a leg with no way counts the straight line times route.DETOUR: a
 	-- guess, not the line's round)
-	if info.pending or (info.noWayLegs or 0) > 0 then return out end
+	if info.pending or (info.noWayLegs or 0) > 0 or (info.waitLegs or 0) > 0 then return out end
 	local L = info.lengths and info.lengths[k]
 	if type(L) ~= "number" or L <= 0 or L ~= L or L == math.huge then return out end
 	out.metres = L
@@ -10843,6 +11160,9 @@ function model.refreshLive(m, buildMod)
 	if model.pruneWaypointMenu(m) then sig[#sig + 1] = "Q" end
 	sig[#sig + 1] = "D" .. tostring(m.depotsRev or 0)
 	sig[#sig + 1] = "V" .. tostring(m.vrev or 0)
+	-- whether a depot reaches a group's lines (model.prepareDepots above):
+	-- the card's streets to lay
+	sig[#sig + 1] = "DA" .. tostring(m.depotAskRev or 0)
 	-- a group switched to カスタム by itself (spec 11.52): its row and bar
 	sig[#sig + 1] = "AC" .. tostring(m.autoCustomRev or 0)
 	-- a BHP group's waypoints worked out (model.prepareWays above: its
@@ -11337,6 +11657,8 @@ end
 -- tables deep). The names, and their values in why:
 --   noRoad: stops with a leg that has no way (stops; legs: the legs with no
 --     way, line k, leg i, from, to, the search's source);
+--   tooFar: the tram-only stops with such a leg whose streets were not
+--     read (tooFar: their ids);
 --   hubNoRoad: the hub has such a leg (hubOff: the hub is on no street);
 --   noWayLegs: legs with no way (noWayLegs: how many; legs);
 --   missing: the ends of an out-and-back with no place to turn back the
@@ -11362,7 +11684,7 @@ function model.warnState(m, g)
 		local legs = {}
 		for k, list in ipairs(info.legs or {}) do
 			for i, lg in ipairs(list) do
-				if not lg.w and lg.source ~= "pending" then
+				if not lg.w and lg.source ~= "pending" and not lg.waitHub then
 					legs[#legs + 1] = { k = k, i = i, from = lg.from, to = lg.to, source = lg.source }
 				end
 			end
@@ -11371,6 +11693,13 @@ function model.warnState(m, g)
 		if #noRoad > 0 then
 			on[#on + 1] = "noRoad"
 			why.stops = noRoad
+		end
+		local tooFar = {}
+		for id in pairs(info.tooFar or {}) do tooFar[#tooFar + 1] = id end
+		table.sort(tooFar, function(a, b) return tostring(a) < tostring(b) end)
+		if #tooFar > 0 then
+			on[#on + 1] = "tooFar"
+			why.tooFar = tooFar
 		end
 		if info.hubNoRoad then
 			on[#on + 1] = "hubNoRoad"
@@ -11868,6 +12197,8 @@ end
 --   BHP_HUB_NOROAD: the hub is on no street (hubOff, BHP-22);
 --   BHP_NOROAD_N: stops with a leg off the roads (routeInfo's noRoad; a
 --     tram group on 標準's legs without track not among them, 11.52 6);
+--   BHP_STOP_TOOFAR: a tram-only stop too far from the town for its streets
+--     to be read (routeInfo's tooFar), a row each;
 --   BHP_NOTRACK_STD: a tram group on 標準 has a leg the TRAM search
 --     found no track for (source "none"; not while it waits, 補った点 8);
 --   BHP_ROUTE_AUTO_CUSTOM (grey): the group was switched to カスタム by
@@ -11885,6 +12216,11 @@ function model.routeNotes(m, g)
 	for _ in pairs(info.noRoad or {}) do noRoad = noRoad + 1 end
 	if noRoad > 0 then
 		out[#out + 1] = { key = "BHP_NOROAD_N", text = T("BHP_NOROAD_N", { n = noRoad }), warn = true }
+	end
+	for _, s in ipairs(m.state.stops or {}) do
+		if (info.tooFar or {})[s.id] then
+			out[#out + 1] = { key = "BHP_STOP_TOOFAR", text = T("BHP_STOP_TOOFAR", { stop = s.name or "?" }), warn = true }
+		end
 	end
 	if (info.noTrackLegs or 0) > 0 and standardTram(g) then
 		out[#out + 1] = { key = "BHP_NOTRACK_STD", text = T("BHP_NOTRACK_STD"), warn = true }

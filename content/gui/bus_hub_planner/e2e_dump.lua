@@ -490,6 +490,9 @@ function dump.paths(m, args)
 						length = r1(info.lengths and info.lengths[k]), legs = legs, platformChoice = pcOut }
 				end
 			end
+			local tooFar = {}
+			for id in pairs(info.tooFar or {}) do tooFar[#tooFar + 1] = id end
+			table.sort(tooFar)
 			groups[#groups + 1] = { id = g.id, name = g.name, kind = g.kind, mode = mode,
 				status = planMod.status(m.state, g), noHub = noHub,
 				-- whose ways the legs are: "bhp" (the lane graph's, spec 5.5)
@@ -519,6 +522,8 @@ function dump.paths(m, args)
 				graph = { mode = mode, throughCon = (model.GRAPH[mode] or {}).throughCon == true,
 					edges = r and #r.graph.edges or 0, searches = r and r.searches or 0 },
 				hubOff = info.hubOff == true, hubNoRoad = info.hubNoRoad == true, noWayLegs = info.noWayLegs or 0,
+				-- the tram-only stops too far for their streets to be read
+				tooFar = tooFar,
 				-- the base game's search could be asked (the legs' source
 				-- "vanilla" / "bus"), and whether a leg still waits for it
 				vanilla = m.vanillaOn == true, pending = info.pending == true,

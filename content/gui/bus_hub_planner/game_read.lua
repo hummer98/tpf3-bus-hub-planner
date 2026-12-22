@@ -564,8 +564,22 @@ end
 -- adds a read of DEPOT_READ metres round it (spec 11.22), so its way to
 -- the lines is found and laid on streets that were read; the read is
 -- centred on the depot, so depotFrozen marks its own streets there too.
-function read.townStreets(shape, hubs, depots)
-	local areas = roads.readAreas(shape, hubs, read.STREET_EXTRA, nil, depots)
+-- stops: the stops read (read.stations); those only trams stop at past the
+-- town's read add a read reaching into it (roads.readAreas), as the lines
+-- to them get their track on streets read too. None there: no read more.
+local leftTold = nil
+function read.townStreets(shape, hubs, depots, stops)
+	local areas, left = roads.readAreas(shape, hubs, read.STREET_EXTRA, nil, depots, stops)
+	-- (told once for the same stops: the streets are read again and again.
+	-- An info: the limit as it is set, no failure to keep in the save)
+	if type(left) == "table" and #left > 0 then
+		local key = table.concat(left, ",")
+		if key ~= leftTold then
+			leftTold = key
+			read.log("stopareas", "tram-only stops whose streets are not read, too much to read with the others': " .. key,
+				"info", { what = "roads.readAreas (STOP_AREA_MAX)", stops = left, circles = #areas })
+		end
+	end
 	if #areas == 0 then return {}, areas end
 	local lists = { read.streets(shape) }
 	for i = 2, #areas do
@@ -724,9 +738,10 @@ end
 -- the streets with track (api.engine.util.pathfinding.findPathNodeToNode
 -- (fromNodes, toNodes, modes): the edges of one path, nothing when there
 -- is none [計測: 2026-11-30, Newent's tram line, the path matched the
--- game's]). true / false, nil when it cannot be asked.
-function read.tramPath(from, to)
-	local tram = enum("TransportMode.TRAM")
+-- game's]). true / false, nil when it cannot be asked. wire: with
+-- ELECTRIC_TRAM instead, the streets with the catenary only.
+function read.tramPath(from, to, wire)
+	local tram = enum(wire and "TransportMode.ELECTRIC_TRAM" or "TransportMode.TRAM")
 	if tram == nil or type(from) ~= "table" or type(to) ~= "table" or #from == 0 or #to == 0 then return nil end
 	local ok, path = pcall(api.engine.util.pathfinding.findPathNodeToNode, from, to, { tram })
 	if not ok then
@@ -745,6 +760,45 @@ function read.tramPath(from, to)
 		end)
 	end
 	return n > 0
+end
+
+-- The NodeIds where streets with track meet a junction, for the end of
+-- read.tramPath's search: at = { {edge, node} } (a street and one of its end
+-- nodes); of the street's TRANSPORT_NETWORK edges those trams take (wire:
+-- ELECTRIC_TRAM) and their conns on that node, once each. The streets that
+-- did not read are told in one line. Main thread.
+function read.trackNodes(at, wire)
+	local out, seen = {}, {}
+	local failed, first, err = 0, nil, nil
+	local mode = enum(wire and "TransportMode.ELECTRIC_TRAM" or "TransportMode.TRAM")
+	if mode == nil then return out end
+	for _, a in ipairs(type(at) == "table" and at or {}) do
+		local ok, e = pcall(function()
+			for _, ed in ipairs(read.comp(a.edge, "TRANSPORT_NETWORK").edges) do
+				-- (a lane whose modes do not read is left out, not the street)
+				local okM, on = pcall(function() return ed.transportModes[mode] end)
+				if okM and (on == true or on == 1) then
+					for _, n in ipairs(ed.conns) do
+						local key = read.nodeKey(n)
+						if key and not seen[key] and tonumber(n.entity) == tonumber(a.node) then
+							seen[key] = true
+							out[#out + 1] = n
+						end
+					end
+				end
+			end
+		end)
+		if not ok then
+			failed = failed + 1
+			if failed == 1 then first, err = type(a) == "table" and a.edge or nil, e end
+		end
+	end
+	if failed > 0 then
+		read.log("tracknodes", "the lanes of " .. failed .. " streets with track not read (first " .. tostring(first) .. "): "
+			.. tostring(err), "warn", { what = "read.trackNodes (the depot's search without them)", n = failed, edge = first,
+			got = tostring(err) })
+	end
+	return out
 end
 
 -- A NodeId as text ("entity.index"), to compare two of them: the engine
@@ -3011,8 +3065,9 @@ function read.snapshot(town)
 	-- their streets read too (spec 11.22), from the open on; model.open
 	-- keeps this list as m.depots, so the streets and the depots agree
 	local depots = read.tramDepots(shape)
-	-- after the hubs: the streets around those off the town's circle too
-	local streets, areas = read.townStreets(shape, hubs, depots)
+	-- after the hubs and the stops: the streets around those off the town's
+	-- circle too
+	local streets, areas = read.townStreets(shape, hubs, depots, stops)
 	return {
 		town = town, name = read.name(town), shape = shape, buildings = buildings,
 		streets = streets, streetAreas = areas, stops = stops, hubs = hubs, lines = read.lines(read.player()),

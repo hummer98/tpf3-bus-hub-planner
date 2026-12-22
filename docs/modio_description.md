@@ -36,6 +36,7 @@ Plan a town's bus and tram network on one map, then build the stops, the lines a
 - It buys copies of vehicles already running on your lines; buses and trams are listed separately. While no bus (or no tram) is running yet, it picks the quietest one on sale. To use another model, buy one in the Line Manager and put it on a line; it then appears in the list.
 - A stop that several existing lines share is in all of their groups.
 - The planner also works with stops that only trams can use, such as the base game's Underground Stop. They go into tram groups only and cannot be the hub; you connect the ramps and the track down to an underground stop yourself.
+- Tram-only stations outside the town, such as the light rail stations of the Ultimate Light Rail mod, work too, up to about 900 m past the area the planner looks at around the town (less when several such stations lie far out in different directions). Connect them to the town by road or tram track yourself, and give the trams a place to turn round past the last station. Lines over that mod's "Light Rail Track", which is a railway track, are not supported.
 - New tram lines always use "Custom". Streets without track get it, with catenary from 1910 on (earlier if the chosen tram needs it).
 - When a tram line stops at a hub that is a bus station without tram track, "Build lines" rebuilds the station with track.
 - When the town grows and a road is extended past a dead end, trams that turned back there may stop. If the planner shows "Track cut", press "Build lines" to fix it.
@@ -91,6 +92,7 @@ License: MIT
 - 購入するのは、すでに自分の路線を走っている車両と同じ編成です。一覧はバスとトラムで別です。その種類がまだ 1 台も走っていないときは、購入できる中で騒音がいちばん低い車両を選びます。ほかの車両にしたいときは、路線マネージャーで 1 台購入して路線に入れると、一覧に出ます。
 - 複数の既存路線が止まる停留所は、そのすべてのグループに入ります。
 - トラムだけが止まれる停留所（バニラの地下停留所など）もプランナーで扱えます。追加できるのはトラムのグループだけで、ハブにはできません。地下停留所への斜面と線路は自分でつなぎます。
+- 町の外にある、トラムだけが止まれる駅（MOD「Ultimate Light Rail」の駅など）も使えます。届くのは、プランナーが調べる町の周辺の範囲から、さらに約 900 m までです（遠い駅が別々の方向にいくつもあると、届く距離が短くなることがあります）。町から駅までは、道路かトラム線路を自分でつないでください。終点の駅の先には、トラムが折り返せる場所も用意してください。この MOD の「Light Rail Track」（列車用の線路）を通る路線には対応していません。
 - 新しいトラムの路線は、いつも「カスタム」です。線路が無い道には線路を敷設し、1910 年からは架線も付けます（それより前は、選んだトラムに要るときだけ）。
 - トラムの路線がハブのバスターミナルに止まるとき、そこにトラム線路が無ければ、「路線を作る」でターミナルを作り直して線路を敷設します。
 - 町が育って行き止まりの先に道が延びると、そこで折り返していたトラムが止まることがあります。プランナーに「線路が切れています」と出たら、「路線を作る」を押すと直ります。

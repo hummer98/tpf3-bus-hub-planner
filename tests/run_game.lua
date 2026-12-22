@@ -270,9 +270,9 @@ function fakeRead.tramDepots() return fakeDepots end
 -- fakeTramPath = fn(from, to) -> true / false / nil and reads the calls
 fakeTramPath = nil
 fakeTramPathCalls = {}
-function fakeRead.tramPath(from, to)
-	fakeTramPathCalls[#fakeTramPathCalls + 1] = { from = from, to = to }
-	if fakeTramPath then return fakeTramPath(from, to) end
+function fakeRead.tramPath(from, to, wire)
+	fakeTramPathCalls[#fakeTramPathCalls + 1] = { from = from, to = to, wire = wire }
+	if fakeTramPath then return fakeTramPath(from, to, wire) end
 	return false
 end
 fakeRead.STREET_EXTRA = 200
@@ -9219,6 +9219,7 @@ local APPROVED_SECTION = {
 	BHP_SEC_TRACK_TOLAY = { "Streets to lay track on: {n}", "線路を敷く道 {n}" },
 	BHP_SEC_TIP_TRACK_TOLAY = { "Tram track is laid on these streets when the lines are built",
 		"路線を作るときに、これらの道にトラム線路を敷きます" },
+	BHP_SEC_TIP_TRACK_WAITHUB = { "The number is known once the hub is placed", "ハブを設置すると、数が決まります" },
 	BHP_SEC_HUB_TRACK_PLAN = { "Track will be laid at the hub", "ハブに線路を敷きます" },
 	BHP_SEC_NOPATH_CW = { "CW: no path", "右回り: 経路なし" },
 	BHP_SEC_NOPATH_CCW = { "CCW: no path", "左回り: 経路なし" },
@@ -19169,6 +19170,14 @@ test("regression BHP-22: the real townStreets reads round a hub off the town's c
 		-- the hub is on the roads with them
 		local roadsMod = require(P .. "roads.lua")
 		truthy(roadsMod.snap(roadsMod.graph(streets), -1457, 1788, roadsMod.SNAP_HUB), "the hub off the roads")
+		-- a tram-only stop off the town's circle: its streets, and those
+		-- between (spec 11.76); one buses use too reads nothing more
+		circles = {}
+		local s3, a3 = real.townStreets(shape, {}, {}, { { entity = 77, x = -1440, y = 1720, tramOnly = true } })
+		eq(#circles, 2); eq(a3[2].stop, 77); eq(#s3, 3)
+		circles = {}
+		real.townStreets(shape, {}, {}, { { entity = 77, x = -1440, y = 1720 } })
+		eq(#circles, 1)
 		-- nil and empty: nothing read, no error
 		circles = {}
 		local s2, a2 = real.townStreets(nil, nil)
@@ -67132,6 +67141,775 @@ utest("(r)(s) the hub's step as before: groups off the hub with no tram-only sto
 	eq(got.result.reason, nil); eq(table.concat(got.placed, ","), "P"); eq(#got.sent, 2)
 	-- the pure judgement: no group, nil, junk
 	eq(planMod.hubUnused(m.state, {}), false); eq(planMod.hubUnused(nil, nil), false)
+end)
+
+------------------------------------------------------------------------
+-- spec 11.76: a tram-only stop off the town, on the street, and the depot
+------------------------------------------------------------------------
+-- The platforms of U, A and B for the lane search; a hub placed at A.
+local TERMS = { { entity = 610, edge = 6510, t = 0.5 }, { entity = 601, edge = 6501, t = 0.5 },
+	{ entity = 602, edge = 6502, t = 0.5 } }
+local function laneRun(m, by, fn)
+	local keep = fakeRead.readLanes
+	fakeRead.readLanes = function() return tramtown.laneRead(m.snap.streets, TERMS) end
+	local ok, err = pcall(withVanilla, m, TERMS, by, fn, true)
+	fakeRead.readLanes = keep
+	if not ok then error(err, 0) end
+end
+local ALL = { [610] = true, [601] = true, [602] = true }
+local function st(id, n0, n1, x0, y0, x1, y1, more)
+	local e = { id = id, node0 = n0, node1 = n1, x0 = x0, y0 = y0, x1 = x1, y1 = y1, free = true, track = "none" }
+	for k, v in pairs(more or {}) do e[k] = v end
+	return e
+end
+local RAIL = { road = false, tram = true, track = "electric", free = false }
+local function setStreets(m, list)
+	m.snap.streets, fakeStreets = list, list
+	m.streetsRev = (m.streetsRev or 0) + 1
+	model.indexStreets(m)
+end
+local function add(m, ...)
+	local list = {}
+	for _, e in ipairs(m.snap.streets) do list[#list + 1] = e end
+	for _, e in ipairs({ ... }) do list[#list + 1] = e end
+	setStreets(m, list)
+end
+local function trackAll(m, how)
+	for _, e in ipairs(m.snap.streets) do if e.road ~= false then e.track, e.tram = how or "electric", true end end
+	setStreets(m, m.snap.streets)
+end
+-- a street with no track over U, joined to the ring by two more
+local OVER = { st(6590, 591, 592, -150, 320, 150, 320), st(6597, 506, 591, -200, 200, -150, 320),
+	st(6598, 592, 504, 150, 320, 200, 200) }
+local function overpass(m)
+	local list = {}
+	for i, e in ipairs(OVER) do list[i] = st(e.id, e.node0, e.node1, e.x0, e.y0, e.x1, e.y1) end
+	add(m, realUnpack(list, 1, #list))
+end
+local function ids(list)
+	local out = {}
+	for _, e in ipairs(list or {}) do out[#out + 1] = type(e) == "table" and e.id or e end
+	table.sort(out)
+	return table.concat(out, ",")
+end
+local function lay(m, only) return ids(model.trackJobs(m, nil, only).lay) end
+local function notes(m, g)
+	local out = {}
+	for _, n in ipairs(model.routeNotes(m, g)) do out[#out + 1] = n.key end
+	return table.concat(out, ",")
+end
+local function streetStops()
+	local s = townStops(); s[3].terminal, s[3].mx, s[3].my = nil, nil, nil
+	return s
+end
+local function vtest(name, fn)
+	test("spec 11.76 " .. name, function()
+		local ok, err = pcall(fn)
+		fakeDepots, fakeTramOnly, fakeStreets, fakeTramPath, fakeTramPathCalls = {}, {}, nil, nil, {}
+		fakeRead.trackNodes = nil
+		for _, e in ipairs({ 601, 602, 603, 610, 611, 612, 613, 900 }) do alive[e] = nil end
+		if not ok then error(err, 0) end
+	end)
+end
+
+-- The town with U d metres north of its middle, its tram street in pieces
+-- of 100 m, and only the streets in the circles read.
+local function farTown(d)
+	local y = 100 + d
+	local stops = townStops(); stops[3].x, stops[3].y, stops[3].mx, stops[3].my = 0, y, 0, y
+	local m = open({ stops = stops })
+	local all = {}
+	for _, e in ipairs(ringStreets()) do if e.id < 6510 then all[#all + 1] = e end end
+	local id = 6600
+	local function leg(n0, n1, x0, y0, x1, y1)
+		local n = math.max(1, math.ceil(math.sqrt((x1 - x0) ^ 2 + (y1 - y0) ^ 2) / 100))
+		for i = 1, n do
+			id = id + 1
+			all[#all + 1] = st(id, i == 1 and n0 or id * 10, i == n and n1 or (id + 1) * 10, x0 + (x1 - x0) * (i - 1) / n,
+				y0 + (y1 - y0) * (i - 1) / n, x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n, RAIL)
+		end
+	end
+	leg(506, 511, -200, 200, -100, y)
+	all[#all + 1] = st(6510, 511, 512, -100, y, 100, y, { road = false, tram = true, track = "electric", free = false, con = true })
+	leg(512, 504, 100, y, 200, 200)
+	local areas = require(P .. "roads.lua").readAreas({ x = 0, y = 100, radius = 400 }, {}, 200, nil, {}, stops)
+	local kept = {}
+	for _, e in ipairs(all) do
+		for i = 0, 20 do
+			if require(P .. "roads.lua").inAreas(areas, e.x0 + (e.x1 - e.x0) * i / 20, e.y0 + (e.y1 - e.y0) * i / 20) then
+				kept[#kept + 1] = e
+				break
+			end
+		end
+	end
+	m.snap.streetAreas = areas
+	setStreets(m, kept)
+	m.state.hub = { kind = "stop", id = "g601" }
+	truthy(model.doubleClick(m, "g610")); model.join(m, "g602")
+	return m, m.state.current
+end
+
+vtest("(a) a tram-only stop 350 to 1500 m from the town's middle: a way, the ring's streets alone to lay; farther: told as too far, no stop off the roads", function()
+	for _, d in ipairs({ 350, 450, 700, 1000, 1500 }) do
+		local m, gid = farTown(d)
+		laneRun(m, ALL, function()
+			model.prepareWays(m)
+			local g = planMod.group(m.state, gid)
+			local info = model.routeInfo(m, g)
+			eq(info.noWayLegs, 0, d .. " m: legs with no way")
+			eq(notes(m, g), "", d .. " m")
+			eq(lay(m), "6501,6502,6503,6506", d .. " m")
+		end)
+	end
+	local m, gid = farTown(1600)
+	laneRun(m, ALL, function()
+		model.prepareWays(m)
+		local g = planMod.group(m.state, gid)
+		local info = model.routeInfo(m, g)
+		truthy(info.noWayLegs > 0)
+		eq(info.tooFar.g610, true)
+		eq(next(info.noRoad), nil, "the stops it is joined to are not off the roads")
+		eq(info.hubNoRoad, false); eq(info.hubOff, false)
+		eq(notes(m, g), "BHP_STOP_TOOFAR"); eq(model.routeNotes(m, g)[1].warn, true)
+		local ws = model.warnState(m, g)
+		truthy(has(ws.on, "tooFar")); eq(ws.why.tooFar[1], "g610")
+		local tree = react.render(ui.Planner{ town = 1175, opened = { serial = 921, m = m } })
+		eq(#texts(tree, "BHP_STOP_TOOFAR"), 1); eq(#texts(tree, "BHP_TAG_NOROAD"), 0)
+		-- the first stop itself too far: that, no hub with no road near
+		g.start = { group = 610, stop = "g610" }
+		m.vrev = (m.vrev or 0) + 1
+		model.prepareWays(m)
+		eq(notes(m, g), "BHP_STOP_TOOFAR")
+	end)
+end)
+
+-- Several tram-only stops past the town: list of { x, y } straight north,
+-- south, east or west of its middle (0, 100), each on 200 m of its own
+-- street, tied at both ends to the ring in pieces of 100 m; only the
+-- streets in the circles read. Checks that a line from A by each stop to B
+-- has its ways.
+local function farStops(what, list, hubs)
+	local R = require(P .. "roads.lua")
+	local RING = { [501] = { -200, 0 }, [503] = { 200, 0 }, [504] = { 200, 200 }, [506] = { -200, 200 } }
+	for at = 1, #list do
+		local stops = townStops()
+		stops[3] = nil
+		local all, terms = {}, { TERMS[2], TERMS[3] }
+		for _, e in ipairs(ringStreets()) do if e.id < 6510 then all[#all + 1] = e end end
+		local id = 7000
+		for i, c in ipairs(list) do
+			local ent = 609 + i
+			stops[#stops + 1] = { id = "g" .. ent, entity = ent, x = c[1], y = c[2], name = "U" .. i, terminal = true, tramOnly = true }
+			local vertical = c[1] == 0
+			local ends = vertical and (c[2] > 100 and { 506, 504 } or { 501, 503 }) or (c[1] > 0 and { 503, 504 } or { 501, 506 })
+			local a = vertical and { c[1] - 100, c[2] } or { c[1], c[2] - 100 }
+			local b = vertical and { c[1] + 100, c[2] } or { c[1], c[2] + 100 }
+			local own = 6700 + i
+			local function leg(n0, n1, p, q)
+				local n = math.ceil(math.sqrt((q[1] - p[1]) ^ 2 + (q[2] - p[2]) ^ 2) / 100)
+				for j = 1, n do
+					id = id + 1
+					all[#all + 1] = st(id, j == 1 and n0 or id * 10, j == n and n1 or (id + 1) * 10, p[1] + (q[1] - p[1]) * (j - 1) / n,
+						p[2] + (q[2] - p[2]) * (j - 1) / n, p[1] + (q[1] - p[1]) * j / n, p[2] + (q[2] - p[2]) * j / n, RAIL)
+				end
+			end
+			leg(ends[1], own * 10, RING[ends[1]], a)
+			all[#all + 1] = st(own, own * 10, own * 10 + 1, a[1], a[2], b[1], b[2], { road = false, tram = true, track = "electric",
+				free = false, con = true })
+			leg(own * 10 + 1, ends[2], b, RING[ends[2]])
+			terms[#terms + 1] = { entity = ent, edge = own, t = 0.5 }
+		end
+		local m = open({ stops = stops, hubs = hubs })
+		local areas = R.readAreas({ x = 0, y = 100, radius = 400 }, hubs or {}, 200, nil, {}, stops)
+		local kept = {}
+		for _, e in ipairs(all) do
+			for j = 0, 20 do
+				if R.inAreas(areas, e.x0 + (e.x1 - e.x0) * j / 20, e.y0 + (e.y1 - e.y0) * j / 20) then kept[#kept + 1] = e; break end
+			end
+		end
+		m.snap.streetAreas = areas
+		setStreets(m, kept)
+		m.state.hub = { kind = "stop", id = "g601" }
+		truthy(model.doubleClick(m, "g" .. 609 + at)); model.join(m, "g602")
+		local g = planMod.group(m.state, m.state.current)
+		local by, keepLanes = { [601] = true, [602] = true }, fakeRead.readLanes
+		for i = 1, #list do by[609 + i] = true end
+		fakeRead.readLanes = function() return tramtown.laneRead(m.snap.streets, terms) end
+		local ok, err = pcall(withVanilla, m, terms, by, function()
+			model.prepareWays(m)
+			local info = model.routeInfo(m, g)
+			eq(info.noWayLegs, 0, what .. " stop " .. at .. ": legs with no way"); eq(notes(m, g), "", what .. " stop " .. at)
+			truthy(#info.ways > 0)
+		end, true)
+		fakeRead.readLanes = keepLanes
+		if not ok then error(err, 0) end
+	end
+end
+
+vtest("(b) the ways of the stops past the town: 500 m past the rim on all four sides, beside a hub candidate there, three by the rim and one 700 m past it", function()
+	farStops("four sides", { { 0, 1000 }, { 0, -800 }, { 900, 100 }, { -900, 100 } })
+	farStops("beside a hub", { { 0, 1000 } }, { { id = 640, x = 20, y = 1000, name = "Rail", kind = "rail", busReady = false } })
+	farStops("by the rim", { { 0, 660 }, { 0, -460 }, { -560, 100 }, { 1100, 100 } })
+end)
+
+vtest("(c) a tram-only stop on the street as the end, the first stop and a hubless line's first: +, + with the catenary and a build lay nothing on the street over it, no turn missing", function()
+	for _, place in ipairs({ "end", "start", "noHub" }) do
+		for _, only in ipairs({ "plus", "wire", "build" }) do
+			local what = place .. " " .. only
+			local groups = place == "end" and { 601, 610 } or place == "start" and { 610, 601, 602, 601 } or { 610, 602 }
+			local m = open({ stops = streetStops(), lines = { [900] = { groups = groups, veh = { bus = 0, tram = 1, other = 0 } } } })
+			alive[900] = true
+			trackAll(m)
+			add(m, st(6590, 591, 592, -50, 320, 150, 320), st(6591, 592, 593, 150, 320, 230, 320))
+			local g = assert(groupOfLine(m, 900))
+			laneRun(m, ALL, function()
+				model.prepareWays(m)
+				local jobs
+				if only == "build" then
+					model.join(m, place == "noHub" and "g601" or "g602")
+					model.prepareWays(m)
+					jobs = model.trackJobs(m)
+				else
+					jobs = model.trackJobs(m, nil, { gid = g.id, extrasOnly = true, wireLine = only == "wire" and 1 or nil })
+				end
+				eq(ids(jobs.lay), "", what)
+				for _, ex in pairs(jobs.extras) do eq(#ex.missingTurns, 0, what .. ": turns missing") end
+			end)
+			alive[900] = nil
+		end
+	end
+end)
+
+vtest("(d) a tram-only stop whose platforms do not read: the street over it is on no way, not in the list nor laid", function()
+	for _, place in ipairs({ "start", "mid" }) do
+		local m = open(); overpass(m)
+		truthy(model.doubleClick(m, "g610"))
+		model.join(m, "g601"); model.join(m, "g602")
+		local g = planMod.group(m.state, m.state.current)
+		if place == "start" then g.start, g.noHub = { group = 610, stop = "g610" }, nil else g.noHub = true end
+		laneRun(m, { [601] = true, [602] = true }, function()
+			model.prepareWays(m)
+			local out = "," .. lay(m) .. "," .. ids(model.track(m).groups[g.id].streets) .. ","
+			for _, d in ipairs(model.routeInfo(m, g).draw or {}) do out = out .. table.concat(d.edges or {}, ",") .. "," end
+			for _, id in ipairs({ 6590, 6597, 6598 }) do truthy(not out:find("," .. id .. ",", 1, true), place .. " " .. id .. ": " .. out) end
+			truthy(model.trackJobs(m).noWay > 0, "told as with no way")
+		end)
+	end
+end)
+
+vtest("(d') the hub not placed yet: no way over the street above, no warning, the number of streets to lay a dash; placed, the ring's four", function()
+	local m = open(); overpass(m)
+	m.state.stops[#m.state.stops + 1] = { id = "n1", x = -200, y = 100, name = "P", excluded = false, phys = false, existing = false, cap = 0 }
+	m.state.hub = { kind = "stop", id = "n1" }
+	truthy(model.doubleClick(m, "g610")); model.join(m, "g602")
+	local g = planMod.group(m.state, m.state.current)
+	laneRun(m, ALL, function()
+		model.prepareWays(m)
+		local info = model.routeInfo(m, g)
+		eq(info.waitLegs > 0, true); eq(info.noWayLegs, 0); eq(next(info.noRoad), nil); eq(info.hubNoRoad, false)
+		eq(notes(m, g), "")
+		local tg = model.track(m).groups[g.id]
+		eq(tg.waitHub, true)
+		for _, e in ipairs(tg.streets) do truthy(e.id < 6590, "the street above: " .. e.id) end
+		for _, d in ipairs(info.draw or {}) do
+			for _, id in ipairs(d.edges or {}) do truthy(id < 6590, "drawn over the street above") end
+		end
+		local tree = react.render(ui.Planner{ town = 1175, opened = { serial = 922, m = m } })
+		eq(#texts(tree, "BHP_SEC_TRACK_TOLAY"), 1)
+		eq(#find(tree, function(n) return n.tooltip == "BHP_SEC_TIP_TRACK_WAITHUB" or n.params and n.params.tooltip == "BHP_SEC_TIP_TRACK_WAITHUB" end) > 0, true)
+		local n1 = S(m, "n1"); n1.phys, n1.entity, n1.x, n1.y = true, 601, -100, 0
+		eq(lay(m), "6501,6502,6503,6506")
+	end)
+end)
+
+-- The base game's Underground Stop as the end, the middle and the first
+-- stop: new groups and lines there already, on BHP's way or not, with track
+-- on the ring or none, no depot, one on a street and one on a tram street
+-- to the ramp: never the street above
+vtest("(d) the Underground Stop used every way: no track on the street above it", function()
+	local T1, n = { bus = 0, tram = 1, other = 0 }, 0
+	for _, dep in ipairs({ "none", "road", "tramonly" }) do
+	for _, tracked in ipairs({ true, false }) do
+	for _, kind in ipairs({ "p2p", "loop1", "loop", "std", "marked" }) do
+	for _, place in ipairs({ "end", "middle", "start" }) do
+		local built = kind == "std" or kind == "marked"
+		local what = table.concat({ dep, tostring(tracked), kind, place }, " ")
+		local seq = place == "end" and { 601, 602, 610, 602 } or place == "middle" and { 601, 610, 602, 610 } or { 610, 601, 602, 601 }
+		local m = open({ stops = townStops(), lines = built and { [900] = { groups = seq, veh = T1 } } or {} })
+		alive[900] = built or nil
+		if tracked then trackAll(m) end
+		overpass(m)
+		if dep == "road" then
+			add(m, st(6595, 503, 595, 200, 0, 300, 0))
+			fakeDepots = { { id = 7700, x = 300, y = 0, nodes = { 595 }, all = { 595 }, net = {} } }
+		elseif dep == "tramonly" then
+			-- (591, the end of the street above, within 80 m of the depot)
+			add(m, st(6595, 511, 595, -100, 300, -150, 360, RAIL))
+			fakeDepots = { { id = 7700, x = -150, y = 360, nodes = { 595 }, all = { 595 }, net = {} } }
+		end
+		model.refreshDepots(m)
+		local g
+		if built then
+			g = assert(groupOfLine(m, 900))
+			if kind == "marked" then g.routeMark, g.tramMode, g.route.mode = true, "bhp", "bhp"; planMod.markRouteBuilt(g) end
+		else
+			m.state.hub = { kind = "stop", id = place == "start" and "g602" or "g601" }
+			truthy(model.doubleClick(m, "g610")); model.join(m, "g602")
+			g = planMod.group(m.state, m.state.current)
+			planMod.setKind(m.state, g.id, kind)
+			if place == "end" then g.order = { "g602", "g610" }
+			elseif place == "middle" then g.order = { "g610", "g602" }
+			else g.start, g.order = { group = 610, stop = "g610" }, { "g602" } end
+		end
+		laneRun(m, ALL, function()
+			local function check(only, name)
+				model.prepareWays(m)
+				local got = "," .. lay(m, only) .. ","
+				for _, e in ipairs(OVER) do truthy(not got:find("," .. e.id .. ",", 1, true), what .. " " .. name .. ": " .. got) end
+				n = n + 1
+			end
+			if built then
+				check({ gid = g.id, extrasOnly = true }, "+")
+				check({ gid = g.id, extrasOnly = true, wireLine = 1 }, "+ wire")
+				local o = g.order
+				g.order = { o[2], o[1], o[3] }
+			end
+			check(nil, "build")
+		end)
+		alive[900] = nil
+	end end end end
+	eq(n, 3 * 2 * 3 * (3 + 2 * 3))
+end)
+
+vtest("(f) a tram-only stop off the streets as the first stop: no hub off the roads when its legs have ways; with no way it is told", function()
+	local stops = townStops(); stops[3].y = 700
+	local m = open({ stops = stops })
+	truthy(model.doubleClick(m, "g610")); model.join(m, "g602")
+	local g = planMod.group(m.state, m.state.current)
+	g.start = { group = 610, stop = "g610" }
+	laneRun(m, ALL, function()
+		eq(notes(m, g), "", "before the ways are worked out")
+		model.prepareWays(m)
+		eq(model.routeInfo(m, g).noWayLegs, 0); eq(notes(m, g), "")
+	end)
+	-- its ramps gone: no way
+	m = open({ stops = stops })
+	truthy(model.doubleClick(m, "g610")); model.join(m, "g602")
+	g = planMod.group(m.state, m.state.current)
+	g.start = { group = 610, stop = "g610" }
+	local left = {}
+	for _, e in ipairs(m.snap.streets) do if e.id ~= 6511 and e.id ~= 6512 then left[#left + 1] = e end end
+	setStreets(m, left)
+	laneRun(m, ALL, function()
+		model.prepareWays(m)
+		truthy(model.routeInfo(m, g).noWayLegs > 0)
+		truthy(notes(m, g):find("BHP_HUB_NOROAD", 1, true), notes(m, g))
+	end)
+end)
+
+-- The way from a depot at (300, 0) to the line 900 A - B of the ring (or a
+-- group not built yet, opts.new), opts: ring (the track on the ring's
+-- streets; "none"), streets (added), nodes (the depot's), depots, wire (the
+-- consist needs the catenary), path (read.tramPath's answer), track (the
+-- streets where read.trackNodes finds some). Returns the streets to lay for
+-- the depot, model.track's record of the group, the jobs.
+local function depotRun(opts)
+	local m = open({ lines = opts.new and {} or { [900] = { groups = { 601, 602 }, veh = { bus = 0, tram = 1, other = 0 } } } })
+	alive[900] = not opts.new or nil
+	if opts.ring ~= "none" then trackAll(m, opts.ring) end
+	add(m, realUnpack(opts.streets or {}, 1, #(opts.streets or {})))
+	fakeDepots = opts.depots or { { id = 7700, x = 300, y = 0, nodes = opts.nodes or { 595 }, all = opts.nodes or { 595 },
+		net = { { entity = 7700, index = 0 } } } }
+	model.refreshDepots(m)
+	local g
+	if opts.new then
+		m.state.hub = { kind = "stop", id = "g601" }
+		truthy(model.doubleClick(m, "g602"))
+		g = planMod.group(m.state, m.state.current)
+		planMod.setMode(m.state, g.id, "tram")
+	else
+		g = assert(groupOfLine(m, 900))
+	end
+	fakeTramPath = opts.path
+	-- the lanes' nodes of a street with track at a junction, by its id
+	fakeRead.trackNodes = function(at, wire)
+		local out = {}
+		for _, a in ipairs(at) do out[#out + 1] = { entity = a.node, index = a.edge, wire = wire } end
+		return out
+	end
+	local keepWire = model.consistWire
+	if opts.wire then model.consistWire = function() return true end end
+	local out = {}
+	local ok, err = pcall(laneRun, m, ALL, function()
+		fakeTramPathCalls = {}
+		model.prepareWays(m)
+		out.calls = fakeTramPathCalls
+		out.tg = model.track(m).groups[g.id]
+		local jobs = model.trackJobs(m, nil, not opts.new and { gid = g.id, extrasOnly = true, wireLine = opts.wireLine } or nil)
+		out.lay, out.ex, out.want = ids(jobs.lay), jobs.extras[g.id], jobs.want
+		out.m, out.g = m, g
+	end)
+	model.consistWire = keepWire
+	alive[900] = nil
+	if not ok then error(err, 0) end
+	return out
+end
+local function rail(id, n0, n1, x0, y0, x1, y1, more)
+	local e = st(id, n0, n1, x0, y0, x1, y1, RAIL)
+	for k, v in pairs(more or {}) do e[k] = v end
+	return e
+end
+-- the depot's exit, 60 m of tram street to 597; the short street with no
+-- track 597 - 503 and the way round with track 597 - 598 - 504
+local EXIT = rail(6595, 595, 597, 300, 0, 260, 0)
+local SHORT = st(6596, 597, 503, 260, 0, 200, 0)
+
+vtest("(e) a depot whose exit is a tram street, then streets with no track: only those are laid, for a line and a new group", function()
+	local far = st(6599, 598, 597, 260, 100, 260, 0)
+	local o = depotRun({ streets = { rail(6595, 595, 598, 300, 0, 260, 100), far, SHORT } })
+	eq(o.lay, "6596,6599"); eq(o.ex.depot.by, "lay"); eq(o.tg.depot.by, "lay"); eq(ids(o.tg.depot.edges), "6596,6599")
+	o = depotRun({ new = true, ring = "none", streets = { rail(6595, 595, 598, 300, 0, 260, 100), far, SHORT } })
+	truthy(o.lay:find("6596", 1, true) and o.lay:find("6599", 1, true), o.lay); truthy(not o.lay:find("6595", 1, true), o.lay)
+end)
+
+vtest("(e) a depot that reaches the line on track already lays nothing on a shorter street without: the way round on a street, on tram streets, and the short one a tram street", function()
+	local function round(more)
+		return st(6581, 597, 598, 260, 0, 400, 100, more), st(6582, 598, 504, 400, 100, 200, 200, more)
+	end
+	local a, b = round({ track = "electric", tram = true })
+	local o = depotRun({ streets = { EXIT, SHORT, a, b } })
+	eq(o.lay, "", "the way round on a street with track"); eq(o.tg.depot.by, "track"); truthy(not o.ex.depotNoWay)
+	a, b = round(RAIL)
+	o = depotRun({ streets = { EXIT, SHORT, a, b } })
+	-- (SHORT is a dead end of the streets here, where the trams turn: laid
+	-- for that, not for the depot)
+	eq(ids(o.ex.depot.edges), "", "the way round on tram streets"); eq(o.tg.depot.by, "track")
+	o = depotRun({ streets = { EXIT, rail(6596, 597, 503, 260, 0, 200, 0), st(6581, 597, 504, 260, 0, 200, 200) } })
+	eq(o.lay, "", "the short one a tram street"); eq(o.tg.depot.by, "track")
+	-- a street with track goes to the line, but the lines' own streets have
+	-- none yet: only those get it
+	a, b = round(RAIL)
+	o = depotRun({ new = true, ring = "none", streets = { EXIT, SHORT, a, b } })
+	eq(ids(o.ex.depot.edges), ""); truthy(o.lay:find("6502", 1, true), o.lay)
+end)
+
+vtest("(e) a depot that reaches the line through a station, by the game's search to the line's stops and to the track at its streets: nothing laid; a line's streets without track too", function()
+	-- 597 is one end of the station, 598 the other: no street between
+	local after = rail(6583, 598, 503, 230, 40, 200, 0)
+	local dead = st(6581, 597, 504, 260, 0, 200, 200)
+	for _, new in ipairs({ false, true }) do
+		local what = new and "a new group with no track" or "a line"
+		-- the game finds the track that meets the line's street at 503, no
+		-- platform: no track passes them in the new group
+		local function path(_, to)
+			for _, n in ipairs(to) do if n.entity == 503 and n.index == 6583 then return true end end
+			return false
+		end
+		local o = depotRun({ new = new, ring = new and "none" or nil, streets = { EXIT, dead, after }, path = path })
+		eq(o.tg.depot.by, "path", what); eq(#o.tg.depot.edges, 0, what); eq(o.ex.depot.id, 7700)
+		truthy(not o.lay:find("6581", 1, true), what .. ": " .. o.lay)
+		if not new then eq(o.lay, "") end
+		-- what it was asked: from the depot's nodes, to the stops' platforms
+		-- and the track at the line's streets
+		local seen = {}
+		eq(o.calls[1].from[1].entity, 7700)
+		for _, c in ipairs(o.calls) do
+			truthy(#c.to <= 32); eq(c.wire, false)
+			for _, n in ipairs(c.to) do seen[n.entity .. ":" .. n.index] = true end
+		end
+		truthy(seen["601:0"] and seen["602:1"], what .. ": the platforms"); truthy(seen["503:6583"], what .. ": the track at the street")
+		-- without the game's answer the street would be laid on
+		o = depotRun({ new = new, ring = new and "none" or nil, streets = { EXIT, dead, after } })
+		truthy(o.lay:find("6581", 1, true), what .. " not reached: " .. o.lay)
+	end
+end)
+
+vtest("(e) a depot joined to no street of the lines: nothing laid, a street passing beside it neither; buying says no tram depot", function()
+	local beside = st(6596, 596, 504, 310, 30, 200, 200)
+	local o = depotRun({ streets = { EXIT, beside } })
+	eq(o.lay, ""); eq(o.ex.depotNoWay, true); eq(o.tg.depotNoWay, true); eq(o.tg.depot, nil)
+	-- a depot whose streets are none of those read: beside it, as before
+	o = depotRun({ nodes = { "nowhere" }, streets = { beside } })
+	eq(o.lay, "6596"); eq(o.tg.depot.by, "lay")
+end)
+
+vtest("(e) reached without the catenary: a line in the years of it gets the wires on the streets; a tram street without them a consist that needs them cannot take", function()
+	local plain = { track = "plain", tram = true }
+	local o = depotRun({ ring = "electric", wireLine = 1, streets = { st(6595, 595, 503, 300, 0, 200, 0, plain) } })
+	eq(o.want, "electric", "the year's track"); eq(o.tg.depot.by, "track"); eq(o.lay, "6595", "the catenary only")
+	-- a consist that needs it: the tram street without
+	o = depotRun({ wire = true, streets = { rail(6595, 595, 503, 300, 0, 200, 0, { track = "plain" }) } })
+	eq(o.lay, ""); eq(o.ex.depotNoWay, true)
+	for _, c in ipairs(o.calls) do eq(c.wire, true, "asked with the catenary") end
+	-- one that does not takes it
+	o = depotRun({ streets = { rail(6595, 595, 503, 300, 0, 200, 0, { track = "plain" }) } })
+	eq(o.lay, ""); eq(o.tg.depot.by, "track")
+end)
+
+vtest("(e) two depots, one reaching the line on track, the other nearer by streets without: nothing laid; an exit of a street and a tram street", function()
+	local near = st(6596, 594, 503, 220, 0, 200, 0)
+	local o = depotRun({ streets = { near, rail(6595, 595, 504, 400, 200, 200, 200) }, depots = {
+		{ id = 7701, x = 220, y = 0, nodes = { 594 }, all = { 594 }, net = {} },
+		{ id = 7700, x = 400, y = 200, nodes = { 595 }, all = { 595 }, net = {} } } })
+	-- (the dead end is where the trams turn: laid for that, not the depot)
+	eq(ids(o.ex.depot.edges), ""); eq(o.tg.depot.id, 7700); eq(o.tg.depot.by, "track")
+	-- both exits, the short one the street, for a line and a new group
+	for _, new in ipairs({ false, true }) do
+		for _, through in ipairs({ false, true }) do
+			local what = tostring(new) .. " " .. tostring(through)
+			o = depotRun({ new = new, ring = new and "none" or nil, nodes = { 595, 594 },
+				streets = { st(6596, 594, 503, 290, 0, 200, 0), rail(6595, 595, 597, 300, 0, 300, 100),
+					not through and rail(6583, 597, 504, 300, 100, 200, 200) or rail(6583, 598, 504, 250, 150, 200, 200) },
+				path = through and function(_, to)
+					for _, n in ipairs(to) do if n.index == 6583 then return true end end
+					return false
+				end or nil })
+			eq(ids(o.ex.depot.edges), "", what)
+			eq(o.tg.depot.by, through and "path" or "track", what)
+		end
+	end
+end)
+
+vtest("(e) the game's answer is asked again when the streets were read again, the same or not, and only then", function()
+	local o = depotRun({ streets = { EXIT, SHORT } })
+	local m, g = o.m, o.g
+	eq(o.tg.depot.by, "lay"); alive[900] = true
+	laneRun(m, ALL, function()
+		model.prepareWays(m)
+		fakeTramPathCalls = {}
+		eq(model.prepareWays(m), false); eq(#fakeTramPathCalls, 0, "asked again for nothing")
+		-- a station built meanwhile: no street's fields tell of it
+		fakeTramPath = function() return true end
+		model.reloadStreets(m, "e2e", true)
+		eq(model.prepareWays(m), true, "the answer changed")
+		eq(model.track(m).groups[g.id].depot.by, "path")
+		-- it cannot be asked: the streets read tell, no error
+		fakeRead.trackNodes = function() error("no nodes") end
+		model.reloadStreets(m, "e2e", true)
+		truthy(pcall(model.prepareWays, m))
+		truthy(model.track(m).groups[g.id].depot)
+	end)
+end)
+
+vtest("(e) reached through a station only, another consist chosen: the card's streets to lay follow the new answer though it is the same; asked for the depot, the drawing or not", function()
+	local after = rail(6583, 598, 503, 230, 40, 200, 0)
+	local o = depotRun({ streets = { EXIT, st(6581, 597, 504, 260, 0, 200, 200), after }, path = function() return true end })
+	local m, g = o.m, o.g
+	eq(o.tg.depot.by, "path"); alive[900] = true
+	fakeTramPath = function() return true end
+	fakeRead.trackNodes = function() return {} end
+	local keep = model.consistWire
+	local ok, err = pcall(laneRun, m, ALL, function()
+		model.prepareWays(m)
+		for _, wire in ipairs({ true, false, true }) do
+			model.consistWire = function() return wire end
+			model.track(m) -- drawn before it is asked again
+			eq(model.prepareWays(m), true, "the answer is of another track")
+			local tg = model.track(m).groups[g.id]
+			eq(tg.depot.by, "path", tostring(wire)); eq(ids(tg.depot.edges), "")
+			truthy(not has(tg.extra, 6581), "a street the build does not lay")
+			eq(lay(m, { gid = g.id, extrasOnly = true }), "", tostring(wire))
+			eq(model.prepareWays(m), false, "drawn again for nothing")
+		end
+	end)
+	model.consistWire = keep
+	if not ok then error(err, 0) end
+end)
+
+vtest("(e) the 2 s read tells a redraw when only the depot's answer changed, and none when it did not", function()
+	local o = depotRun({ streets = { EXIT, SHORT } })
+	local m = o.m; alive[900] = true
+	fakeRead.trackNodes = function() return {} end
+	laneRun(m, ALL, function()
+		model.refreshLive(m)
+		local before = model.refreshLive(m)
+		eq(model.refreshLive(m), before)
+		fakeTramPath = function() return true end
+		m.depotAskStale = true
+		local after = model.refreshLive(m)
+		truthy(after ~= before, "no redraw for the new answer")
+		eq(model.refreshLive(m), after)
+	end)
+end)
+
+vtest("(e) a depot whose own streets are not among those read, reached by the game's search on track without the catenary: the catenary on that way as before, no new track", function()
+	local plain = { track = "plain", tram = true }
+	local function yes() return true end
+	local road = st(6595, 595, 503, 290, 0, 200, 0, plain)
+	local o = depotRun({ new = true, ring = "plain", nodes = { "nowhere" }, streets = { road }, path = yes })
+	eq(o.want, "electric"); eq(o.ex.depot.by, "path"); eq(ids(o.ex.depot.edges), "6595"); truthy(o.lay:find("6595", 1, true), o.lay)
+	o = depotRun({ wireLine = 1, ring = "electric", nodes = { "nowhere" }, streets = { st(6595, 595, 503, 290, 0, 200, 0, plain) }, path = yes })
+	eq(o.lay, "6595", "a line there already")
+	-- the street beside it without track: none laid
+	o = depotRun({ new = true, ring = "plain", nodes = { "nowhere" }, streets = { st(6595, 595, 503, 290, 0, 200, 0) }, path = yes })
+	eq(o.ex.depot.by, "path"); eq(ids(o.ex.depot.edges), "")
+end)
+
+vtest("(e) the game is not asked where the track of the streets read reaches the line; asked where it does not", function()
+	local on = { track = "electric", tram = true }
+	local function calls() local n = #fakeTramPathCalls; return n end
+	for _, c in ipairs({ { "its street", { st(6595, 595, 503, 300, 0, 200, 0, on) }, 0 },
+		{ "a tram street", { rail(6595, 595, 503, 300, 0, 200, 0) }, 0 },
+		{ "a way round", { EXIT, SHORT, st(6581, 597, 598, 260, 0, 400, 100, on), st(6582, 598, 504, 400, 100, 200, 200, on) }, 0 },
+		{ "no track", { EXIT, SHORT }, 1 } }) do
+		local o = depotRun({ streets = c[2], path = c[3] == 0 and function() error("asked") end or nil })
+		eq(calls() > 0, c[3] > 0, c[1]); eq(#o.calls > 0, c[3] > 0, c[1] .. ", for the drawing")
+		eq(o.tg.depot.by, c[3] == 0 and "track" or "lay", c[1])
+	end
+end)
+
+vtest("(e) + on a line no depot reaches: nothing laid, nothing bought, the message says no tram depot", function()
+	local o = depotRun({ streets = { EXIT, st(6596, 596, 504, 310, 30, 200, 200) } })
+	local m, g = o.m, o.g; alive[900] = true
+	lineVehicles[900] = {}
+	local keep = { build.buyConsist, build.layAll, api.engine.util.vehicle }
+	local B = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_build.lua"))()
+	local asked, laid = 0, nil
+	build.buyConsist = B.buyConsist
+	build.layAll = function(jobs, _, done)
+		laid = ids(jobs().lay)
+		done({ want = "electric", total = 0, laid = 0, failed = {}, cost = 0, noWay = 0 })
+	end
+	api.engine.util.vehicle = { findBestDepotForLine = function() asked = asked + 1; return -1 end }
+	local ok, err = pcall(laneRun, m, ALL, function()
+		model.prepareWays(m)
+		eq(model.track(m).groups[g.id].depotNoWay, true)
+		model.refreshLive(m)
+		truthy(model.addConsist(m, build, g.id, 1, function() end), "+ is grey")
+		truthy(laid == nil or laid == "", "laid " .. tostring(laid))
+		eq(m.message, "BHP_WHY_TRAMNODEPOT"); eq(#m.lastBuy.items, 1)
+	end)
+	build.buyConsist, build.layAll, api.engine.util.vehicle = keep[1], keep[2], keep[3]
+	lineVehicles[900] = nil
+	if not ok then error(err, 0) end
+end)
+
+vtest("the record: a circle left out, the depot's answer at a build, a street whose lanes do not read: one line each, not again for the same", function()
+	local logs, keep = {}, fakeRead.log
+	fakeRead.log = function(key, msg, level, data) logs[#logs + 1] = { key = key, msg = msg, level = level, data = data } end
+	local ok, err = pcall(function()
+		local o = depotRun({ streets = { EXIT, SHORT } })
+		local function depotLines()
+			local out = {}
+			for _, l in ipairs(logs) do if tostring(l.key):find("^depotway") then out[#out + 1] = l end end
+			return out
+		end
+		local d = depotLines()
+		eq(#d, 1); eq(d[1].level, "info"); eq(d[1].data.by, "lay"); eq(d[1].data.depot, 7700); truthy(d[1].data.asks >= 1)
+		alive[900] = true
+		laneRun(o.m, ALL, function()
+			model.prepareWays(o.m); model.track(o.m)
+			lay(o.m, { gid = o.g.id, extrasOnly = true })
+		end)
+		eq(#depotLines(), 1, "the same answer again")
+	end)
+	fakeRead.log = keep
+	if not ok then error(err, 0) end
+	-- the real reads
+	local real = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
+	logs = {}
+	real.log = function(key, msg, level, data) logs[#logs + 1] = { key = key, msg = msg, level = level, data = data } end
+	real.streets = function() return {} end
+	local list = { { entity = 1, x = 0, y = 1500, tramOnly = true }, { entity = 2, x = 0, y = -1500, tramOnly = true } }
+	for _ = 1, 3 do real.townStreets({ x = 0, y = 0, radius = 400 }, {}, {}, list) end
+	eq(#logs, 1, "circles left out"); eq(logs[1].level, "info", "the limit as set, no failure"); eq(logs[1].data.stops[1], 1)
+	real.townStreets({ x = 0, y = 0, radius = 400 }, {}, {}, { list[1] })
+	eq(#logs, 1, "none left out")
+	logs = {}
+	local keepE, keepC, keepG = api.type.enum, api.type.ComponentType, api.engine.getComponent
+	api.type.enum, api.type.ComponentType = { TransportMode = { TRAM = 5, ELECTRIC_TRAM = 6 } }, { TRANSPORT_NETWORK = 9 }
+	api.engine.getComponent = function() return { edges = 5 } end
+	local okT, errT = pcall(function()
+		eq(#real.trackNodes({ { edge = 1, node = 2 }, { edge = 3, node = 4 } }), 0)
+		eq(#logs, 1, "one line a read"); eq(logs[1].data.n, 2); eq(logs[1].level, "warn")
+	end)
+	api.type.enum, api.type.ComponentType, api.engine.getComponent = keepE, keepC, keepG
+	if not okT then error(errT, 0) end
+end)
+
+vtest("the real read.tramPath and read.trackNodes: the mode with and without the catenary; the lanes' nodes at the junction asked for", function()
+	local real = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
+	local keep = { api.type.enum, api.type.ComponentType, api.engine.getComponent }
+	local n1, n2, n3 = { entity = 503, index = 0 }, { entity = 503, index = 1 }, { entity = 504, index = 0 }
+	api.type.enum = { TransportMode = { TRAM = 5, ELECTRIC_TRAM = 6 } }
+	api.type.ComponentType = { TRANSPORT_NETWORK = 9 }
+	api.engine.getComponent = function(e, t)
+		if t ~= 9 or e ~= 6583 then return nil end
+		return { edges = { { transportModes = { [5] = true, [6] = false }, conns = { n1, n3 } },
+			{ transportModes = { [5] = true, [6] = true }, conns = { n3, n2 } },
+			{ transportModes = { [2] = true }, conns = { { entity = 503, index = 7 } } }, { conns = { n1 } } } }
+	end
+	local ok, err = pcall(function()
+		local got = real.trackNodes({ { edge = 6583, node = 503 }, { edge = 6583, node = 503 }, { edge = 1, node = 503 }, {} })
+		eq(#got, 2, "each once"); eq(got[1], n1); eq(got[2], n2)
+		got = real.trackNodes({ { edge = 6583, node = 503 } }, true)
+		eq(#got, 1); eq(got[1], n2)
+		eq(#real.trackNodes(nil), 0); eq(#real.trackNodes({}), 0); eq(#real.trackNodes(io.stdout), 0)
+	end)
+	api.type.enum, api.type.ComponentType, api.engine.getComponent = keep[1], keep[2], keep[3]
+	if not ok then error(err, 0) end
+end)
+
+-- Read as the probe gets them, from the ext's commands: the state answers
+-- only with the fields e2e_proto names, not all the window wrote
+vtest("the probe's state, paths and track commands tell the circles read, the stops too far and how the depot's way was found", function()
+	local keep = bridge.planner
+	freshBridge()
+	local ext = loadExt()
+	local over = { exists = function(e) return e == 1175 or alive[e] == true end,
+		component = function(e, kind) if kind == "TOWN" and e == 1175 then return {} end return nil end }
+	local function ask(m, name, args)
+		bridge.planner = { town = 1175, m = m }
+		local r, err = call(ext, name, args, over)
+		return assert(r, tostring(err))
+	end
+	local function groupOf(answer, gid)
+		for _, g in ipairs(answer.groups) do if g.id == gid then return g end end
+	end
+	local ok, err = pcall(function()
+		for _, c in ipairs({ { 1000, 2, nil }, { 1600, 1, "g610" } }) do
+			local m, gid = farTown(c[1])
+			laneRun(m, ALL, function()
+				model.prepareWays(m)
+				local s0 = ask(m, "state", { town = 1175 })
+				local areas = assert(s0.map.readAreas, "no circles in the state")
+				eq(#areas, c[2]); eq(areas[1].r, 600); eq(areas[1].stop, nil)
+				if c[2] == 2 then eq(areas[2].stop, 610); eq(areas[2].r, 500) end
+				local path = assert(groupOf(s0, gid).path)
+				eq(#assert(path.tooFar, "no tooFar in the state"), c[3] and 1 or 0); eq(path.tooFar[1], c[3])
+				local pg = assert(groupOf(ask(m, "paths", { group = gid }), gid), "the group in paths")
+				eq(#assert(pg.tooFar, "no tooFar in paths"), c[3] and 1 or 0); eq(pg.tooFar[1], c[3])
+			end)
+		end
+		local o = depotRun({ streets = { EXIT, SHORT } })
+		local tg = ask(o.m, "track", {}).groups[tostring(o.g.id)]
+		eq(tg.depot.by, "lay"); eq(tg.waitHub, nil)
+		-- the hub still to place
+		local m = open()
+		m.state.stops[#m.state.stops + 1] = { id = "n1", x = -200, y = 100, name = "P", excluded = false, phys = false,
+			existing = false, cap = 0 }
+		m.state.hub = { kind = "stop", id = "n1" }
+		truthy(model.doubleClick(m, "g610")); model.join(m, "g602")
+		laneRun(m, ALL, function()
+			model.prepareWays(m)
+			eq(ask(m, "track", {}).groups[tostring(m.state.current)].waitHub, true, "waitHub in the track command")
+		end)
+		-- (the state has the track's numbers only)
+		local s0 = ask(o.m, "state", { town = 1175 })
+		eq(type(s0.track.lay), "number"); eq(s0.track.groups, nil)
+	end)
+	bridge.planner = keep
+	if not ok then error(err, 0) end
+end)
+
+vtest("every language has the texts of a stop too far and of the hub still to place", function()
+	local n = 0
+	for lang, list in pairs(readStrings()) do
+		n = n + 1
+		truthy(tostring(list.BHP_STOP_TOOFAR):find("{stop}", 1, true), lang)
+		truthy(type(list.BHP_SEC_TIP_TRACK_WAITHUB) == "string" and list.BHP_SEC_TIP_TRACK_WAITHUB ~= "", lang)
+	end
+	eq(n, 13)
 end)
 
 utest("(k) every language has the new texts, with the stop's and the group's names", function()

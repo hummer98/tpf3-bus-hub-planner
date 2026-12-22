@@ -351,7 +351,10 @@ snapshotOf = function()
 			end
 			for id in pairs(info.noRoad) do noRoad[#noRoad + 1] = id end
 			table.sort(noRoad)
-			paths[tostring(g.id)] = { legs = #info.draw, roadLegs = roadLegs, points = points, noRoad = noRoad,
+			local tooFar = {}
+			for id in pairs(info.tooFar or {}) do tooFar[#tooFar + 1] = id end
+			table.sort(tooFar)
+			paths[tostring(g.id)] = { legs = #info.draw, roadLegs = roadLegs, points = points, noRoad = noRoad, tooFar = tooFar,
 				hubNoRoad = info.hubNoRoad, hubOff = info.hubOff, length = math.floor((info.lengths[1] or 0) + 0.5) }
 		end
 		routes[tostring(g.id)] = ids
@@ -459,7 +462,10 @@ snapshotOf = function()
 			groups[tostring(gid)] = { lay = c.lay, laid = c.laid, noWay = c.noWay, short = short, cut = cutIds,
 				noRoute = noRoute, noWire = bt and streets(bt.noWire) or nil,
 				extra = streets(c.extra), extraLaid = c.extraLaid,
-				depot = c.depot and { id = c.depot.id, d = c.depot.d, edges = c.depot.edges } or nil,
+				-- by: how the way was found (model.depotWay: "path", "track",
+				-- "lay"); waitHub: a leg waits for the hub to be placed
+				depot = c.depot and { id = c.depot.id, d = c.depot.d, edges = c.depot.edges, by = c.depot.by } or nil,
+				waitHub = c.waitHub,
 				noDepot = c.noDepot or nil, depotNoWay = c.depotNoWay or nil, turns = turns, noTurn = noTurn, missing = missing,
 				-- why the ways out of its ends could not be looked for (the
 				-- lanes not read: no end is warned of then)
@@ -611,7 +617,14 @@ snapshotOf = function()
 	-- them in the view and its margin, those drawn and those past the cap;
 	-- buildMs: working the lines out when the streets were read
 	local rd = ms.roads
-	local map = { kind = ms.kind, ms = ms.ms, series = ms.series, flowSeries = ms.flowSeries, full = ms.full,
+	-- the circles whose streets were read, the town's first (roads.
+	-- readAreas): what each past it was read for (hub, depot, stop: a
+	-- tram-only stop's station group) and its radius
+	local readAreas = {}
+	for i, a in ipairs(m.snap and m.snap.streetAreas or {}) do
+		readAreas[i] = { r = a.r, hub = a.hub, depot = a.depot, stop = a.stop }
+	end
+	local map = { readAreas = readAreas, kind = ms.kind, ms = ms.ms, series = ms.series, flowSeries = ms.flowSeries, full = ms.full,
 		roads = rd and { cap = rd.cap, lines = rd.lines, pieces = rd.pieces, drawn = rd.drawn, dropped = rd.dropped,
 			buildMs = m.roadsMs } or nil,
 		draws = ms.draws, mode = ms.mode,

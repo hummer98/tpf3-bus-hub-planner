@@ -3571,7 +3571,11 @@ local function build()
 		else
 			-- the streets to the depot and to turn back count with the lines'
 			local n = tg and (tg.lay + #(tg.extra or {})) or 0
-			if n > 0 then
+			if tg and tg.waitHub then
+				-- (a leg to the hub still to place: its streets, and so how
+				-- many there are, are known once it is)
+				out[#out + 1] = { T("BHP_SEC_TRACK_TOLAY", { n = section.NO_VALUE }), T("BHP_SEC_TIP_TRACK_WAITHUB") }
+			elseif n > 0 then
 				out[#out + 1] = { T("BHP_SEC_TRACK_TOLAY", { n = n }), T("BHP_SEC_TIP_TRACK_TOLAY") }
 			end
 			nf = #model.trackFailed(m, g.id)

@@ -5868,6 +5868,75 @@ test("regression BHP-22: readAreas adds a circle round a hub off the town's circ
 	eq(#roads.readAreas(NEWENT, { {}, { x = "a", y = 1 }, { x = 0 / 0, y = 0 }, 5, userdata() }), 1)
 end)
 
+-- a town of radius 400 at (0, 0), read 600 m round its centre
+local STOP_TOWN = { x = 0, y = 0, radius = 400 }
+local function stopCircles(stops, hubs, depots, shape)
+	local out = {}
+	for _, a in ipairs(roads.readAreas(shape or STOP_TOWN, hubs or {}, 200, nil, depots or {}, stops)) do
+		if a.stop then out[#out + 1] = a end
+	end
+	return out
+end
+local function tramStop(id, x, y) return { entity = id, x = x, y = y, tramOnly = true } end
+
+test("spec 11.76: readAreas adds a circle reaching into the town's for a tram-only stop past its read, up to 900 m past it", function()
+	for _, c in ipairs({ { 350 }, { 450 }, { 499 }, { 550, 300 }, { 700, 300 }, { 1000, 500 }, { 1500, 1000 }, { 1501 } }) do
+		local got = stopCircles({ tramStop(610, 0, c[1]) })
+		eq(#got, c[2] and 1 or 0, c[1] .. " m: circles")
+		if c[2] then
+			eq(got[1].stop, 610); eq(got[1].y, c[1]); near(got[1].r, c[2])
+		end
+	end
+	-- a stop buses use too, none, junk: the town's circle alone, as before
+	local all = roads.readAreas(STOP_TOWN, {}, 200, nil, {}, { { entity = 1, x = 0, y = 900 } })
+	eq(#all, 1)
+	for _, bad in ipairs({ {}, { {} }, { { tramOnly = true } }, { { tramOnly = true, x = 0 / 0, y = 1 } },
+		{ { tramOnly = true, x = "a", y = 1 } }, { 5, userdata() } }) do
+		eq(#stopCircles(bad), 0)
+	end
+	eq(#stopCircles(nil), 0); eq(#stopCircles(userdata()), 0)
+	eq(#roads.readAreas(nil, {}, 200, nil, {}, { tramStop(1, 0, 900) }), 0)
+end)
+
+test("spec 11.76: the farthest stop's circle takes in the nearer ones the same way; those of other sides and beside a hub's circle get their own", function()
+	local function read(stops, hubs)
+		local all = roads.readAreas(STOP_TOWN, hubs or {}, 200, nil, {}, stops)
+		for _, s in ipairs(stops) do truthy(roads.pointRead(all, s.x, s.y), "stop " .. s.entity .. " not read") end
+	end
+	-- three the same way: one
+	local list = { tramStop(1, 0, 620), tramStop(2, 0, 800), tramStop(3, 30, 1000) }
+	local got = stopCircles(list)
+	eq(#got, 1); eq(got[1].stop, 3); read(list)
+	-- three by the rim, one 700 m past it another way
+	list = { tramStop(1, 0, 560), tramStop(2, -560, 0), tramStop(3, 0, -560), tramStop(4, 1300, 0) }
+	read(list)
+	eq(stopCircles(list)[1].stop, 4, "the farthest first")
+	-- 500 m past the rim on every side: all four
+	list = { tramStop(1, 0, 1100), tramStop(2, 0, -1100), tramStop(3, 1100, 0), tramStop(4, -1100, 0) }
+	eq(#stopCircles(list), 4); read(list)
+	-- beside a hub candidate 500 m past the rim: the hub's own circle does
+	-- not reach the town, so it does not do for the stop
+	list = { tramStop(1, 0, 1100) }
+	got = stopCircles(list, { { id = 9, x = 20, y = 1100 } })
+	eq(#got, 1); near(got[1].r, 600); read(list, { { id = 9, x = 20, y = 1100 } })
+end)
+
+test("spec 11.76: past the area all the stops' circles may read the largest goes, the nearer stops keep theirs", function()
+	-- two 900 m past the rim, on both sides: 2 x 3.14 km2, over 6
+	local list = { tramStop(1, 0, 1500), tramStop(2, 0, -1500), tramStop(3, 0, 700) }
+	local got = stopCircles(list)
+	eq(#got, 2); eq(got[1].stop, 2, "one of the two stays")
+	eq(got[2].stop, 3, "the near one the lost circle took in gets its own")
+	local all = roads.readAreas(STOP_TOWN, {}, 200, nil, {}, list)
+	eq(roads.pointRead(all, 0, 1500), false); eq(roads.pointRead(all, 0, 700), true); eq(roads.pointRead(all, 0, -1500), true)
+	local sum = 0
+	for _, a in ipairs(got) do sum = sum + math.pi * a.r * a.r end
+	truthy(sum <= roads.STOP_AREA_MAX)
+	-- a circle that does not reach the town's says nothing
+	eq(roads.pointRead({ { x = 0, y = 0, r = 600 }, { x = 0, y = 1100, r = 300, hub = 9 } }, 0, 1100), false)
+	eq(roads.pointRead(nil, 0, 0), true); eq(roads.pointRead({}, 0, 0), true); eq(roads.pointRead(all, nil, 0), false)
+end)
+
 test("regression BHP-22: inAreas is inside any circle; nil, empty and NaN are outside", function()
 	local a = roads.readAreas(NEWENT, { NEWENT_HUB }, 200)
 	truthy(roads.inAreas(a, -784, 2088))

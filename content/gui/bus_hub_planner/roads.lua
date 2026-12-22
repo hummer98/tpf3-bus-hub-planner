@@ -57,6 +57,86 @@ roads.HUB_READ = roads.SNAP_HUB + 100
 -- 50 m into the town's read [推測: a depot's own street and the next town
 -- street piece are within it].
 roads.DEPOT_READ = 150
+-- A stop only trams stop at past the town's read (roads.tramStopAreas): the
+-- streets STOP_MARGIN round it must be read for its ways to be found, and
+-- those between it and the town, so its circle reaches STOP_MARGIN into the
+-- town's; STOP_READ_MIN: no smaller than a hub's. One more than
+-- STOP_PAST_MAX past the town's read gets none (a circle over 1000 m), and
+-- all of them together read no more than STOP_AREA_MAX m2: each circle's
+-- streets are read again at each reloadStreets [仮: not measured yet].
+roads.STOP_MARGIN = 100
+roads.STOP_READ_MIN = 300
+roads.STOP_PAST_MAX = 900
+roads.STOP_AREA_MAX = 6e6
+
+local function apart(a, b) return math.sqrt((a.x - b.x) ^ 2 + (a.y - b.y) ^ 2) end
+
+-- Whether circle a reaches the town's (areas[1]) by STOP_MARGIN: only then
+-- do its streets lead on into the town's.
+local function joinsTown(town, a)
+	return apart(town, a) - town.r + roads.STOP_MARGIN <= a.r
+end
+
+-- Whether the streets round (x, y) were read together with the town's: the
+-- point and STOP_MARGIN round it are in the town's circle or in one that
+-- reaches the town's. true with no circles (nothing says otherwise).
+function roads.pointRead(areas, x, y)
+	if type(areas) ~= "table" or #areas == 0 then return true end
+	if not finite(x) or not finite(y) then return false end
+	local p = { x = x, y = y }
+	for i, a in ipairs(areas) do
+		if apart(p, a) + roads.STOP_MARGIN <= a.r and (i == 1 or joinsTown(areas[1], a)) then return true end
+	end
+	return false
+end
+
+-- The circles for the tram-only stops past the town's read, on top of those
+-- of readAreas (areas: the town's first): { {x, y, r, stop = entity} }. The
+-- farthest stop first, so its circle takes in the nearer ones the same way;
+-- a stop whose streets are read already (pointRead) adds none. Over
+-- STOP_AREA_MAX the largest circle goes, and the stops it took in are looked
+-- at again without its stop. Also the stops left unread by that.
+local function tramStopAreas(areas, stops)
+	local town = areas[1]
+	local list = {}
+	for _, s in ipairs(type(stops) == "table" and stops or {}) do
+		if type(s) == "table" and s.tramOnly and finite(s.x) and finite(s.y) then
+			local past = apart(s, town) - town.r
+			if past + roads.STOP_MARGIN > 0 and past <= roads.STOP_PAST_MAX then
+				list[#list + 1] = { x = s.x, y = s.y, r = math.max(roads.STOP_READ_MIN, past + roads.STOP_MARGIN),
+					stop = s.entity, past = past, at = #list }
+			end
+		end
+	end
+	table.sort(list, function(a, b)
+		if a.past ~= b.past then return a.past > b.past end
+		return a.at < b.at
+	end)
+	local dropped = {}
+	while true do
+		local all, added, sum, largest = {}, {}, 0, nil
+		for i, a in ipairs(areas) do all[i] = a end
+		for _, c in ipairs(list) do
+			if not dropped[c] and not roads.pointRead(all, c.x, c.y) then
+				all[#all + 1], added[#added + 1] = c, c
+				sum = sum + math.pi * c.r * c.r
+				if not largest or c.r > largest.r then largest = c end
+			end
+		end
+		if sum <= roads.STOP_AREA_MAX then
+			local out = {}
+			for i, c in ipairs(added) do out[i] = { x = c.x, y = c.y, r = c.r, stop = c.stop } end
+			-- (one whose circle went is read all the same when another's
+			-- takes it in)
+			local left = {}
+			for _, c in ipairs(list) do
+				if dropped[c] and not roads.pointRead(all, c.x, c.y) then left[#left + 1] = c.stop end
+			end
+			return out, left
+		end
+		dropped[largest] = true
+	end
+end
 
 -- The circles whose streets the window reads: { {x, y, r, hub = id} }. The
 -- first is the town's (its radius + extra); then one per hub candidate whose
@@ -74,8 +154,11 @@ roads.DEPOT_READ = 150
 -- (read.tramDepots, { {id, x, y} }); one whose DEPOT_READ circle is not
 -- inside the town's adds that circle ({x, y, r, depot = id}), the same way
 -- (spec 11.22: a depot up to 300 m past the town's circle is one the track
--- is laid to). nil shape: no circles.
-function roads.readAreas(shape, hubs, extra, hubR, depots)
+-- is laid to). stops: the plan's stops; those only trams stop at (tramOnly)
+-- past the town's read add theirs (tramStopAreas), as they are no hub
+-- candidates. nil shape: no circles. Also the stops (their entities) left
+-- out by the area those may read, for the record.
+function roads.readAreas(shape, hubs, extra, hubR, depots, stops)
 	if type(shape) ~= "table" or not finite(shape.x) or not finite(shape.y) or not finite(shape.radius) then
 		return {}
 	end
@@ -96,7 +179,9 @@ function roads.readAreas(shape, hubs, extra, hubR, depots)
 			end
 		end
 	end
-	return out
+	local more, left = tramStopAreas(out, stops)
+	for _, a in ipairs(more) do out[#out + 1] = a end
+	return out, left
 end
 
 -- Whether (x, y) is inside one of the circles (roads.readAreas): every
@@ -153,7 +238,7 @@ function roads.graph(edges, accept, opts)
 			local len = math.sqrt((e.x1 - e.x0) ^ 2 + (e.y1 - e.y0) ^ 2)
 			local dir = (e.dir == 1 or e.dir == -1) and e.dir or 0
 			local rec = { id = e.id, n0 = e.node0, n1 = e.node1, x0 = e.x0, y0 = e.y0, x1 = e.x1, y1 = e.y1,
-				len = len, dir = dir, con = e.con == true }
+				len = len, dir = dir, con = e.con == true, road = e.road ~= false, track = e.track }
 			local i = #g.edges + 1
 			g.edges[i] = rec
 			-- how many streets meet at each node (either way): a node with
@@ -424,11 +509,14 @@ end
 roads.TURN_REACH = 300
 
 -- Dijkstra from starts ({ {node, d, edge index} }) over the streets that
--- are not a construction's, as far as limit; skip: an edge index left out.
+-- are not a construction's, as far as limit; skip: an edge index left out;
+-- pass(edge): the streets to go over instead (a construction's only on a
+-- graph made with throughCon).
 -- Returns dist, prev (node -> node before, START for a start), via (node
 -- -> the edge index it was reached over).
 local START = {}
-local function search(g, starts, limit, skip)
+local function search(g, starts, limit, skip, pass)
+	pass = pass or function(e) return not (e and e.con) end
 	local dist, prev, via, done, heap = {}, {}, {}, {}, {}
 	local function relax(n, d, p, e)
 		if d <= limit and (dist[n] == nil or d < dist[n]) then
@@ -444,7 +532,7 @@ local function search(g, starts, limit, skip)
 			done[n] = true
 			for _, a in ipairs(g.adj[n] or {}) do
 				local e = g.edges[a.index]
-				if a.index ~= skip and not (e and e.con) and not done[a.to] then relax(a.to, d + a.len, n, a.index) end
+				if a.index ~= skip and pass(e) and not done[a.to] then relax(a.to, d + a.len, n, a.index) end
 			end
 		end
 	end
@@ -550,11 +638,12 @@ function roads.entryNodes(g, nodes, x, y, maxD)
 end
 
 -- The shortest way from any of the nodes to a street of targets (a set of
--- edge ids), over streets that are no construction's. Returns { d, edges
+-- edge ids), over streets that are no construction's (or those pass(edge)
+-- takes, search). Returns { d, edges
 -- = the street ids from the first node up to the target street, that
 -- street not included } or nil when none is reached. A node on a target
 -- street is a way of length 0.
-function roads.reachLine(g, nodes, targets)
+function roads.reachLine(g, nodes, targets, pass)
 	if type(g) ~= "table" or type(targets) ~= "table" or next(targets) == nil then return nil end
 	local starts = {}
 	for _, n in ipairs(type(nodes) == "table" and nodes or {}) do
@@ -565,7 +654,7 @@ function roads.reachLine(g, nodes, targets)
 	for _, e in ipairs(g.edges) do
 		if targets[e.id] then onTarget[e.n0], onTarget[e.n1] = true, true end
 	end
-	local dist, prev, via = search(g, starts, math.huge)
+	local dist, prev, via = search(g, starts, math.huge, nil, pass)
 	local best, bestD = nil, math.huge
 	for n, d in pairs(dist) do
 		if onTarget[n] and (d < bestD or (d == bestD and tostring(n) < tostring(best))) then best, bestD = n, d end

@@ -7,6 +7,36 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+### Added
+- A tram-only stop outside the town, such as a light rail station, now works in a
+  tram line: the planner reads the streets and the track up to about 900 m past
+  the area it reads around the town (less for some of them when several stops lie
+  far out on different sides). When one is farther away, the group's card
+  says "... is too far from the town to look up its route" and no longer calls
+  the stops next to it "not connected by road".
+- While the hub stop is not placed yet, a line to a tram-only stop shows a dash for
+  the number of streets to lay track on. The number shows once the hub is placed.
+
+### Changed
+- When a tram depot already reaches the line on track, no track is laid on a
+  shorter street that has none. This changes ordinary towns too: before, the
+  planner laid the shortest way to the depot even when the trams could already get
+  there by a longer one. Streets on the way the trams already have can still get the
+  catenary.
+
+### Fixed
+- No track is laid any more on a street that only passes over or beside a tram-only
+  stop, where that stop is the end or the first stop of a line, or where its
+  way cannot be looked up.
+- The way from a tram depot is found through tram-only streets and through stations
+  the trams can pass. Before, a depot that leaves by a tram-only street could get
+  track on a street beside it that did not even lead to the depot.
+- A group that starts at a tram-only stop off the streets no longer says that no road
+  is near the hub when its trams have a way.
+
+Thanks to sebastiankessel, whose pull request (#1) pointed out three of the cases
+fixed here.
+
 ## [1.4.0] - 2026-12-22
 
 ### Added

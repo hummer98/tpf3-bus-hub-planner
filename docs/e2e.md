@@ -162,6 +162,10 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `lines` | 路線ごとの車両・編成・乗車率・色 |
 | `consists` | 買う編成の一覧と、選んでいるもの |
 | `track`・`built`・`lastBuy` | 線路・最後の「路線を作る」・最後の購入のまとめ |
+| `track` の命令の `groups.<グループ id>.depot.by`（`state` の `track` は本数だけ） | 車庫からの道が何で決まったか: `path`（ゲームの探索で、もう届いている。駅の通り抜けも）・`track`（読んだ道の線路で、もう届いている。このときゲームには聞かない）・`lay`（届かないので、`edges` の道に線路を敷く）。`path`・`track` の `edges` は、架線だけを足しうる道。どの車庫も届かないときは `depot` が無く `depotNoWay`。作るときと「1 編成増やす」の答えは、変わったときだけ `trace` の `log`（`key` が `depotway:<グループ id>`、`by`・`asks` = ゲームに聞いた回数）に 1 行 |
+| `track` の命令の `groups.<グループ id>.waitHub` | トラム専用の停留所とまだ置いていないハブの間の区間があり、敷く道の数が決まっていない（カードは「–」） |
+| `map.readAreas` | 道を読んだ円（1 つ目は町の円）: `r`（半径）と、足した円は何のためか（`hub`・`depot`・`stop` = トラム専用の停留所の停留所グループの id） |
+| `groups[].path.tooFar`（`paths` の命令では `groups[].tooFar`） | 町から遠すぎて道を読んでいない、トラム専用の停留所の id（この停留所の区間の相手は `noRoad` に入らない） |
 | `undo`・`redo` | 戻せる・やり直せる数 |
 | `buttons`・`dialog`・`busy` | 下の大きなボタンの字と押せるか、失敗のダイアログ、処理の途中か |
 | `recRead` | ウィンドウが最後に読んだ運行記録 |
@@ -213,7 +217,7 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `state` の `map.openTimes` | 開いたときの `snapMs`（町の読み）・`openMs`（読みを含めたモデル全体）・`rotateMs`（ハブを通るループの向き）・`liveMs`（開くときの走行中の読み）・`totalMs`（後ろ 3 つの和）。`steps`: モデルの段ごとの ms（`snapshot` 町の読み・`town` 路線と建物の整理・`residents` 住民の読み・`candidates` 停留所の候補・`options` 配置案（計画がまだ無いときだけ。保存した計画は `optionsAgain` の 1 回だけで、`options` はほぼ 0）・`roads` 地図の道・`router` 道の図・`pathProbe`・`reads` 年や字の大きさなどの読み・`plan` 保存した計画の読み込み・`stores` 経路と並びの保存の読み・`groups` グループの読み込み・`consists` 編成・`optionsAgain` 配置案（計画を読んだあと）・`reapply` 配置案の当て直し・`lanes` レーンの読み・`ways` 経路の用意・`view` 地図の範囲・`save` 保存）。`stepsMs`（`steps` の和）・`restMs`（`openMs` − `stepsMs`。どの段にも入らない時間）。`ways`: 開くときの経路の用意の段ごとの ms（`lineTerms` 作った路線の乗り場の読み・`lanes`・`insert`・`bhp` カスタムのグループ・`standard` 標準のグループ・`records` 記録・`waypoints` 通過点・`others` ほかの路線）。`live`・`liveGroups`・`liveCounts`: 開くときの走行中の読みが `LIVE_SLOW_MS` 以上のときだけ、その段ごとの ms と、遅いグループと、回数（下の `liveSteps`・`liveGroups`・`liveCounts`） |
 | `state` の `map.firstDraw` | 最初の描画: `ms`（プランナーの本体の頭から終わり）・`plannerMs`（本体のうち地図を除く）・`mapMs`（地図の最初の描画） |
 | `state` の `map.liveMs` | 2 秒ごとの走行中の読みの、最後の 1 回 |
-| `state` の `map.liveSteps` | 最後の走行中の読みの段ごとの ms。グループごとの読みは、読む口ごとに全グループの和（`vehicles`・`waiting`・`problems`・`relayFix`・`lineStops`・`platforms`・`wpStreets`・`names`・`freqs`）。トラム車庫につながるかは、走行中の読みでは聞かない（車両を買うときだけ）ので `depot` の段は無い。ほかに `consists`（年・字の大きさを含む）・`ways`・`depots`・`replan`・`lifespan`（耐用年数と色の読み）・`lifeFailures`・`cut`・`wpKey`・`terminals`・`record`（乗車率の記録）・`warnings` |
+| `state` の `map.liveSteps` | 最後の走行中の読みの段ごとの ms。グループごとの読みは、読む口ごとに全グループの和（`vehicles`・`waiting`・`problems`・`relayFix`・`lineStops`・`platforms`・`wpStreets`・`names`・`freqs`）。作った路線がトラム車庫につながるかは、走行中の読みでは聞かない（車両を買うときだけ）ので `depot` の段は無い（線路を敷く道のための問い合わせは `ways` に入り、道を読み直したか路線の道が変わったときだけ）。ほかに `consists`（年・字の大きさを含む）・`ways`・`depots`・`replan`・`lifespan`（耐用年数と色の読み）・`lifeFailures`・`cut`・`wpKey`・`terminals`・`record`（乗車率の記録）・`warnings` |
 | `state` の `map.liveGroups` | 最後の走行中の読みで時間のかかったグループ 5 つまで: `"<グループ id>:<ms>,…"`（遅い順）。時計が読めないときは無い |
 | `state` の `map.liveCounts` | 最後の走行中の読みの回数: `depotSearches`（ゲームに車庫を探させた回数。走行中の読みは探さないので、いつも 0）・`routesBuilt`（`warnings` の中で地図の経路を作り直したグループの数）・`trackBuilt`（`warnings` の中で線路の計算をし直したか） |
 | `state` の `otherWays` | ほかの路線の経路の探索: `candidates`（この町のグループでないバス・トラムの路線）・`outside`（そのうち、停留所も停留所の間の直線も道を読んだ円から `OTHER_REACH`（500 m）と区間の直線の長さ × `OTHER_REACH_SHARE`（0.25）の和より遠く、探さなかった路線）・`lines`・`legs`・`found`・`none`・`ms`・`asked` |
