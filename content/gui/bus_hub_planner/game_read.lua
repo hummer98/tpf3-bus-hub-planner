@@ -1475,6 +1475,14 @@ function read.takesTrams(group)
 	return (tram and modes[tram] or etram and modes[etram]) and true or false
 end
 
+-- Whether only trams stop at the group, of the vehicles the planner works
+-- with (spec 11.75: the base game's Underground Stop, whose modes are TRAM
+-- and ELECTRIC_TRAM alone [計測]): trams, no buses, and no train station
+-- (one with tram platforms stays a train station).
+function read.tramOnly(group)
+	return read.takesTrams(group) == true and not read.takesBuses(group) and not read.takesTrains(group)
+end
+
 -- Whether the trams' stop at the group has the catenary: true with
 -- ELECTRIC_TRAM in its modes, false with TRAM alone (a bus station built
 -- or given Tram Track "Yes"), nil when it takes no trams or the game gives
@@ -1652,7 +1660,10 @@ end
 --                      the names of the lines stopping there, cargo = true
 --                      when only cargo stops there (present.cargoOnly),
 --                      terminal = true for a bus station (also a hub
---                      candidate below) with mx, my as there} },
+--                      candidate below) with mx, my as there, tramOnly =
+--                      true for one only trams stop at (read.tramOnly;
+--                      terminal too when it is a station building, but no
+--                      hub candidate, spec 11.75)} },
 --           hubs  = { {id = group, x, y, mx, my = where the map draws its
 --                      mark (read.stationCentre; x, y: stationPosition, what
 --                      the window works with), name, kind = "rail"|"bus", busReady,
@@ -1703,6 +1714,7 @@ function read.stations(town, shape)
 			local isStreet = read.comp(s, "EDGE_OBJECT") ~= nil
 			local carriers = carriersOf(group)
 			local buses = read.takesBuses(group)
+			local tramOnly = not buses and read.tramOnly(group) or nil
 			-- nil for a station buses do not stop at (it gets a street stop)
 			-- and for a train station (the bus station's tram track is what
 			-- was read, model.hubNoTram)
@@ -1729,13 +1741,22 @@ function read.stations(town, shape)
 			local cx, cy = geometry.centroid(areas)
 			if not cx then cx, cy = x, y end
 			if #areas == 0 then areas = { { x = x, y = y, r = coverage.RADIUS } } end
-			if isStreet and buses then
+			if isStreet and (buses or tramOnly) then
 				local info = read.stopLines(group, loads)
 				info.station = read.cargoStation(group)
 				-- boxes: its platforms, drawn as rectangles (read.stopBoxes)
 				stops[#stops + 1] = { id = "g" .. group, entity = group, x = x, y = y, cx = cx, cy = cy,
 					areas = areas, boxes = read.stopBoxes(group), name = read.name(group), lines = info.names,
-					cargo = present.cargoOnly(info) or nil }
+					cargo = present.cargoOnly(info) or nil, tramOnly = tramOnly }
+			elseif not isStreet and tramOnly then
+				-- a stop as a bus station's is (all alike but the hub), and
+				-- no hub candidate: the bus groups' lines could not stop there
+				local info = read.stopLines(group, loads)
+				info.station = read.cargoStation(group)
+				local mx, my = read.stationCentre(s)
+				stops[#stops + 1] = { id = "g" .. group, entity = group, x = x, y = y, mx = mx, my = my,
+					cx = cx, cy = cy, areas = areas, name = read.name(group), lines = info.names,
+					cargo = present.cargoOnly(info) or nil, terminal = true, tramOnly = true }
 			elseif not isStreet and (rail and carriers[rail] or buses) then
 				local isRail = rail and carriers[rail] and true or false
 				-- a freight station is no hub for buses (St Mary

@@ -81,7 +81,7 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `panbutton` | `button*`（right・left） | 地図を動かすマウスのボタン |
 | `zoom` | `steps*` | 地図の拡大・縮小 |
 | `current` | `group*` | 操作中のグループを替える |
-| `mode` | `group*`、`mode*`（bus・tram） | バス・トラム |
+| `mode` | `group*`、`mode*`（bus・tram） | バス・トラム。答えは `changed` と、変わらなかった理由（`locked`: 走っている車両の種類、`blocked: true`: トラム専用の停留所があるのでバスにできない） |
 | `kind` | `group*`、`kind*`（p2p・loop1・loop） | 往復・片回り・両回り |
 | `kindhover` | `group*`、`on*`（on・off） | 「両回りループ」のボタンにマウスを乗せる |
 | `nohub` | `group*`、`on`（on・off） | 「ハブに停車」のボタン |
@@ -144,7 +144,8 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | 欄 | 中身 |
 |---|---|
 | `town`・`name`・`windowOpen`・`tab` | 町、この町のプランナーが開いているか、開いているタブ |
-| `hub`・`hubPick` | ハブと、どう選んだか。ハブの `id` は停留所か駅の id |
+| `hub`・`hubPick` | ハブと、どう選んだか。ハブの `id` は停留所か駅の id。トラム専用の停留所は候補に入らないので、ほかに停留所も駅も無い町では `hub` は無い |
+| `groups[].origin.pick` | 車両の無い路線をバス・トラムのどちらで読んだか（`mode`）と、その理由（`why`）。`tramonly` はトラム専用の停留所に停まるのでトラム。ほかは車庫からの経路で決めたもの（`nodepot`・`nonodes`・`noask`・`nopath`・`path`） |
 | `option`・`options` | 目標カバー率の 3 案（停留所の数とカバー率） |
 | `coverage` | タブの右の数 `{pct, hit, n, people, total, by}`。`by` は住人の数え方（`residents`・`capacity`） |
 | `groups` | グループごとの形・種類・状態（`status`: new・built・changed）・停留所の順（`orderKind`）・路線・色・経路（`routeValue`）・警告（`lineNotes`・`buildBlock`） |
@@ -153,6 +154,9 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `groups[].rows` | 停留所の一覧を開いているとき、最後に描いた行（`kind`: stop・hub・turn・order・waypoint） |
 | `groups[].lineRows` | 路線の行（台数・間隔・乗車率と、ボタンを押せるか）。乗車率の欄は下の「lineRows の乗車率」 |
 | `stops` | 停留所ごとの位置・範囲・グループ・除外・ゲームにあるか |
+| `stops[].tramOnly` | トラムだけが停まれる停留所（バニラの Underground Stop など）で `true`。ほかでは無い |
+| `groups[].tramOnly` | グループにトラム専用の停留所があるか（`true`。無ければ無い）。手で除外した停留所も、ゲームの路線が停まっていれば数える |
+| `groups[].busBlocked` | トラムのグループの「バス」を押せない理由。`vehicles`（トラムが走っている）・`tramonly`（トラム専用の停留所がある）。両方なら `vehicles`。押せるときは無い |
 | `excluded`・`loose`・`unsorted`・`toPlace` | 除外した停留所、グループに入っていない停留所、まだ置いていない停留所 |
 | `skipped` | グループにしなかった町の路線と、その理由 |
 | `lines` | 路線ごとの車両・編成・乗車率・色 |
@@ -296,6 +300,7 @@ Age of Mobility（`hummer_age_of_mobility`）の経年劣化（設定 `vehicle_a
 | `now` | `kind`・`entity` を渡したときの判定: `show`、`town`（出すとき）、`line`（車両の路線）、`why`（出さない理由: `map editor`・`not the player's`・`cargo only`・`not buses or trams`・`stops in two towns`・`no stops`・`no line`・`a train station`・`no buses stop`・`no town`・`a stop's town: ...`・`failed: ...` など） |
 | `drawn` | 描いたボタンごとの最後の読み（`kind`・`entity`・`show`・`town`・`line`・`why`・`reads` = 読んだ回数）。新しい 20 個、新しい順 |
 | `last` | 最後の押下（`state.jump` と同じ中身。プランナーが閉じていても読める）。まだ押していなければ欄が無い |
+| `lm` | 路線マネージャーのボタン（下の「路線マネージャーのボタン」）: `installed`・`why`・`nameWatched`・`nameWhy`・`rows`・`named`・`forgot`・`failed`・`selected`・`drawn`・`last` |
 | `bar` | 下のボタンの帯: `installed`（包みが入ったか）、`why`（入らなかった理由）、`calls`（帯の呼び出しを受けた回数）、`draws`（包みの描画の回数）、`missing`（路線・車両・駅の帯なのに、そのウィンドウのプラグインの知らせが無かった回数。産業ウィンドウの「設定」の帯は駅の帯と同じ tag なので、ここに数える）、`stepAside`（ほかの MOD が帯を置き換えていたので足さなかった回数）、`failed`（包みの中の失敗の回数）、`bars`（帯ごとの最後: `kind`・`entity`・`added`（足したか）・`where`（`primary`・`secondary`）・`why`（足さなかった理由）・`tags`（バニラのボタンの tag の一覧）・`recipe`（帯を呼んだウィンドウのレシピの名前。例 `LineWindowContent`・`VehicleWindow`・`StationGroupWindowContent`）・`calls`・`shown`（帯のボタンの最後の答え。まだ読んでいなければ欄が無い）。新しい 20 個、新しい順） |
 
 押下（`jump` の答えの `jump`、`state.jump`、`trace` の `jump.press`）:
@@ -303,7 +308,7 @@ Age of Mobility（`hummer_age_of_mobility`）の経年劣化（設定 `vehicle_a
 | 欄 | 中身 |
 |---|---|
 | `kind`・`entity`・`line` | 押したウィンドウの種類と entity、車両のときはその路線 |
-| `via` | 押したボタン: `bar`（下の帯）・`title`（通知の下）。`jump` の命令では欄が無い |
+| `via` | 押したボタン: `bar`（下の帯）・`title`（通知の下）・`linemanager`（路線マネージャーの操作の行。`lmjump` の命令も）。`jump` の命令では欄が無い |
 | `town`・`from` | 開いた町、前にプランナーが開いていた町 |
 | `action` | `open`（閉じていた）・`switch`（別の町で開いていた）・`refocus`（同じ町で開いていた。読み直さない）・`reload`（同じ町で開いていたが、プランナーが知らない路線・停留所だった。または路線の作成の途中 = `busy: true`）・`none`（いまボタンを出さないもの。`why`）・`failed` |
 | `group`・`list`・`k` | 選んだグループ、開いた一覧（`vehicles`・`stops`。無ければ一覧は開かない）、路線の番号（両回りの 2 本目は 2） |
@@ -320,6 +325,36 @@ python3 tf3ctl.py mod hummer_bus_hub_planner jump '{"kind": "vehicle", "entity":
 → {"changed": true, "jump": {"action": "open", "town": 4512, "line": 26101, "group": 1, "list": "vehicles", "k": 2, ...}}
 python3 tf3ctl.py mod hummer_bus_hub_planner jumpshow --read-only
 → {"bar": {"installed": true, "calls": 3, "missing": 0, "bars": [{"kind": "line", "entity": 26101, "added": true, "where": "primary", "tags": ["entityWindow.line.manageLine"], "shown": true}, ...]}, ...}
+```
+
+#### 路線マネージャーのボタン
+
+路線マネージャーで、路線を 1 本だけ選んだときの操作の行（自動の名前 A+・色・購入の行）の、A+ の左に出るアイコンだけの「プランナーを開く」（仕様 11.74。ツールチップは `BHP_OPEN`、ボタンの id は `hummer_bus_hub_planner.lm_button`、tag は `hummer_bus_hub_planner.lineManager.open`）。出すかは、路線ウィンドウのボタンと同じ判定（`jumpshow` の `now` に `kind = line` で渡したときと同じ）を、出たときと、そのあと 1 秒ごとに読み直し、答えか選んだ路線が変わったときだけ描き直す。押すと、押した時点で選ばれている路線で、路線ウィンドウのボタンと同じ押下（`via = linemanager`）。プランナーはバニラの既定のウィンドウの入れ物に開く（画面の下のバーのボタンと同じ）。
+
+- 行は差し替えず、`button_react_util.makeIconToggleButton` を包む。A+ の絵（`symbol_autorename.tga`）で `LinePanelActionButtons` から呼ばれたときだけ、いつも「横並び{ このボタン, A+ }」を返す（路線が BHP の扱えないもの・2 本以上を選んだときも同じ形で、ボタンの側が何も描かない）。ほかの呼び出しはバニラのまま。ほかの MOD の同じ包みと重なり、並びの左右は読み込みの順の成り行き。
+- 選ばれている路線は、行の下の名前の行（1 本だけ選んだときだけある `LineOrDepotNameFilling`）が描く `line_react_util.LineCargoDisplay` を包んで読み、その名前の行が消えたら（2 本以上・車庫・閉じる）忘れる。この包みは、最初に A+ が描かれたときに入る。
+- 車庫の行は A+ を描かないので、ボタンは出ない。
+
+`jumpshow` の `lm`（路線マネージャーは命令に答えない。町ウィンドウかプランナーを開いてから読む。ふつうのプレイで開いている路線マネージャーに、命令を待つ読みを走らせないため）:
+
+| 欄 | 中身 |
+|---|---|
+| `installed`・`why` | 包みが入ったか、入らなかった理由（欄が無い本体の版など。stdout に `[BHP] warn the line manager's planner button: ...` が 1 行） |
+| `nameWatched`・`nameWhy` | 名前の行の包みを試したか、入らなかった理由（入らないと路線が読めず、ボタンは出ない） |
+| `rows` | A+ の横にボタンを並べた回数 |
+| `named`・`forgot` | 名前の行で路線を読んだ回数、名前の行が消えて忘れた回数 |
+| `failed` | 包みの中の失敗の回数（バニラの A+ だけを返した） |
+| `selected` | いま選ばれている路線（名前の行のもの）。無ければ欄が無い |
+| `drawn` | ボタンの最後の描画: `line`・`show`・`town`（出したとき）・`why`（出さない理由。路線の判定の理由か `no line chosen`・`not read yet`） |
+| `last` | このボタンの最後の押下（`jump.press` の答え。選ばれた路線が無いときは `action = none`・`why = no line chosen`） |
+
+押す口: `lmjump`（引数なし）。ボタンの onValueChange と同じ関数で、いま選ばれている路線を押す。答えは `jump` と同じ形（`jump` の欄）。
+
+```
+python3 tf3ctl.py mod hummer_bus_hub_planner jumpshow --read-only
+→ {"lm": {"installed": true, "rows": 4, "selected": 26101, "drawn": {"line": 26101, "show": true, "town": 4512}}, ...}
+python3 tf3ctl.py mod hummer_bus_hub_planner lmjump
+→ {"changed": true, "jump": {"action": "open", "via": "linemanager", "kind": "line", "entity": 26101, "town": 4512, "group": 1, ...}}
 ```
 
 #### 押した行の印

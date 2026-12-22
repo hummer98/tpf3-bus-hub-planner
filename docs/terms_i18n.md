@@ -21,3 +21,4 @@ BHP だけの語（ゲームの `base.mo` に無い語）を、言語ごとに 1
 | Build lines | 路線を作る | Linien bauen | Construir líneas | Construire les lignes | Crea linee | 노선 만들기 | Lijnen bouwen | Zbuduj linie | Criar linhas | Построить маршруты | 建造线路 | 建造路線 | BHP_BUILD*、BHP_TIP_BUILD_FIRST ほか |
 | Add one | 1 編成増やす | Hinzufügen | Añadir | Ajouter | Aggiungi uno | 하나 추가 | Toevoegen | Dodaj | Adicionar um | Добавить | 增加一辆 | 增加一輛 | BHP_TIP_ADD、BHP_WHY_NODEPOT ほか |
 | planner | プランナー | Planer | planificador | planificateur | planner | 플래너 | planner | planer | planejador | планировщик | 规划器 | 規劃工具 | BHP_OPEN、BHP_OPEN_FAILED、BHP_SET_TRACE_LOG_TIP |
+| tram-only stop | トラム専用の停留所 | reine Tramhaltestelle | parada solo para tranvías | arrêt réservé aux tramways | fermata solo per tram | 전차 전용 역 | halte alleen voor trams | przystanek tylko dla tramwajów | parada só para bondes | остановка только для трамваев | 有轨电车专用站点 | 輕軌專用站牌 | BHP_JOIN_TRAMONLY_BUSES、BHP_JOIN_TRAMONLY_SWITCH、BHP_TIP_MODE_TRAMONLY |

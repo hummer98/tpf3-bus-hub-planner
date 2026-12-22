@@ -2523,13 +2523,17 @@ function build.run(ctx, done)
 		result.hubTrack = { ok = false, why = hub.tramNoRebuild and "norebuild" or "noparam" }
 		if ctx.hubTrackDone then ctx.hubTrackDone(result.hubTrack) end
 	end
+	-- lines that do not stop at the hub, one with a tram-only stop: no hub
+	-- needed (spec 11.75)
+	local hubSkipped = planMod.hubUnused(state, todo)
 	-- the record (trace.lua, BHP-67): what this build is to do; done
 	-- records what it did (build.done)
 	pcall(function()
 		local ids = {}
 		for _, g in ipairs(todo) do ids[#ids + 1] = g.id end
 		trace.add("build.start", { groups = ids, hub = hub and (hub.name or hub.group) or nil,
-			hubGroup = hub and hub.group or nil, noTrams = noTrams or nil, skippedTrams = result.skippedTrams })
+			hubGroup = hub and hub.group or nil, noTrams = noTrams or nil, skippedTrams = result.skippedTrams,
+			hubSkipped = hubSkipped or nil })
 	end)
 	-- the vehicles not bought or not sent to their lines: told at the end,
 	-- one warn a step with its count (BHP-70)
@@ -2561,7 +2565,7 @@ function build.run(ctx, done)
 	-- 1. the hub's bus stop (hubStep): the stops tab places it (its button
 	-- counts it, model.toPlaceCount), so the step finds it there; it places
 	-- one only when the hub was changed on the lines tab since (a way out)
-	steps[#steps + 1] = hubStep(ctx, state, hub)
+	if not hubSkipped then steps[#steps + 1] = hubStep(ctx, state, hub) end
 
 	-- 1b. the hub's tram track: a bus station without tram track gets it
 	-- (Electric from 1910, else Yes), before any stop is placed and before

@@ -779,6 +779,12 @@ function data()
 	add(GB .. " ImageView", { size = { 24, 24 }, minSize = { 24, 24 }, maxSize = { 24, 24 },
 		gravity = { 0.5, 0.5 }, color = C.NeutralLightest })
 	add(GBC .. " ImageView", { color = C.NeutralLightest })
+	-- the line manager's button (lmbutton.lua): its icon is 32, the row's
+	-- own icons 24, so the button was 8 wider than A+. Only a most, no least:
+	-- the row is lower than a 24 icon with its padding, and base's icons
+	-- shrink into it; a least could make this button higher than A+. The rest
+	-- (padding, margin, ground, hover, press) is base's, by the button's class
+	add("ImageView!bhp-lm-icon", { maxSize = { 24, 24 } })
 	-- one toggle on its own (the ranges): not in a ToggleButtonGroup,
 	-- whose one child would take both !first and !last. Its
 	-- ground stays base's ToggleButton (BaseMedium, AccentMedium when on);
@@ -1010,14 +1016,21 @@ function data()
 	-- 8 as base's popover dialog (ibid. 24-26), the lines GAP_TIGHT apart,
 	-- each as wide as the menu, a stop row's height
 	local GT = okS and section.GAP_TIGHT or 4
-	add("Window!popover!bhp-term-menu", { size = { -1, -1 } })
-	-- the vehicle row's menu (vehmenu.lua WINDOW_CLASS): down from the
-	-- name's bottom left and opaque, as base's line manager popovers
-	-- (Window!management!popover anchorPoint 0, 0; Window!select-terminal
+	-- opaque, as base's line manager popovers (Window!select-terminal
 	-- BaseLight, AccentLight border: line_vehicle_mgmt.css.lua 982-1001
-	-- [ソース 40464]); the anchor set here too, not left to that sheet
-	add("Window!popover!bhp-vehmenu", { anchorPoint = { 0, 0 }, backgroundColor1 = C.BaseLight,
+	-- [ソース 40464]): with a class of BHP's own only, the window took the
+	-- ground every Window gets (BaseDarkMedium at 0.9, builtin.css.lua 16),
+	-- and the map and text under it showed through. Here, not on each
+	-- menu: the vehicle row's menu carries this class too, so the two keep
+	-- one look
+	add("Window!popover!bhp-term-menu", { size = { -1, -1 }, backgroundColor1 = C.BaseLight,
 		borderColor = C.AccentLight })
+	-- the vehicle row's menu (vehmenu.lua WINDOW_CLASS): down from the
+	-- name's bottom left, as base's line manager popovers
+	-- (Window!management!popover anchorPoint 0, 0 [ソース 40464]); the
+	-- anchor set here too, not left to that sheet. Its ground and border
+	-- are bhp-term-menu's, above
+	add("Window!popover!bhp-vehmenu", { anchorPoint = { 0, 0 } })
 	-- no title bar: the menu has no title to give, and base's
 	-- PopoverWindow hands its Window the windowTitle as is
 	-- (popover_react_util.tl 35 [ソース 40444, 40460]). With none, "Name"

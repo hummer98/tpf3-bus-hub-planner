@@ -112,6 +112,7 @@ jump.env = {
 	end,
 	takesBuses = function(g) return read().takesBuses(g) end,
 	takesTrains = function(g) return read().takesTrains(g) end,
+	tramOnly = function(g) return read().tramOnly(g) end,
 	-- the town of a station (stationSystem.getTown, in the types of 40444
 	-- and 40464); raises when this build has no such function
 	getTown = function(station)
@@ -191,7 +192,7 @@ local function stationShows(env, group)
 	local owner = env.owner(group)
 	if owner ~= nil and owner ~= env.player() then return false, nil, "not the player's" end
 	if env.takesTrains(group) then return false, nil, "a train station" end
-	if not env.takesBuses(group) then return false, nil, "no buses stop" end
+	if not env.takesBuses(group) and not env.tramOnly(group) then return false, nil, "no buses stop" end
 	local why = "no station"
 	for _, st in ipairs(stations) do
 		local t, w = townOf(env, st)
@@ -387,8 +388,8 @@ end
 
 -- One press. gameCtx: the window's (its windowContainer); nil: base's
 -- default container. via: the button pressed, "bar" (the window's action
--- bar, jumpbar.lua) or "title" (under the window's title); nil for the
--- e2e's jump. Returns { seq, at, via, kind, entity, line, town, action
+-- bar, jumpbar.lua), "title" (under the window's title) or "linemanager"
+-- (the line manager's row, lmbutton.lua); nil for the e2e's jump. Returns { seq, at, via, kind, entity, line, town, action
 -- ("open": closed, "switch": open on another town, "refocus": the same
 -- town, not read again, "reload": the same town read again, "none": no
 -- button for it now, "failed"), group, list, k, why, mark (the row

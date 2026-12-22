@@ -4,7 +4,9 @@
 -- late, after the configs that wrap the bar at the default order or
 -- early, so that this wrap is the outer one and sees the window's call of
 -- the bar (a wrap above it would make this one's node itself, and the
--- windows keep the button under their titles then).
+-- windows keep the button under their titles then). The line manager's
+-- button (lmbutton.lua) is installed with it; its wrap stacks with other
+-- mods' in any order.
 function data()
 	return {
 		type = "react-replacement-config",

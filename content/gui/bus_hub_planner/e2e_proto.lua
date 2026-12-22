@@ -482,8 +482,10 @@ proto.COMMANDS = {
 	jump = { tag = "changes", args = { kind = { kind = "jumpkind", required = true },
 			entity = { kind = "entity", required = true } },
 		description = "spec 11.68: a press of the planner button of base's line, vehicle or station window (kind; jump.press), for entity (line, vehicle, station group; its window need not be open): its town's planner on the lines tab, its group chosen, a vehicle's line list or a stop's list open; the same town open: not read again unless it does not know it. Answers changed, jump (as state.jump; the row marked: state.mark). Needs a town window or the planner open (the line, vehicle and station windows do not answer)" },
+	lmjump = { tag = "changes", args = {},
+		description = "spec 11.74: a press of the line manager's planner button (lmbutton.press, the button's own function) for the line the line manager has chosen now, alone (its name row): as jump's for that line, via linemanager; none chosen: action none. Answers changed, jump. Needs a town window or the planner open (the line manager does not answer)" },
 	jumpshow = { tag = "reads", args = { kind = { kind = "jumpkind" }, entity = { kind = "entity" } },
-		description = "the planner button of base's line, vehicle and station windows: with kind and entity, whether it is shown for that entity now (jump.shows: show, town, line, why); drawn, the buttons drawn and what each read last (kind, entity, show, town, why, reads), newest first; last, the last press. No log, no save. Also in the player's own game" },
+		description = "the planner button of base's line, vehicle and station windows: with kind and entity, whether it is shown for that entity now (jump.shows: show, town, line, why); drawn, the buttons drawn and what each read last (kind, entity, show, town, why, reads), newest first; last, the last press; bar, the windows' action bar; lm, the line manager's button (installed, selected, drawn, last). No log, no save. Also in the player's own game" },
 	gamebarstate = { tag = "reads", args = {},
 		description = "the game bar button's last press (the player's or the e2e's): seq, at, action (open, close, switch, none, failed), camera {x, y}, town, townName, dist (m), from (the town the planner was open on), towns, skipped (no centre), why; none before the first press. Also in the player's own game" },
 	calibstate = { tag = "reads", args = {},
@@ -640,8 +642,9 @@ function proto.answer(rep)
 	-- setcolor's: the group's colour after it, the lines the command went to
 	if rep.op == "setcolor" then out.rgb, out.sent = rep.rgb, rep.sent end
 	-- mode's: the kind the group's running vehicles lock it to ("bus",
-	-- "tram"; nil: either), why a mode other than it changed nothing
-	if rep.op == "mode" then out.locked = rep.locked end
+	-- "tram"; nil: either), why a mode other than it changed nothing;
+	-- blocked: the bus refused for a tram-only stop in it (spec 11.75)
+	if rep.op == "mode" then out.locked, out.blocked = rep.locked, rep.blocked == true or nil end
 	-- kind's: true when the group's first line runs on a one-way street,
 	-- why "loop" changed nothing (spec 11.28)
 	if rep.op == "kind" then out.blocked = rep.blocked == true or nil end
@@ -676,7 +679,7 @@ function proto.answer(rep)
 	-- gamebar's: the press (gamebar.press: action, town, camera, from)
 	if rep.op == "gamebar" then out.gamebar = rep.gamebar end
 	-- jump's: the press (jump.press: action, town, group, list, k, why)
-	if rep.op == "jump" then out.jump = rep.jump end
+	if rep.op == "jump" or rep.op == "lmjump" then out.jump = rep.jump end
 	-- fill's: the settings after it
 	if rep.op == "fill" then out.fill = rep.fill end
 	-- pick's: the group current after it and the record of the click
@@ -1038,6 +1041,8 @@ function proto.state(input)
 			-- a terminal among the stops,
 			-- a stop excluded but in a game line's group; window only
 			terminal = s.terminal == true or nil, lineIn = s.lineIn == true or nil,
+			-- only trams stop there (spec 11.75); window only
+			tramOnly = s.tramOnly == true or nil,
 			-- where its mark and ground circle are drawn (spec 11.5,
 			-- coverage.at), and the circles its range is counted through
 			-- and its discs drawn ({x, y, r}, coverage.areasOf: read from
@@ -1157,6 +1162,12 @@ function proto.state(input)
 			-- "bus" / "tram": the only kind its running vehicles let it have
 			-- (spec 3.6, 11.7, model.modeLock); nil: either (window only)
 			modeLock = modeLocks[tostring(g.id)],
+			-- a tram-only stop is among its stops (spec 11.75,
+			-- plan.hasTramOnly), and why its bus button is grey: "vehicles"
+			-- (trams run, modeLock) or "tramonly"; window only
+			tramOnly = plan.hasTramOnly(p, g) or nil,
+			busBlocked = modeLocks[tostring(g.id)] == "tram" and "vehicles"
+				or (plan.mode(g) == "tram" and plan.hasTramOnly(p, g) and "tramonly") or nil,
 			-- the one-way streets of its first line (spec 11.28, model.oneWay:
 			-- its legs' and its waypoints' streets; [] none) and whether they
 			-- keep "両回りループ" from being chosen; window only

@@ -303,6 +303,8 @@ function codec.toSaved(plan, opts)
 				-- the window's form only: a terminal among the stops, a stop
 				-- excluded but in a game line's group (both read at open)
 				terminal = window and s.terminal == true or nil, lineIn = window and s.lineIn == true or nil,
+				-- the window's form only: only trams stop there (read at open)
+				tramOnly = window and s.tramOnly == true or nil,
 				-- the window's form only: where its range is counted from
 				-- and its disc and mark drawn (coverage.at: x, y for a stop
 				-- still to place); read again at each open, not saved
@@ -409,6 +411,7 @@ function codec.fromSaved(t)
 				cargoOut = s.cargoOut == true or nil, kept = s.kept == true or nil,
 				entity = int(s.entity), cap = int(s.cap) or 0,
 				terminal = window and s.terminal == true or nil, lineIn = window and s.lineIn == true or nil,
+				tramOnly = window and s.tramOnly == true or nil,
 				cx = window and num(s.cx) or nil, cy = window and num(s.cy) or nil,
 				areas = window and areasOf(s.areas) or nil,
 			}

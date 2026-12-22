@@ -389,6 +389,10 @@ end
 -- A closed window's read sets nothing (base's useStepStateTimer checks
 -- hasExpired so). active(): false while the reads are another's (the
 -- plugin whose window's bar has the button); nil: always.
+-- entity: a window's own, or a function giving the entity at each read
+-- (the line manager's chosen line, lmbutton.lua; nil: none, not shown,
+-- nothing read). The answer: { show, town, entity (the one read), why
+-- (none read only) }; another entity is another answer.
 function jumpbar.useAnswer(kind, entity, active)
 	local react = jumpbar.env.react()
 	local g, jump = guard(), jumpMod()
@@ -402,10 +406,17 @@ function jumpbar.useAnswer(kind, entity, active)
 		-- closed while the join waited: nothing to set (and old() of a
 		-- closed state leaves a traceback in the log)
 		if expired(shown) then return end
-		local r = jump.check(kind, entity)
+		local e = entity
+		if type(entity) == "function" then e = entity() end
+		local r
+		if e == nil then
+			r = { show = false, why = "no line chosen" }
+		else
+			r = jump.check(kind, e)
+		end
 		local old = shown:old()
-		if type(old) ~= "table" or old.show ~= r.show or old.town ~= r.town then
-			shown:set({ show = r.show, town = r.town })
+		if type(old) ~= "table" or old.show ~= r.show or old.town ~= r.town or old.entity ~= e then
+			shown:set({ show = r.show, town = r.town, entity = e, why = e == nil and r.why or nil })
 		end
 	end
 	local function ask()

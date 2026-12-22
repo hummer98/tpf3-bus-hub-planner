@@ -68,6 +68,8 @@ bridge.env = {
 	gamebar = function() return require "hummer_bus_hub_planner::/gui/bus_hub_planner/gamebar.lua" end,
 	-- the line, vehicle and station windows' button (jump.lua)
 	jump = function() return require "hummer_bus_hub_planner::/gui/bus_hub_planner/jump.lua" end,
+	-- the line manager's button (lmbutton.lua)
+	lmbutton = function() return require "hummer_bus_hub_planner::/gui/bus_hub_planner/lmbutton.lua" end,
 	buildMod = function() return require "hummer_bus_hub_planner::/gui/bus_hub_planner/game_build.lua" end,
 	fireEvent = function(...)
 		local react = ug_require "::/gui/main/react.lua"
@@ -930,10 +932,7 @@ end
 -- The planner button of a line, vehicle or station window (jump.press,
 -- the button's own function). open, switch and reload answer once the
 -- planner on that town drew, refocus and none at once.
-function RUN.jump(args, gameCtx)
-	local p = bridge.planner
-	local before = p and p.token
-	local r = bridge.env.jump().press(args.kind, args.entity, gameCtx or (p and p.gameCtx))
+local function jumpAnswer(r, before)
 	if r.action == "failed" then return nil, "the press failed: " .. tostring(r.why) end
 	if r.action == "none" or r.action == "refocus" then return { changed = r.action == "refocus", jump = r } end
 	return { wait = function()
@@ -942,6 +941,20 @@ function RUN.jump(args, gameCtx)
 		if not q.m then return nil, "the planner could not open: " .. tostring(q.error or "?") end
 		return { changed = true, jump = r }
 	end }
+end
+
+function RUN.jump(args, gameCtx)
+	local p = bridge.planner
+	local before = p and p.token
+	return jumpAnswer(bridge.env.jump().press(args.kind, args.entity, gameCtx or (p and p.gameCtx)), before)
+end
+
+-- The line manager's button (lmbutton.press, its own function): the line
+-- chosen there now, in base's default window container as the button's.
+function RUN.lmjump()
+	local p = bridge.planner
+	local before = p and p.token
+	return jumpAnswer(bridge.env.lmbutton().press(), before)
 end
 
 function RUN.close()
@@ -1175,9 +1188,12 @@ RUN.mode = withPlanner(function(m, a)
 	local ok, err = needGroup(m, a.group)
 	if not ok then return nil, err end
 	-- locked: the kind the group's vehicles lock it to (model.modeLock); a
-	-- mode other than it is refused, changed false
+	-- mode other than it is refused, changed false. blocked: refused for a
+	-- tram-only stop in the group (model.modeRefused)
+	local refused = model.modeRefused(m, planMod.group(m.state, a.group) or {})
 	return { changed = controls.setMode(m, a.group, a.mode), disabled = model.isBusy(m) or nil,
-		locked = model.modeLock(m, planMod.group(m.state, a.group) or {}) }
+		locked = model.modeLock(m, planMod.group(m.state, a.group) or {}),
+		blocked = (refused and refused[a.mode] ~= nil) or nil }
 end)
 
 -- the route switch and the weight rows (spec 3.9, 11.36): every part
@@ -2876,6 +2892,10 @@ function bridge.dump(ask)
 		-- the action bar's button (jumpbar.lua): installed, the bars drawn
 		local okB, bar = pcall(function() return require("hummer_bus_hub_planner::/gui/bus_hub_planner/jumpbar.lua").read() end)
 		res.bar = okB and bar or { error = tostring(bar) }
+		-- the line manager's button (lmbutton.lua): installed, the line
+		-- chosen, its last draw and press
+		local okL, lm = pcall(function() return bridge.env.lmbutton().read() end)
+		res.lm = okL and lm or { error = tostring(lm) }
 		if a.kind ~= nil and a.entity ~= nil then
 			res.now = j.shows(a.kind, a.entity)
 		elseif a.kind ~= nil or a.entity ~= nil then

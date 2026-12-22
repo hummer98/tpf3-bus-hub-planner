@@ -221,6 +221,9 @@ function fakeRead.streets() return fakeStreets end
 function fakeRead.townStreets() return fakeStreets end
 function fakeRead.groupPosition() return nil end
 function fakeRead.takesBuses(e) return alive[e] == true end
+-- the station groups only trams stop at (read.tramOnly); a test may set them
+fakeTramOnly = {}
+function fakeRead.tramOnly(e) return fakeTramOnly[e] == true end
 function fakeRead.lineProblems() return 0 end
 -- the game's problems of a line (read.lineProblemInfo: { legs, problemLegs,
 -- stops }, spec 11.50); a test may set them
@@ -10569,9 +10572,12 @@ test("spec 11.72 look: the menu opens down from the name's bottom left on an opa
 		local css = cssRules()
 		local r = assert(css["Window!popover!bhp-vehmenu"], "the vehicle menu's rule")
 		eq(table.concat(r.anchorPoint, ","), "0,0")
-		eq(table.concat(r.backgroundColor1, ","), table.concat({ 0.204, 0.235, 0.271, 1 }, ","), "BaseLight, opaque")
-		eq(r.backgroundColor1[4], 1)
-		eq(table.concat(r.borderColor, ","), table.concat({ 0.384, 0.616, 0.851, 1 }, ","), "AccentLight")
+		-- the ground and border: the rule of bhp-term-menu, which it carries
+		-- too (shared with the two-stop row's menu)
+		local g = assert(css["Window!popover!bhp-term-menu"], "the shared menu rule")
+		eq(table.concat(g.backgroundColor1, ","), table.concat({ 0.204, 0.235, 0.271, 1 }, ","), "BaseLight, opaque")
+		eq(g.backgroundColor1[4], 1)
+		eq(table.concat(g.borderColor, ","), table.concat({ 0.384, 0.616, 0.851, 1 }, ","), "AccentLight")
 		-- the stop rows' Select Terminals keeps its own class
 		eq(terminal.WINDOW_CLASS, "select-terminal, management")
 		-- the box drawn: read by the menu's own step
@@ -61131,6 +61137,31 @@ test("BHP-102: the two-stop row's menu shows no title bar (no large \"Name\" ove
 	local terminal = require(P .. "terminal.lua")
 	eq(terminal.MENU_CLASS, "bhp-term-menu", "not a management popover: its anchor stays base's popover's")
 end)
+
+-- With a class of BHP's own only, the menu took the ground every Window
+-- gets (base's BaseDarkMedium at 0.9), and the map and text under it
+-- showed through. It takes the vehicle row's menu's ground and border
+-- (base's line manager popover: BaseLight, AccentLight), from the one rule
+-- both menus' windows carry, so the two cannot drift apart; its anchor,
+-- size and padding stay as they were
+test("the two-stop row's menu is drawn on the vehicle row's menu's opaque ground and border", function()
+	local tcss = cssRules()
+	local r = assert(tcss["Window!popover!bhp-term-menu"], "the menu's rule")
+	eq(table.concat(r.backgroundColor1 or {}, ","), table.concat({ 0.204, 0.235, 0.271, 1 }, ","), "BaseLight, opaque")
+	eq(r.backgroundColor1[4], 1)
+	eq(table.concat(r.borderColor or {}, ","), table.concat({ 0.384, 0.616, 0.851, 1 }, ","), "AccentLight")
+	-- its place and size: as before
+	eq(r.anchorPoint, nil)
+	eq(r.size[1], -1)
+	eq(tcss["Window!popover!bhp-term-menu Window::Content"].padding[1], 8)
+	-- the vehicle row's menu: the same rule by the same class, none of its own
+	local terminal = require(P .. "terminal.lua")
+	local vehmenu = require(P .. "vehmenu.lua")
+	truthy((", " .. vehmenu.WINDOW_CLASS .. ","):find(", " .. terminal.MENU_CLASS .. ",", 1, true), vehmenu.WINDOW_CLASS)
+	local v = assert(tcss["Window!popover!bhp-vehmenu"], "the vehicle menu's rule")
+	eq(v.backgroundColor1, nil, "its ground is the shared rule's")
+	eq(v.borderColor, nil, "its border is the shared rule's")
+end)
 end)()
 
 ------------------------------------------------------------------------
@@ -63614,6 +63645,7 @@ local function fakeWorld()
 	end
 	e.takesBuses = function(g) return w.groups[g].buses == true end
 	e.takesTrains = function(g) return w.groups[g].trains == true end
+	e.tramOnly = function(g) return w.groups[g].tramOnly == true end
 	e.getTown = function(station)
 		if w.noGetTown then error("stationSystem.getTown is not there") end
 		local t = w.towns[station]
@@ -63675,6 +63707,14 @@ jguarded("spec 11.68 (a) shows: a street stop and a bus station in a town are sh
 	eq(shows("station", 350).why, "no town", "a stop off the towns (getTown below 0)")
 	eq(shows("station", 360).why, "no town", "no town read for its station")
 	eq(shows("station", 370).why, "no buses stop")
+	-- only trams stop there: shown; a train station with tram platforms not
+	-- (spec 11.75 (j))
+	w.groups[312].buses, w.groups[312].tramOnly = false, true
+	r = shows("station", 312)
+	eq(r.show, true, "a tram-only stop"); eq(r.town, 42)
+	w.groups[312].trains = true
+	eq(shows("station", 312).why, "a train station")
+	w.groups[312].buses, w.groups[312].tramOnly, w.groups[312].trains = true, nil, nil
 	eq(shows("station", 4242).why, "not a station")
 	-- another player's stop
 	w.groups[311].owner = 2
@@ -65884,6 +65924,1230 @@ bguarded("action bar: jumpshow has the bar's record through the bridge", functio
 	bridge.reset()
 end)
 end
+
+------------------------------------------------------------------------
+-- spec 11.74: the planner button in the line manager's row of a line's
+-- action buttons, left of base's A+ (lmbutton.lua)
+------------------------------------------------------------------------
+do
+local lmbutton = require(P .. "lmbutton.lua")
+local realLmEnv = {}
+for k, v in pairs(lmbutton.env) do realLmEnv[k] = v end
+local AUTO = lmbutton.AUTO_RENAME_ICON
+
+-- base's two modules as the manager window finds them (button_react_util
+-- and line_react_util: fields looked up at each call), and a react whose
+-- running body is R.cur (name), R.ctx (its context); the name rows'
+-- onUnmount handlers in R.unmounts.
+local function lmWorld()
+	local R = setmetatable({}, { __index = react })
+	R.cur, R.ctx, R.unmounts = nil, nil, {}
+	R.getCurrentRecipeName = function() return R.cur end
+	R.getCallingRecipeCtx = function() return R.ctx end
+	R.onUnmount = function(fn) R.unmounts[#R.unmounts + 1] = fn end
+	local B = { calls = 0 }
+	B.makeIconToggleButton = function(className, path, onValue, tooltip, enabled, tag)
+		B.calls = B.calls + 1
+		return { widget = "ToggleButton", path = path, class = className, tag = tag }
+	end
+	local L = { cargo = 0 }
+	L.LineCargoDisplay = function(p)
+		L.cargo = L.cargo + 1
+		return { widget = "Cargo", params = p }
+	end
+	local lines = {}
+	lmbutton.env.react = function() return R end
+	lmbutton.env.buttons = function() return B end
+	lmbutton.env.lineReact = function() return L end
+	lmbutton.env.text = function() return "Open the planner" end
+	lmbutton.env.emit = function(line) lines[#lines + 1] = line end
+	lmbutton.env.diagWarn = function() end
+	return R, B, L, lines
+end
+local function restoreLm()
+	lmbutton.env = {}
+	for k, v in pairs(realLmEnv) do lmbutton.env[k] = v end
+	lmbutton.reset()
+	lmbutton.item = nil
+end
+local function lguarded(name, fn)
+	jguarded(name, function()
+		local ok, err = pcall(fn)
+		restoreLm()
+		truthy(ok, err)
+	end)
+end
+
+-- One draw of base's LinePanelActionButtons: its A+ (through the field),
+-- then, with one line alone chosen, the name row's cargo icons (through
+-- the other field) in the name row's body of context ctx. Returns A+'s
+-- node as the row holds it.
+local function actionRow(R, B, L, line, ctx)
+	R.cur, R.ctx = "LinePanelActionButtons", "row"
+	local ab = B.makeIconToggleButton("vehicle-button, secondary", AUTO, function() end, "Auto-Rename Line", true, nil,
+		false, false)
+	if line then
+		R.cur, R.ctx = "LineOrDepotNameFilling", ctx or "name-1"
+		L.LineCargoDisplay{ lineEntity = line, stepTimer = true }
+	end
+	R.cur, R.ctx = nil, nil
+	return ab
+end
+-- the button recipe's node in a row, nil when none
+local function lmItem(node)
+	return find(node, function(n) return n.__recipe and n.__recipe.name == "BhpLineManagerButton" end)[1]
+end
+-- this mod's buttons in a tree: ToggleButtons, as A+ is
+local function lmButtonsOf(tree)
+	return find(tree, function(n)
+		return n.widget == "ToggleButton" and n.params and n.params.meta and n.params.meta.id == lmbutton.BUTTON_ID
+	end)
+end
+-- the button recipe drawn after its read: its buttons
+local function lmDraw(item)
+	react.render(item)
+	runJoins()
+	return lmButtonsOf(react.render(item))
+end
+
+lguarded("spec 11.74 (a)(i): A+ with a line the planner works with: the row is this button then A+; the button's press is jump.press of that line", function()
+	local w = fakeWorld()
+	local R, B, L = lmWorld()
+	truthy(lmbutton.install(), lmbutton.state.why)
+	withMounted(function()
+		joins = {}
+		local row = actionRow(R, B, L, 700)
+		eq(row.widget, "Component")
+		local kids = row.params.layout.params.children
+		eq(#kids, 2)
+		truthy(kids[1].__recipe and kids[1].__recipe.name == "BhpLineManagerButton", "this mod's button first")
+		eq(kids[2].widget, "ToggleButton"); eq(kids[2].path, AUTO)
+		eq(B.calls, 1, "base's A+ made once")
+		local b = lmDraw(kids[1])
+		eq(#b, 1)
+		eq(b[1].params.meta.id, lmbutton.BUTTON_ID)
+		eq(b[1].params.meta.class, "vehicle-button, secondary", "A+'s class")
+		eq(b[1].params.meta.tooltip, "Open the planner")
+		eq(#buttonsOf(react.render(kids[1])), 0, "a Button has a border and no ground, unlike A+")
+		local img = find(b[1], function(n) return n.widget == "ImageView" end)
+		eq(#img, 1); eq(img[1].params.path, jump.ICON)
+		eq(img[1].params.meta.class, "bhp-lm-icon", "the class its 24 is by")
+		eq(#find(b[1], function(n) return n.widget == "TextView" end), 0, "an icon button")
+		local pressed = nil
+		local keep = jump.press
+		jump.press = function(kind, entity, gc, via)
+			pressed = { kind, entity, gc, via }
+			return { action = "open", kind = kind, entity = entity, via = via }
+		end
+		b[1].params.onValueChange(1)
+		jump.press = keep
+		eq(pressed[1], "line"); eq(pressed[2], 700); eq(pressed[3], nil, "base's default container"); eq(pressed[4], "linemanager")
+		eq(lmbutton.last.action, "open")
+		local rd = lmbutton.read()
+		eq(rd.installed, true); eq(rd.selected, 700); eq(rd.drawn.line, 700); eq(rd.drawn.show, true); eq(rd.drawn.town, 42)
+		eq(rd.rows, 1); eq(rd.nameWatched, true)
+	end)
+end)
+
+lguarded("spec 11.74 look: the button is never drawn on: off before and after a press, and the next press opens too", function()
+	local w = fakeWorld()
+	local R, B, L = lmWorld()
+	truthy(lmbutton.install())
+	withMounted(function()
+		joins = {}
+		local item = lmItem(actionRow(R, B, L, 700))
+		local b = lmDraw(item)
+		local n = 0
+		local keep = jump.press
+		jump.press = function() n = n + 1; return { action = "refocus" } end
+		local ok, err = pcall(function()
+			for i = 1, 3 do
+				eq(#b, 1)
+				-- 0, not nil: with nil base's ToggleButton keeps its own state
+				eq(b[1].params.value, 0)
+				-- base sends the turned value, always 1 from a 0
+				b[1].params.onValueChange(1)
+				eq(n, i, "a press lost")
+				b = lmButtonsOf(react.render(item))
+			end
+			-- whatever value comes is a press
+			b[1].params.onValueChange(0)
+			eq(n, 4)
+		end)
+		jump.press = keep
+		truthy(ok, err)
+	end)
+end)
+
+test("spec 11.74 look: the css caps the icon at A+'s 24 and touches nothing but the mod's own class", function()
+	local f = assert(loadfile(root .. "/content/gui/bus_hub_planner/bhp.css.lua"))
+	local rules = {}
+	setfenv(f, setmetatable({ require = function(p)
+		if p == "::/gui/main/stylesheetutil.lua" then
+			return { makeAdder = function(result) return function(sel, t) rules[sel] = t; result[#result + 1] = { sel, t } end end }
+		end
+		return require(p)
+	end }, { __index = _G }))
+	f()
+	getfenv(f).data()
+	local i = assert(rules["ImageView!" .. lmbutton.ICON_CLASS], "no icon rule")
+	eq(i.maxSize[1], 24); eq(i.maxSize[2], 24)
+	eq(i.size, nil, "a fixed size would not shrink into the row as A+'s icon does"); eq(i.minSize, nil)
+	for sel in pairs(rules) do
+		truthy(not sel:find("vehicle-button", 1, true) and not sel:find("menu.management", 1, true), "a rule on base's row: " .. sel)
+	end
+end)
+
+lguarded("spec 11.74 (b): another icon, A+ in another recipe or before the install: base's node itself", function()
+	local w = fakeWorld()
+	local R, B, L = lmWorld()
+	truthy(lmbutton.install())
+	R.cur = "LinePanelActionButtons"
+	local n = B.makeIconToggleButton("vehicle-button, secondary", "::/gui/line_vehicle_mgmt/icons/symbol_replace.tga")
+	eq(n.widget, "ToggleButton"); eq(n.path, "::/gui/line_vehicle_mgmt/icons/symbol_replace.tga")
+	-- the vehicle manager's rows call the same field (manager_window.tl 5363, 5421)
+	R.cur = "VehicleManagerActionButtons"
+	n = B.makeIconToggleButton("vehicle-button, secondary", AUTO)
+	eq(n.widget, "ToggleButton")
+	eq(lmbutton.state.rows, 0)
+	-- a build where the recipe's name cannot be read: by the icon alone
+	R.getCurrentRecipeName = nil
+	n = B.makeIconToggleButton("vehicle-button, secondary", AUTO)
+	eq(n.widget, "Component")
+end)
+
+lguarded("spec 11.74 (c)(d): a cargo line, two lines, no name row, a name row of no line or of a stop: the row's shape is the same, the button draws nothing", function()
+	local w = fakeWorld()
+	local R, B, L = lmWorld()
+	truthy(lmbutton.install())
+	withMounted(function()
+		joins = {}
+		-- a cargo line alone
+		local row = actionRow(R, B, L, 702)
+		eq(row.widget, "Component"); eq(#row.params.layout.params.children, 2)
+		local b = lmDraw(lmItem(row))
+		eq(#b, 0, "a cargo line")
+		eq(lmbutton.read().drawn.show, false); eq(lmbutton.read().drawn.why, "cargo only")
+		-- its name row gone: two lines chosen (base draws no name row then)
+		for _, f in ipairs(R.unmounts) do f() end
+		R.unmounts = {}
+		row = actionRow(R, B, L, nil)
+		eq(row.widget, "Component"); eq(#row.params.layout.params.children, 2)
+		eq(lmbutton.selected(), nil)
+		local item = lmItem(row)
+		react.render(item)
+		item.hooks.steps[1]()
+		eq(#lmDraw(item), 0, "no line chosen")
+		eq(lmbutton.read().drawn.why, "no line chosen")
+		-- a stop's cargo (stopIndex), cargo icons of no line, another recipe's
+		R.cur, R.ctx = "LineOrDepotNameFilling", "name-2"
+		L.LineCargoDisplay{ lineEntity = 700, stopIndex = 0 }
+		L.LineCargoDisplay{ depotEntity = 5 }
+		L.LineCargoDisplay(nil)
+		R.cur = "LineManagerPanelHeader"
+		L.LineCargoDisplay{ lineEntity = 700, stepTimer = true }
+		eq(lmbutton.selected(), nil, "a line taken from another call")
+		eq(L.cargo, 5, "base's call made each time")
+	end)
+end)
+
+lguarded("spec 11.74 (j)(l): A then B chosen: a press is B's; the name row unmounted (closed, two lines): the line is forgotten and the button goes", function()
+	local w = fakeWorld()
+	local R, B, L = lmWorld()
+	truthy(lmbutton.install())
+	withMounted(function()
+		joins = {}
+		local row = actionRow(R, B, L, 700, "name-1")
+		local item = lmItem(row)
+		eq(#lmDraw(item), 1)
+		-- B in the same name row: the press is B's at once, before a read
+		actionRow(R, B, L, 720, "name-1")
+		local pressed = nil
+		local keep = jump.press
+		jump.press = function(kind, entity) pressed = entity; return { action = "refocus" } end
+		lmbutton.press()
+		eq(pressed, 720)
+		-- read again: drawn for B
+		item.hooks.steps[1]()
+		runJoins()
+		react.render(item)
+		eq(lmbutton.read().drawn.line, 720)
+		-- base keeps one handler a name row or each: either forgets B
+		R.unmounts[#R.unmounts]()
+		eq(lmbutton.selected(), nil)
+		item.hooks.steps[1]()
+		runJoins()
+		eq(#lmButtonsOf(react.render(item)), 0, "gone once the name row unmounted")
+		pressed = nil
+		local r = lmbutton.press()
+		jump.press = keep
+		eq(pressed, nil); eq(r.action, "none"); eq(r.why, "no line chosen")
+		eq(lmbutton.read().forgot, 1)
+		-- another name row mounted for a line before the first one's unmount
+		-- runs: that line stays
+		R.unmounts = {}
+		actionRow(R, B, L, 700, "name-1")
+		local old = R.unmounts[1]
+		actionRow(R, B, L, 721, "name-2")
+		old()
+		eq(lmbutton.selected(), 721, "the new name row's line forgotten by the old one's unmount")
+		R.unmounts[2]()
+		eq(lmbutton.selected(), nil)
+		-- with no context known: by the line
+		R.getCallingRecipeCtx = nil
+		R.unmounts = {}
+		actionRow(R, B, L, 700)
+		actionRow(R, B, L, 721)
+		R.unmounts[1]()
+		eq(lmbutton.selected(), 721)
+		R.unmounts[2]()
+		eq(lmbutton.selected(), nil)
+	end)
+end)
+
+lguarded("spec 11.74 (k): the chosen line's answer true, false, true: the button goes and comes; the same answer sets nothing and writes nothing", function()
+	local w = fakeWorld()
+	local R, B, L = lmWorld()
+	truthy(lmbutton.install())
+	withMounted(function()
+		joins = {}
+		local item = lmItem(actionRow(R, B, L, 700))
+		local seq0 = trace.read({ n = 1 }).seq
+		eq(#lmDraw(item), 1)
+		local box = mounted["BhpLineManagerButton#1"]
+		local before = box.v
+		item.hooks.steps[1]()
+		item.hooks.steps[1]()
+		eq(#joins, 1, "one join a read")
+		runJoins()
+		truthy(box.v == before, "the same answer set the state again")
+		eq(#trace.read({ kind = "jump.shows", after = seq0 }).entries, 1, "one record line for the first answer only")
+		-- run into another town: gone; back: there
+		w.lines[700].groups = { 310, 320 }
+		item.hooks.steps[1]()
+		runJoins()
+		eq(#lmButtonsOf(react.render(item)), 0)
+		w.lines[700].groups = { 310, 311, 312 }
+		item.hooks.steps[1]()
+		runJoins()
+		eq(#lmButtonsOf(react.render(item)), 1)
+		eq(#trace.read({ kind = "jump.shows", after = seq0, n = 10 }).entries, 3, "a record line for each change only")
+	end)
+end)
+
+lguarded("spec 11.74 (e): a failure in this mod's part gives base's node back, one warn line; a failing name-row part leaves base's cargo icons", function()
+	local w = fakeWorld()
+	local R, B, L, lines = lmWorld()
+	truthy(lmbutton.install())
+	local keepB = lmbutton.env.builtin
+	lmbutton.env.builtin = function() error("boom") end
+	R.cur = "LinePanelActionButtons"
+	local n1 = B.makeIconToggleButton("vehicle-button, secondary", AUTO)
+	local n2 = B.makeIconToggleButton("vehicle-button, secondary", AUTO)
+	eq(n1.widget, "ToggleButton"); eq(n2.widget, "ToggleButton")
+	eq(#lines, 1, "one warn line")
+	truthy(lines[1]:find("[BHP] warn", 1, true) == 1, lines[1])
+	eq(lmbutton.state.failed, 2)
+	lmbutton.env.builtin = keepB
+	-- the impl itself raising: base's node, no error out of the field
+	local keepT = lmbutton.toggle
+	lmbutton.toggle = function() error("worse") end
+	lmbutton.state.installed = false
+	lmbutton.install()
+	eq(B.makeIconToggleButton("x", AUTO).widget, "ToggleButton")
+	lmbutton.toggle = keepT
+	lmbutton.state.installed = false
+	lmbutton.install()
+	-- the name row's part raising: base's cargo icons as they come
+	R.cur = "LineOrDepotNameFilling"
+	local keepN = lmbutton.nameRow
+	lmbutton.state.nameWatched = false
+	local holder = L[lmbutton.MARK]
+	local c = L.LineCargoDisplay{ lineEntity = 700 }
+	eq(c.widget, "Cargo")
+	holder.impl = function() error("bad") end
+	c = L.LineCargoDisplay{ lineEntity = 700 }
+	eq(c.widget, "Cargo")
+	holder.impl = keepN
+end)
+
+lguarded("spec 11.74 (f)(g): installed twice or after a reload of the UI: one wrap; the wraps made before and after it are called on", function()
+	local w = fakeWorld()
+	local R, B, L = lmWorld()
+	-- another mod's wrap made before this one (its own row around A+)
+	local theirs = 0
+	local base = B.makeIconToggleButton
+	B.makeIconToggleButton = function(className, path, ...)
+		theirs = theirs + 1
+		local n = base(className, path, ...)
+		if path ~= AUTO then return n end
+		return { widget = "Component", theirs = true, params = { layout = { params = { children = { n } } } } }
+	end
+	truthy(lmbutton.install())
+	truthy(lmbutton.install(), "the second call")
+	-- a reload of the UI: this module's state anew, base's table kept
+	lmbutton.reset()
+	lmbutton.item = nil
+	truthy(lmbutton.install())
+	-- and a wrap of another mod after this one
+	local after = 0
+	local mine = B.makeIconToggleButton
+	B.makeIconToggleButton = function(...)
+		after = after + 1
+		return mine(...)
+	end
+	local row = actionRow(R, B, L, 700)
+	eq(after, 1); eq(theirs, 1); eq(B.calls, 1)
+	eq(row.widget, "Component")
+	local kids = row.params.layout.params.children
+	eq(#kids, 2); truthy(kids[1].__recipe ~= nil); eq(kids[2].theirs, true)
+	eq(#find(row, function(n) return n.__recipe and n.__recipe.name == "BhpLineManagerButton" end), 1, "one button")
+	-- the name row's field: wrapped once too
+	local rows = 0
+	for _ = 1, 3 do actionRow(R, B, L, 701) end
+	lmbutton.reset()
+	lmbutton.item = nil
+	lmbutton.install()
+	actionRow(R, B, L, 703)
+	eq(L.cargo, 5, "base's cargo icons once a call")
+	eq(lmbutton.selected(), 703, "the new module notes the line")
+end)
+
+lguarded("spec 11.74 (h): no makeIconToggleButton or no module: not installed, one warn line, no error; no LineCargoDisplay: no line, one warn line", function()
+	local w = fakeWorld()
+	local R, B, L, lines = lmWorld()
+	B.makeIconToggleButton = nil
+	eq(lmbutton.install(), false)
+	eq(lmbutton.state.installed, false); truthy(lmbutton.state.why:find("makeIconToggleButton", 1, true), lmbutton.state.why)
+	eq(B[lmbutton.MARK], nil, "no holder left")
+	eq(#lines, 1)
+	lmbutton.install()
+	eq(#lines, 1, "one line, however often")
+	lmbutton.env.buttons = function() return nil end
+	eq(lmbutton.install(), false)
+	-- the field there, LineCargoDisplay not: the row has the button, never shown
+	restoreLm()
+	R, B, L, lines = lmWorld()
+	L.LineCargoDisplay = nil
+	truthy(lmbutton.install())
+	withMounted(function()
+		joins = {}
+		R.cur = "LinePanelActionButtons"
+		local row = B.makeIconToggleButton("vehicle-button, secondary", AUTO)
+		eq(row.widget, "Component")
+		eq(lmbutton.state.nameWatched, true); truthy(lmbutton.state.nameWhy ~= nil)
+		eq(#lines, 1)
+		eq(#lmDraw(lmItem(row)), 0)
+	end)
+end)
+
+test("spec 11.74: the action bar's config installs the line manager's button too, each in its own pcall", function()
+	local jb = require(P .. "jumpbar.lua")
+	local keepJ, keepL = jb.install, lmbutton.install
+	local got = {}
+	jb.install = function() got[#got + 1] = "bar"; error("bar failed") end
+	lmbutton.install = function() got[#got + 1] = "lm" end
+	local printed = {}
+	local keepP = print
+	local ok, err = pcall(function()
+		local f = assert(loadfile(root .. "/content/gui/bhp_jump_bar.script.lua"))
+		local env = setmetatable({ print = function(s) printed[#printed + 1] = s end }, { __index = _G })
+		setfenv(f, env)
+		f()
+		env.data().install({})
+	end)
+	jb.install, lmbutton.install = keepJ, keepL
+	truthy(ok, err)
+	eq(table.concat(got, ","), "bar,lm", "the line manager's install after the bar's failed")
+	eq(#printed, 1)
+end)
+
+lguarded("spec 11.74 (f) e2e: jumpshow has lm; lmjump presses the chosen line through the bridge", function()
+	local w = fakeWorld()
+	local R, B, L = lmWorld()
+	truthy(lmbutton.install())
+	actionRow(R, B, L, 700)
+	freshBridge()
+	local ext = loadExt()
+	local r = assert(call(ext, "jumpshow", nil))
+	truthy(type(r.lm) == "table", "no lm in jumpshow")
+	eq(r.lm.installed, true); eq(r.lm.selected, 700)
+	local keep = jump.press
+	local pressed = nil
+	jump.press = function(kind, entity, gc, via)
+		pressed = { kind, entity, via }
+		return { action = "none", kind = kind, entity = entity, via = via, why = "x" }
+	end
+	local ok, err = pcall(function()
+		local rr = assert(call(ext, "lmjump", nil))
+		eq(rr.jump.via, "linemanager"); eq(rr.jump.entity, 700)
+	end)
+	jump.press = keep
+	truthy(ok, err)
+	eq(pressed[1], "line"); eq(pressed[2], 700); eq(pressed[3], "linemanager")
+	bridge.reset()
+end)
+end
+end)()
+
+------------------------------------------------------------------------
+-- spec 11.75: a stop only trams stop at (the base game's Underground Stop)
+------------------------------------------------------------------------
+;(function()
+local trace = require(P .. "trace.lua")
+local codec = require(P .. "codec.lua")
+local route = require(P .. "route.lua")
+local ui = require(P .. "ui.lua").get()
+
+-- Town 1175: a ring of streets with no track, and under it the tram-only
+-- stop U (610) on its construction's own street 6510, tied to the ring by a
+-- ramp at each end (6511, 6512) with track the player laid. A (601) and B
+-- (602) street stops. lines, stops: the snapshot's, set by a test.
+--
+--         511 ---U--- 512          (6510; 6511 and 6512 the ramps)
+--        /               \
+--   506(-200,200)     504(200,200)
+--     |                   |
+--   501(-200,0) -A- 502 -B- 503(200,0)
+local world = {}
+local function townStops()
+	return {
+		{ id = "g601", entity = 601, x = -100, y = 0, name = "A" },
+		{ id = "g602", entity = 602, x = 100, y = 0, name = "B" },
+		{ id = "g610", entity = 610, x = 0, y = 300, mx = 1, my = 301, name = "U", terminal = true, tramOnly = true,
+			areas = { { x = 0, y = 300, r = 200 } } },
+	}
+end
+local function ringStreets()
+	local function st(id, n0, n1, x0, y0, x1, y1, more)
+		local e = { id = id, node0 = n0, node1 = n1, x0 = x0, y0 = y0, x1 = x1, y1 = y1, free = true, track = "none" }
+		for k, v in pairs(more or {}) do e[k] = v end
+		return e
+	end
+	local rail = { road = false, tram = true, track = "electric", free = false }
+	local own = { road = false, tram = true, track = "electric", free = false, con = true }
+	return { st(6501, 501, 502, -200, 0, 0, 0), st(6502, 502, 503, 0, 0, 200, 0), st(6503, 503, 504, 200, 0, 200, 200),
+		st(6506, 506, 501, -200, 200, -200, 0), st(6511, 506, 511, -200, 200, -100, 300, rail),
+		st(6510, 511, 512, -100, 300, 100, 300, own), st(6512, 512, 504, 100, 300, 200, 200, rail) }
+end
+do
+	local before = fakeRead.snapshot
+	fakeRead.snapshot = function(t)
+		if t ~= 1175 then return before(t) end
+		local buildings = {}
+		for i = 0, 8 do
+			buildings[#buildings + 1] = { entity = 3300 + i, x = i * 40 - 160, y = i % 2 * 40 + 20, cap = 10, use = "R", level = 1 }
+		end
+		local own, lines = {}, {}
+		for _, s in ipairs(world.stops) do own[s.entity] = true end
+		for l, info in pairs(world.lines) do
+			local pts = {}
+			for i, g in ipairs(info.groups) do pts[i] = { x = 0, y = 0, group = g } end
+			lines[l] = { name = "L" .. l, groups = info.groups, points = pts, stops = info.stops, nodes = info.nodes,
+				veh = info.veh or { bus = 0, tram = 0, other = 0 } }
+		end
+		return { town = 1175, name = "Underham", shape = { x = 0, y = 100, radius = 400 }, buildings = buildings,
+			streets = ringStreets(), stops = world.stops, hubs = world.hubs, lines = lines, townGroups = own }
+	end
+end
+
+-- opts: depot (the town has a tram depot), lines, stops, hubs
+local function open(opts)
+	opts = opts or {}
+	reset()
+	trace.reset()
+	world = { stops = opts.stops or townStops(), lines = opts.lines or {}, hubs = opts.hubs or {} }
+	for _, s in ipairs(world.stops) do alive[s.entity] = true end
+	fakeTramOnly = { [610] = true, [611] = true }
+	fakeDepots = opts.depot and { { id = 7700, x = -200, y = 300, net = {} } } or {}
+	local m = assert(model.open(1175))
+	m.tab = "lines"
+	return m
+end
+local function utest(name, fn)
+	test("spec 11.75 " .. name, function()
+		local ok, err = pcall(fn)
+		fakeDepots, fakeTramOnly, fakeStreets = {}, {}, nil
+		for _, e in ipairs({ 601, 602, 603, 610, 611, 612, 900 }) do alive[e] = nil end
+		if not ok then error(err, 0) end
+	end)
+end
+local function S(m, id) return planMod.stop(m.state, id) end
+local function groupOfLine(m, line)
+	for _, g in ipairs(m.state.groups) do
+		for _, l in ipairs(g.lines or {}) do if l == line then return g end end
+	end
+end
+local function has(list, id)
+	for _, x in ipairs(list) do if (type(x) == "table" and x.id or x) == id then return true end end
+	return false
+end
+local function menuKeys(m, id)
+	local out = {}
+	for _, it in ipairs(controls.menuItems(m, id)) do out[#out + 1] = it.key end
+	return table.concat(out, ",")
+end
+
+utest("(a) the real read.stations: buses, buses and trams, trams alone, rail, trams and rail, trams alone on the street: stops, candidates, tramOnly", function()
+	withStationsApi(function(real)
+		local E, SS, SGS, O, U = api.type, api.engine.system.stationSystem, api.engine.system.stationGroupSystem,
+			api.engine.util.octree, api.engine.util
+		local LS = api.engine.system.lineSystem
+		local keep = { E.ComponentType.STATION, E.enum, SS.getStations, SGS.getStationGroup, SGS.getCarriers,
+			O.findEntitiesInCircle, U.getEntityName, api.engine.getComponent, U.station.isStationOfType,
+			LS.getLinesForStationGroup }
+		local ok, err = pcall(function()
+			E.ComponentType.STATION = 4
+			-- the enums' values and the carriers of 61, 62 and 63 as an e2e read
+			-- them (2026-12-22: a bus terminal, one with tram track, the
+			-- Underground Stop)
+			E.enum = { Carrier = { ROAD = 0, RAIL = 1, TRAM = 2 }, TransportMode = { BUS = 3, TRUCK = 4, TRAM = 5,
+				ELECTRIC_TRAM = 6, TRAIN = 7 } }
+			local carriers = { [61] = { { 0 }, { 3, 4 } }, [62] = { { 0, 2 }, { 3, 4, 5, 6 } }, [63] = { { 2 }, { 5, 6 } },
+				[64] = { { 1 }, { 7 } }, [65] = { { 1, 2 }, { 5, 6, 7 } }, [66] = { { 2 }, { 5 } }, [67] = { {}, {} } }
+			local stationsOf = {}
+			SS.getStations = function() return { 711, 712, 713, 714, 715, 716, 717 } end
+			O.findEntitiesInCircle = function() return {} end
+			SGS.getStationGroup = function(st) return st >= 711 and st <= 717 and st - 650 or -1 end
+			SGS.getCarriers = function(g) return carriers[g] end
+			U.getEntityName = function(e) return "S" .. tostring(e) end
+			U.station.isStationOfType = function(_, cargo) return not cargo end
+			LS.getLinesForStationGroup = function() return {} end
+			for g = 61, 67 do stationsOf[g] = { stations = { g + 650 } } end
+			local inner = api.engine.getComponent
+			api.engine.getComponent = function(e, t)
+				if t == 4 and e >= 711 and e <= 717 then
+					return { catchmentAreas = { { position = { x = e, y = 0 }, radius = 200 }, { position = { x = e + 10, y = 0 }, radius = 200 } },
+						terminals = { 1, 2 } }
+				end
+				if t == 1 and stationsOf[e] then return stationsOf[e] end
+				if t == 2 and e == 716 then return {} end
+				return inner(e, t)
+			end
+			local stops, hubs, own = real.stations(45, { x = 700, y = 0, radius = 300 })
+			local byStop, byHub = {}, {}
+			for _, st in ipairs(stops) do byStop[st.entity] = st end
+			for _, h in ipairs(hubs) do byHub[h.id] = h end
+			-- buses stop there: a stop and a candidate as before, no mark
+			for _, g in ipairs({ 61, 62 }) do
+				truthy(byStop[g], g .. " is a stop"); eq(byStop[g].tramOnly, nil, g .. " no mark"); eq(byStop[g].terminal, true)
+				truthy(byHub[g], g .. " is a candidate"); eq(byHub[g].busReady, true); eq(byHub[g].kind, "bus")
+			end
+			-- trams alone: a stop as a terminal is, no candidate
+			local u = assert(byStop[63], "the tram-only stop is no stop")
+			eq(u.tramOnly, true); eq(u.terminal, true); eq(u.id, "g63")
+			eq(u.x, 713); eq(u.mx, 718, "its mark in its middle"); eq(u.cx, 718)
+			eq(#u.areas, 2); eq(u.areas[1].r, 200, "its own radius")
+			eq(u.cargo, nil)
+			eq(byHub[63], nil, "no hub candidate")
+			eq(own[63], true)
+			-- a train station, with tram platforms or not: only a candidate
+			for _, g in ipairs({ 64, 65 }) do
+				eq(byStop[g], nil, g .. " is no stop"); eq(byHub[g].kind, "rail"); eq(byHub[g].busReady, false)
+			end
+			-- on the street: a stop with no station building
+			truthy(byStop[66]); eq(byStop[66].tramOnly, true); eq(byStop[66].terminal, nil); eq(byHub[66], nil)
+			-- modes not read: neither
+			eq(byStop[67], nil); eq(byHub[67], nil)
+			eq(real.tramOnly(63), true); eq(real.tramOnly(62), false); eq(real.tramOnly(65), false); eq(real.tramOnly(67), false)
+			eq(real.tramOnly(nil), false)
+		end)
+		E.ComponentType.STATION, E.enum, SS.getStations, SGS.getStationGroup, SGS.getCarriers,
+			O.findEntitiesInCircle, U.getEntityName, api.engine.getComponent, U.station.isStationOfType,
+			LS.getLinesForStationGroup = realUnpack(keep, 1, 10)
+		if not ok then error(err, 0) end
+	end)
+end)
+
+utest("(b) opened again: the tram-only stop stays with its mark, past the town's list too; it goes once neither buses nor trams stop there", function()
+	local m = open()
+	eq(S(m, "g610").tramOnly, true)
+	eq(S(m, "g610").mx, 1)
+	eq(S(m, "g601").tramOnly, nil)
+	model.exclude(m, "g610")
+	-- not in the save: read from the game at each open
+	eq(planMod.stop(store.load(1175), "g610").tramOnly, nil, "the mark is not saved")
+	m = assert(model.open(1175))
+	eq(S(m, "g610").tramOnly, true)
+	eq(S(m, "g610").excluded, true)
+	-- the town's list has it no more, trams stop there still
+	local keep = fakeRead.takesBuses
+	fakeRead.takesBuses = function(e) return e ~= 610 and keep(e) end
+	local ok, err = pcall(function()
+		table.remove(world.stops, 3)
+		m = assert(model.open(1175))
+		eq(S(m, "g610").tramOnly, true, "kept past the list")
+		eq(m.gone, 0)
+		fakeTramOnly = {}
+		m = assert(model.open(1175))
+		eq(S(m, "g610"), nil, "neither stops there")
+		eq(m.gone, 1)
+	end)
+	fakeRead.takesBuses = keep
+	if not ok then error(err, 0) end
+end)
+
+utest("(b) a saved hub only trams stop at by now is chosen again", function()
+	local m = open()
+	m.state.hub = { kind = "stop", id = "g610" }
+	model.save(m)
+	m = assert(model.open(1175))
+	truthy(m.state.hub.id ~= "g610", "the hub is a tram-only stop")
+	eq(m.hubPick.from, "gone")
+end)
+
+utest("(c) a line through the tram-only stop is a tram group: with trams, with no vehicles and no depot; from it, through the hub, both ways round", function()
+	local TRAMS, NONE = { bus = 0, tram = 2, other = 0 }, nil
+	local both = { { bus = true, tram = true }, { bus = false, tram = true }, { bus = true, tram = true } }
+	for _, veh in ipairs({ TRAMS, false }) do
+		local v = veh or NONE
+		for _, groups in ipairs({ { 601, 610, 602 }, { 610, 602, 601 }, { 601, 610 }, { 610, 601 } }) do
+			local what = table.concat(groups, ">") .. (veh and " trams" or " empty")
+			local m = open({ lines = { [900] = { groups = groups, veh = v, stops = both } } })
+			eq(m.readSkipped[900], nil, what)
+			local g = assert(groupOfLine(m, 900), what .. ": no group")
+			eq(planMod.mode(g), "tram", what)
+			truthy(planMod.hasTramOnly(m.state, g), what)
+			truthy(planMod.inGroup(S(m, "g610"), g.id), what)
+			eq(planMod.status(m.state, g), "built", what)
+			if veh then eq(g.origin.pick, nil) else
+				eq(g.origin.pick.mode, "tram", what); eq(g.origin.pick.why, "tramonly", what); eq(g.origin.pick.depots, 0)
+			end
+		end
+		-- both ways round: one group
+		local m = open({ lines = { [900] = { groups = { 601, 602, 610 }, veh = v }, [901] = { groups = { 601, 610, 602 }, veh = v } } })
+		local g = assert(groupOfLine(m, 900))
+		eq(g, groupOfLine(m, 901)); eq(g.kind, "loop"); eq(planMod.mode(g), "tram")
+	end
+	-- a line without it and without vehicles is a bus as before
+	local m = open({ lines = { [900] = { groups = { 601, 602 } } } })
+	eq(planMod.mode(groupOfLine(m, 900)), "bus")
+	eq(groupOfLine(m, 900).origin.pick.why, "nodepot")
+end)
+
+utest("(d) put into a bus group: refused with the dialog, buses running or not; the plan and the Undo as they were; a tram group takes it", function()
+	for _, running in ipairs({ false, true }) do
+		local m = open({ lines = { [900] = { groups = { 601, 602 }, veh = { bus = running and 1 or 0, tram = 0, other = 0 } } } })
+		local g = groupOfLine(m, 900)
+		alive[900] = true
+		if running then lineVehicles[900] = { 9001 } end
+		model.refreshLive(m)
+		eq(model.modeLock(m, g), running and "bus" or nil)
+		eq(m.state.current, g.id)
+		local before, undo, seq = codec.planToText(m.state, { window = true }), #m.history.undo, m.dialogSeq or 0
+		truthy(controls.openMenu(m, "g610"))
+		truthy(controls.pickMenu(m, "join", "g610"), "the menu has the entry")
+		eq(codec.planToText(m.state, { window = true }), before, "the plan changed")
+		eq(#m.history.undo, undo, "an Undo step")
+		eq(m.dialogSeq, seq + 1, "one dialog")
+		eq(m.dialog.kind, "fail")
+		eq(m.dialog.text, running and "BHP_JOIN_TRAMONLY_BUSES" or "BHP_JOIN_TRAMONLY_SWITCH")
+		eq(m.menu, nil)
+		-- why, in the record
+		local e = trace.read({ kind = "plan.join" }).entries
+		eq(#e, 1); eq(e[1].data.refused, "tramonly"); eq(e[1].data.stop, "g610"); eq(e[1].data.group, g.id)
+		eq(e[1].data.buses, running)
+		-- the plan's own function refuses too
+		eq(planMod.join(m.state, "g610"), false)
+		if not running then
+			truthy(model.setMode(m, g.id, "tram"))
+			truthy(model.join(m, "g610"))
+			eq(S(m, "g610").group, g.id)
+			eq(m.dialogSeq, seq + 1, "no other dialog")
+		end
+		alive[900] = nil
+	end
+end)
+
+utest("(m) while a build runs the stop is refused with no dialog, as every edit", function()
+	local m = open({ lines = { [900] = { groups = { 601, 602 } } } })
+	m.busy = true
+	eq(model.join(m, "g610"), false)
+	eq(m.dialog, nil)
+	eq(#trace.read({ kind = "plan.join" }).entries, 0)
+	m.busy = false
+end)
+
+utest("(e) a group with the tram-only stop is not made a bus group; without it, it is; after Undo and Redo too", function()
+	local m = open({ lines = { [900] = { groups = { 601, 610, 602 } } } })
+	local gid = groupOfLine(m, 900).id
+	local function G() return planMod.group(m.state, gid) end
+	local undo = #m.history.undo
+	eq(model.setMode(m, gid, "bus"), false)
+	eq(planMod.setMode(m.state, gid, "bus"), false)
+	eq(#m.history.undo, undo)
+	eq(model.modeRefused(m, G()).bus, "BHP_TIP_MODE_TRAMONLY")
+	truthy(model.leave(m, "g610"))
+	eq(model.modeRefused(m, G()), nil)
+	model.undo(m)
+	eq(model.modeRefused(m, G()).bus, "BHP_TIP_MODE_TRAMONLY")
+	eq(model.setMode(m, gid, "bus"), false, "back in it after the Undo")
+	model.redo(m)
+	truthy(model.setMode(m, gid, "bus"), "out of it after the Redo")
+	-- (a bus group again: the stop is refused)
+	eq(model.join(m, "g610"), false)
+	-- trams running: their reason goes first
+	m = open({ lines = { [900] = { groups = { 601, 610, 602 }, veh = { bus = 0, tram = 1, other = 0 } } } })
+	alive[900] = true
+	lineVehicles[900], fakeTramVehicles[9002] = { 9002 }, true
+	model.refreshLive(m)
+	eq(model.modeLock(m, groupOfLine(m, 900)), "tram")
+	eq(model.modeRefused(m, groupOfLine(m, 900)), nil, "the vehicles' reason alone")
+	eq(model.setMode(m, groupOfLine(m, 900).id, "bus"), false)
+	alive[900], fakeTramVehicles[9002] = nil, nil
+end)
+
+utest("(f) a new group of the tram-only stop is a tram group in a town with no depot; of another stop a bus group", function()
+	local m = open({ lines = { [900] = { groups = { 601, 602 } } } })
+	truthy(controls.doubleClickStop(m, "g610"))
+	local g = planMod.group(m.state, m.state.current)
+	eq(S(m, "g610").group, g.id); eq(planMod.mode(g), "tram")
+	eq(planMod.tramMode(g), "bhp", "カスタム, as every new tram group")
+	local other = m.state.hub.id == "g601" and "g602" or "g601"
+	truthy(controls.pickMenu(m, "newgroup", other))
+	eq(planMod.mode(planMod.group(m.state, m.state.current)), "bus")
+end)
+
+utest("(g) a town with no lines: the first bus group leaves the tram-only stop unsorted, the first tram group has it; the saved plan opened again the same", function()
+	for _, depot in ipairs({ false, true }) do
+		local m = open({ depot = depot })
+		for pass = 1, 2 do
+			local what = (depot and "tram" or "bus") .. " town, open " .. pass
+			local g = m.state.groups[1]
+			eq(planMod.mode(g), depot and "tram" or "bus", what)
+			eq(S(m, "g601").group, g.id, what); eq(S(m, "g602").group, g.id, what)
+			eq(S(m, "g610").group, depot and g.id or nil, what)
+			eq(has(model.unsorted(m), "g610"), not depot, what .. ": unsorted")
+			eq(m.dialog, nil, what .. ": no dialog")
+			model.save(m)
+			m = assert(model.open(1175))
+		end
+	end
+	-- placed since the save (sync): the same
+	local stops = townStops()
+	local u = table.remove(stops)
+	local m = open({ stops = stops })
+	model.save(m)
+	alive[610] = true
+	stops[#stops + 1] = u
+	m = assert(model.open(1175))
+	eq(S(m, "g610").tramOnly, true); eq(S(m, "g610").group, nil)
+	-- the option's press with the stop missing from the plan (changeOption)
+	for i, s in ipairs(m.state.stops) do if s.id == "g610" then table.remove(m.state.stops, i) break end end
+	truthy(model.changeOption(m, m.state.option))
+	eq(S(m, "g610").group, nil); eq(S(m, "g610").tramOnly, true)
+	-- (it reaches buildings: the coverage counts its circle)
+	truthy(#planMod.unsorted(m.state) >= 1)
+end)
+
+utest("(g) put back by hand or by the cargo's exclusion: into a bus group never, into a tram group as before", function()
+	local cargo = { [610] = true }
+	for _, by in ipairs({ "hand", "cargo" }) do
+		local function out(m)
+			if by == "hand" then truthy(model.exclude(m, "g610")) else eq(planMod.excludeCargo(m.state, cargo, true), 1) end
+		end
+		local function back(m)
+			if by == "hand" then truthy(model.restore(m, "g610")) else eq(planMod.excludeCargo(m.state, {}, true), 1) end
+			eq(S(m, "g610").excluded, false)
+		end
+		-- its group is a bus group by now
+		local m = open({ lines = { [900] = { groups = { 601, 610, 602 } } } })
+		local g = groupOfLine(m, 900)
+		out(m)
+		eq(planMod.hasTramOnly(m.state, g), false, by .. ": out of the plan it does not count")
+		truthy(model.setMode(m, g.id, "bus"))
+		back(m)
+		eq(S(m, "g610").group, nil, by .. ": into the bus group")
+		-- a tram group still
+		m = open({ lines = { [900] = { groups = { 601, 610, 602 } } } })
+		out(m); back(m)
+		eq(S(m, "g610").group, groupOfLine(m, 900).id, by .. ": back in its tram group")
+	end
+end)
+
+utest("(h) not a hub: no entry in the menu, refused by every way in, not chosen by the open", function()
+	local m = open({ lines = { [900] = { groups = { 601, 602 } } } })
+	truthy(menuKeys(m, "g601"):find("hub", 1, true), "a bus stop's menu has it")
+	eq(menuKeys(m, "g610"), "join,newgroup,close")
+	local was, undo = m.state.hub.id, #m.history.undo
+	eq(model.stopToHub(m, S(m, "g610")), false)
+	eq(model.setHub(m, { kind = "stop", id = "g610" }, "U"), false)
+	eq(model.setHub(m, { kind = "cand", id = 610 }, "U"), false)
+	eq(m.state.hub.id, was); eq(#m.history.undo, undo)
+	-- the stop nearest the centre (rule 3) and nearest the train station
+	-- (rule 1): the tram-only one is passed over
+	local stops = townStops()
+	stops[3].x, stops[3].y, stops[3].terminal = 0, 100, nil
+	m = open({ stops = stops })
+	eq(m.hubPick.rule, 3); truthy(m.state.hub.id ~= "g610")
+	m = open({ stops = stops, hubs = { { id = 640, x = 0, y = 90, name = "Rail", kind = "rail", busReady = false, town = true } } })
+	eq(m.hubPick.station, 640); eq(m.hubPick.rule, 1); truthy(m.state.hub.id ~= "g610", tostring(m.state.hub.id))
+end)
+
+utest("(h2) taken out of the plan: its right click opens no menu on the lines tab (an excluded bus terminal's still does), the stops tab's puts it back", function()
+	local stops = townStops()
+	stops[1].terminal = true
+	local m = open({ stops = stops, lines = { [900] = { groups = { 602, 610 } } } })
+	S(m, "g601").excluded, S(m, "g610").excluded = true, true
+	eq(controls.openMenu(m, "g610"), false); eq(m.menu, nil)
+	eq(menuKeys(m, "g610"), "")
+	eq(controls.openMenu(m, "g601"), true); eq(menuKeys(m, "g601"), "hub,close")
+	m.tab = "stops"
+	eq(controls.openMenu(m, "g610"), true); eq(menuKeys(m, "g610"), "restore,close")
+end)
+
+utest("(i) a new group with the tram-only stop on カスタム: the lanes read its station, a way runs through its mouths, the ring's bare streets are to lay, its own street is not", function()
+	-- (the hub is another stop: a hub does not join a group)
+	local stops = townStops()
+	stops[4] = { id = "g603", entity = 603, x = -200, y = 100, name = "H" }
+	local m = open({ stops = stops })
+	m.state.hub = { kind = "stop", id = "g603" }
+	truthy(controls.doubleClickStop(m, "g610"))
+	local g = planMod.group(m.state, m.state.current)
+	model.setNoHub(m, g.id, true)
+	truthy(model.join(m, "g601")); truthy(model.join(m, "g602"))
+	truthy(model.setKind(m, g.id, "loop1"))
+	eq(planMod.mode(g), "tram"); eq(planMod.tramMode(g), "bhp")
+	truthy(not model.setRoute(m, g.id, { mode = "vanilla" }), "標準 needs tram lines, as before")
+	local terms = { { entity = 601, edge = 6501, t = 0.5 }, { entity = 602, edge = 6502, t = 0.5 },
+		{ entity = 610, edge = 6510, t = 0.5 } }
+	local byEntity = { [601] = true, [602] = true, [610] = true }
+	local keepNodes, keepFind, keepCan = fakeRead.stopNodes, fakeRead.findPath, fakeRead.canFindPath
+	fakeRead.canFindPath = function() return true end
+	fakeRead.stopNodes = function(e)
+		return byEntity[e] and { { entity = e, index = 0 }, { entity = e, index = 1 } } or {}
+	end
+	fakeRead.findPath = function() return false end
+	m.vanillaOn = true
+	local ok, err = pcall(function()
+		local req
+		withLaneReadG(function(r) req = r; return tramtown.laneRead(m.snap.streets, terms) end, function()
+			m.vlines, m.routes, m.track = {}, {}, nil
+			model.prepareWays(m)
+			truthy(req, "no lanes read"); eq(req.trams, true); truthy(has(req.stations, 610), "its station is not read")
+			local legs = assert(require(P .. "e2e_dump.lua").paths(m, { group = g.id })).groups[1].lines[1].legs
+			eq(#legs, 3)
+			local ran = {}
+			for i, lg in ipairs(legs) do
+				eq(lg.source, "bhp", "leg " .. i)
+				for _, e in ipairs(lg.edges) do ran[type(e) == "table" and e.id or e] = true end
+			end
+			truthy(ran[6510] and ran[6511] and ran[6512], "through both ramps and the station's street")
+			local lay = {}
+			for _, e in ipairs(model.track(m).lay) do lay[e.id] = true end
+			truthy(lay[6501] and lay[6502], "the ring's bare streets")
+			eq(lay[6510], nil, "the station's own street"); eq(lay[6511], nil, "a ramp with track"); eq(lay[6512], nil)
+		end)
+	end)
+	fakeRead.stopNodes, fakeRead.findPath, fakeRead.canFindPath = keepNodes, keepFind, keepCan
+	if not ok then error(err, 0) end
+end)
+
+utest("(l) which stops count: taken out by hand with a line through it, the group's own first stop, a stop of two groups", function()
+	-- excluded by hand, the line still stops there (lineIn): counted
+	local m = open({ lines = { [900] = { groups = { 601, 610, 602 } } } })
+	S(m, "g610").excluded = true
+	model.save(m)
+	m = assert(model.open(1175))
+	local g = groupOfLine(m, 900)
+	eq(S(m, "g610").excluded, true); eq(S(m, "g610").lineIn, true)
+	eq(planMod.mode(g), "tram"); eq(planMod.hasTramOnly(m.state, g), true)
+	eq(model.setMode(m, g.id, "bus"), false)
+	-- the group's own first stop (start), the hub further on
+	m = open({ lines = { [900] = { groups = { 610, 602, 601 } } } })
+	g = groupOfLine(m, 900)
+	eq(g.start and g.start.stop, "g610")
+	truthy(model.exclude(m, "g610"), "taken out: the line starts there all the same")
+	eq(planMod.hasTramOnly(m.state, planMod.group(m.state, g.id)), true)
+	-- two tram lines share it: both groups count it (group and alsoIn)
+	local TRAM, BUS = { bus = 0, tram = 1, other = 0 }, { bus = 1, tram = 0, other = 0 }
+	m = open({ lines = { [900] = { groups = { 601, 610 }, veh = TRAM }, [901] = { groups = { 602, 610 }, veh = TRAM } } })
+	eq(planMod.hasTramOnly(m.state, groupOfLine(m, 900)), true); eq(planMod.hasTramOnly(m.state, groupOfLine(m, 901)), true)
+	-- a bus line's group and a tram line's: put back, only the tram's
+	for _, first in ipairs({ BUS, TRAM }) do
+		m = open({ lines = { [900] = { groups = { 601, 610 }, veh = first },
+			[901] = { groups = { 602, 610 }, veh = first == BUS and TRAM or BUS } } })
+		local tram = groupOfLine(m, first == BUS and 901 or 900)
+		eq(#planMod.groupsOf(m.state, S(m, "g610")), 2, "in both as read")
+		truthy(model.exclude(m, "g610")); truthy(model.restore(m, "g610"))
+		eq(S(m, "g610").group, tram.id); eq(S(m, "g610").alsoIn, nil)
+	end
+	-- nil, junk
+	eq(planMod.hasTramOnly(nil, nil), false); eq(planMod.hasTramOnly({}, {}), false)
+	eq(planMod.hasTramOnly(m.state, nil), false)
+end)
+
+utest("(n) a line with buses through it is a bus group as before; without its buses it can be a tram group, and then no bus group", function()
+	local m = open({ lines = { [900] = { groups = { 601, 610, 602 }, veh = { bus = 1, tram = 0, other = 0 } } } })
+	local g = groupOfLine(m, 900)
+	eq(planMod.mode(g), "bus"); truthy(planMod.inGroup(S(m, "g610"), g.id))
+	eq(planMod.status(m.state, g), "built")
+	eq(model.modeRefused(m, g), nil, "it is a bus group: nothing to refuse")
+	truthy(model.setMode(m, g.id, "tram"), "no vehicle now")
+	eq(model.setMode(m, g.id, "bus"), false)
+end)
+
+utest("the e2e's state: stops' and groups' tramOnly, busBlocked with its reason; the grey button and its tooltip; mode answers blocked", function()
+	local m = open({ lines = { [900] = { groups = { 601, 610, 602 } }, [901] = { groups = { 601, 602 } } } })
+	bridge.reset()
+	saveData[proto.REQ_KEY] = { reqs = { { seq = 1, op = "undo", args = {}, wall = 5000 } } }
+	saveData[proto.REP_KEY] = { reports = { { seq = 1, op = "undo", changed = false } } }
+	clock = clock + 100
+	bridge.setPlanner({ token = {}, m = m, town = 1175, gameCtx = {}, refresh = function() end })
+	local ext = loadExt()
+	alive[1175] = true -- the town, for the commands' args
+	local over = { component = function(e, kind) return kind == "TOWN" and e == 1175 and {} or nil end }
+	local ok, err = pcall(function()
+		local g, plain = groupOfLine(m, 900), groupOfLine(m, 901)
+		local r = assert(call(ext, "mode", { group = g.id, mode = "bus" }, over))
+		eq(r.changed, false); eq(r.blocked, true); eq(r.locked, nil)
+		local tree = react.render(ui.Planner{ town = 1175, opened = { serial = 1175, m = m } })
+		local segs = find(tree, function(n) return n.widget == "ToggleButtonGroup" and n.params.meta
+			and tostring(n.params.meta.class):find("bhp-seg-mode", 1, true) end)
+		local b = segs[1].params.buttons[1]
+		eq(b.meta.class, "disabled"); eq(b.meta.tooltip, "BHP_MODE_BUS\nBHP_TIP_MODE_TRAMONLY")
+		eq(segs[1].params.buttons[2].meta.class, nil)
+		eq(segs[2].params.buttons[1].meta.class, nil, "a group without it")
+		clock = clock + 100
+		frames(newCtx(), 1)
+		local st = assert(call(ext, "state", {}, over))
+		local stops, groups = {}, {}
+		for _, s in ipairs(st.stops) do stops[s.id] = s end
+		for _, x in ipairs(st.groups) do groups[x.id] = x end
+		eq(stops.g610.tramOnly, true); eq(stops.g610.terminal, true); eq(stops.g601.tramOnly, nil)
+		eq(groups[g.id].tramOnly, true); eq(groups[g.id].busBlocked, "tramonly")
+		eq(groups[plain.id].tramOnly, nil); eq(groups[plain.id].busBlocked, nil)
+		eq(#st.skipped, 0)
+		-- trams running: "vehicles"
+		alive[900] = true
+		lineVehicles[900], fakeTramVehicles[9002] = { 9002 }, true
+		model.refreshLive(m)
+		clock = clock + 100
+		frames(newCtx(), 1)
+		st = assert(call(ext, "state", {}, over))
+		for _, x in ipairs(st.groups) do if x.id == g.id then eq(x.busBlocked, "vehicles"); eq(x.tramOnly, true) end end
+	end)
+	alive[1175], alive[900], fakeTramVehicles[9002] = nil, nil, nil
+	bridge.reset()
+	truthy(ok, err)
+end)
+
+-- a range over the whole town: the placement options add no stop of theirs
+local WIDE = { x = 0, y = 30, r = 600 }
+-- a town whose stops are all tram-only: U (610), V (611), W (612), and the
+-- line 900 of trams between U and V. The build's own steps run on stubs;
+-- got: the placed stops' names, the lines sent, the steps' result
+local function tramOnlyTown(opts)
+	opts = opts or {}
+	local stops = {}
+	for i, n in ipairs({ "U", "V", "W" }) do
+		stops[i] = { id = "g" .. (609 + i), entity = 609 + i, x = i * 100 - 200, y = 300, name = n, terminal = true,
+			tramOnly = true, areas = { WIDE } }
+	end
+	for _, s in ipairs(opts.more or {}) do stops[#stops + 1] = s end
+	local m = open({ stops = stops, lines = opts.lines or { [900] = { groups = { 610, 611 }, veh = { bus = 0, tram = 1, other = 0 } } } })
+	fakeTramOnly[612] = true
+	alive[900] = true
+	-- (on カスタム: 標準 waits for the game's path search, which the
+	-- made-up town has only in withVanilla; opts.standard: left on 標準)
+	if not opts.standard then truthy(controls.setRoute(m, groupOfLine(m, 900).id, "mode", "bhp")) end
+	return m
+end
+-- the planned stop the placement options leave (planned: made the hub)
+local function planStop(m, hub)
+	m.state.stops[#m.state.stops + 1] = { id = "n1", x = 50, y = 0, name = "P", excluded = false, phys = false,
+		existing = false, cap = 0 }
+	if hub then m.state.hub = { kind = "stop", id = "n1" } end
+end
+local function builds(m)
+	local keep = { build.placeStop, build.layAll, build.makeLine, fakeRead.takesTrams }
+	local got = { placed = {}, sent = {} }
+	build.placeStop = function(x, y, name, done)
+		got.placed[#got.placed + 1] = name
+		nextEntity = nextEntity + 1
+		alive[nextEntity] = true
+		done(nextEntity, x, y)
+	end
+	build.layAll = function(jobs, _, done)
+		got.jobs = jobs()
+		done({ want = "electric", total = 0, laid = 0, failed = {}, cost = 0, noWay = 0 })
+	end
+	build.makeLine = function(seq) got.sent[#got.sent + 1] = table.concat(seq, ","); return { seq = seq } end
+	local ok, err = pcall(function()
+		got.started = controls.build(m, { run = function(ctx, done)
+			build.run(ctx, function(r) got.result = r; done(r) end)
+		end, renamed = {} }, function() end)
+	end)
+	build.placeStop, build.layAll, build.makeLine, fakeRead.takesTrams = realUnpack(keep, 1, 4)
+	alive[900] = nil
+	if not ok then error(err, 0) end
+	return got
+end
+
+utest("(o) a town of tram-only stops and no hub: a stop put into its line, the build goes through and the line stops where the plan says", function()
+	local m = tramOnlyTown()
+	eq(m.state.hub, nil, "no stop to be the hub")
+	local g = assert(groupOfLine(m, 900))
+	eq(g.noHub, true); eq(planMod.mode(g), "tram")
+	truthy(model.join(m, "g612"))
+	g = planMod.group(m.state, g.id)
+	eq(planMod.status(m.state, g), "changed")
+	local want = {}
+	for _, s in ipairs(route.lineStops(g.kind, nil, model.orders(m, g)[1], true)) do want[#want + 1] = s.entity end
+	local got = builds(m)
+	eq(got.started, true); truthy(got.result, "the build did not end")
+	eq(got.result.reason, nil); eq(got.result.rebuilt, 1); eq(#got.placed, 0)
+	eq(#got.sent, 1); eq(got.sent[1], table.concat(want, ","))
+	for _, e in ipairs({ "610", "611", "612" }) do truthy(got.sent[1]:find(e, 1, true), e) end
+	truthy(got.jobs, "the track step ran")
+	eq(planMod.status(m.state, planMod.group(m.state, g.id)), "built")
+	eq(trace.read({ kind = "build.start" }).entries[1].data.hubSkipped, true)
+end)
+
+utest("(p) the same town with a stop still to place as the hub: the build of lines that do not stop there does not place it", function()
+	local m = tramOnlyTown()
+	planStop(m, true)
+	truthy(model.join(m, "g612"))
+	local got = builds(m)
+	eq(got.result.reason, nil); eq(got.result.rebuilt, 1)
+	eq(#got.placed, 0, "the hub's stop placed: " .. table.concat(got.placed, ","))
+	eq(S(m, "n1").phys, false)
+	-- a group with its own first stop (start) uses no hub either
+	m = tramOnlyTown()
+	planStop(m, true)
+	local g = groupOfLine(m, 900)
+	g.noHub, g.start = nil, { group = 610, stop = "g610" }
+	truthy(model.join(m, "g612"))
+	got = builds(m)
+	eq(got.result.reason, nil); eq(#got.placed, 0, "own first stop"); eq(got.sent[1]:sub(1, 4), "610,")
+end)
+
+utest("(o)(p) the line left on 標準, through the game's path search: no hub, a hub still to place, its own first stop: built, nothing placed", function()
+	for _, c in ipairs({ { name = "no hub" }, { name = "a planned hub", hub = true },
+		{ name = "its own first stop", hub = true, start = true } }) do
+		local m = tramOnlyTown({ standard = true })
+		if c.hub then planStop(m, true) else eq(m.state.hub, nil) end
+		local gid = groupOfLine(m, 900).id
+		local function G() return planMod.group(m.state, gid) end
+		if c.start then G().noHub, G().start = nil, { group = 610, stop = "g610" } end
+		-- the ring with track all round, a stop on three of its streets
+		for _, e in ipairs(m.snap.streets) do e.track = "electric" end
+		model.indexStreets(m)
+		local terms = { { entity = 610, edge = 6510, t = 0.5 }, { entity = 611, edge = 6501, t = 0.5 },
+			{ entity = 612, edge = 6502, t = 0.5 } }
+		withVanilla(m, terms, { [610] = true, [611] = true, [612] = true }, function()
+			model.prepareWays(m)
+			truthy(model.join(m, "g612"), c.name)
+			model.prepareWays(m)
+			eq(planMod.tramMode(G()), "vanilla", c.name .. ": still on 標準")
+			eq(planMod.status(m.state, G()), "changed", c.name)
+			local hub = model.groupHub(m, G())
+			local want = {}
+			for i, s in ipairs(route.lineStops(G().kind, hub, model.orders(m, G())[1], G().noHub)) do
+				want[i] = s == hub and hub.group or s.entity
+			end
+			local got = builds(m)
+			eq(got.started, true, c.name); truthy(got.result, c.name .. ": the build did not end")
+			eq(got.result.reason, nil, c.name); eq(got.result.rebuilt, 1, c.name)
+			eq(#got.placed, 0, c.name .. ": placed " .. table.concat(got.placed, ","))
+			eq(#got.sent, 1, c.name); eq(got.sent[1], table.concat(want, ","), c.name)
+			for _, e in ipairs({ "610", "611", "612" }) do truthy(got.sent[1]:find(e, 1, true), c.name .. " " .. e) end
+			eq(planMod.status(m.state, G()), "built", c.name)
+			eq(planMod.tramMode(G()), "vanilla", c.name)
+		end, true)
+	end
+end)
+
+utest("(q) a new group in a town of tram-only stops: with the hub on the build says what to do, the HUB button off it builds", function()
+	local m = tramOnlyTown()
+	truthy(controls.doubleClickStop(m, "g612"))
+	truthy(model.join(m, "g611"))
+	local gid = m.state.current
+	eq(planMod.group(m.state, gid).noHub, nil)
+	-- the card's hub row and the build's dialog
+	local function hubText()
+		local tree = react.render(ui.Planner{ town = 1175, opened = { serial = 1175, m = m } })
+		for _, v in ipairs(find(tree, function(n) return n.widget == "TextView" end)) do
+			local t = tostring(v.params.text)
+			if t:find("^BHP_NO_HUB") then return t end
+		end
+	end
+	eq(hubText(), "BHP_NO_HUB_TRAMONLY")
+	local got = builds(m)
+	eq(got.result.reason, "nohub"); eq(#got.sent, 0)
+	eq(m.dialog.kind, "fail")
+	truthy(m.dialog.text:find("BHP_NO_HUB_TRAMONLY", 1, true), m.dialog.text)
+	eq(m.dialog.text:find("BHP_WHY_NOHUB", 1, true), nil)
+	-- the hub off: built (the group of line 900 lost V, too few to build)
+	truthy(controls.setNoHub(m, gid))
+	eq(planMod.group(m.state, gid).noHub, true)
+	alive[900] = true
+	got = builds(m)
+	eq(got.result.reason, nil, m.message); eq(got.result.new, 1); eq(#got.placed, 0)
+	truthy(got.sent[#got.sent] == "612,611" or got.sent[#got.sent] == "611,612", got.sent[#got.sent])
+	-- a stop that can be the hub (one of buses, put in or not): the old words
+	eq(model.noHubWhy(m), "tramonly")
+	planStop(m)
+	eq(model.noHubWhy(m), nil, "a stop still to place can be the hub")
+	eq(hubText(), "BHP_NO_HUB")
+	S(m, "n1").excluded = true
+	eq(model.noHubWhy(m), "tramonly", "an excluded one cannot")
+	m.snap.hubs = { { id = 640, x = 0, y = 0, name = "T", kind = "bus", busReady = true } }
+	eq(model.noHubWhy(m), nil, "a bus station can be chosen")
+	eq(model.noHubWhy(nil), nil); eq(model.noHubWhy({}), nil)
+end)
+
+utest("(r)(s) the hub's step as before: groups off the hub with no tram-only stop; one group of the build that stops at the hub", function()
+	-- (r) none has a tram-only stop: the hub's stop is placed
+	local lines = { [900] = { groups = { 601, 602 }, veh = { bus = 0, tram = 0, other = 0 } } }
+	local function mixed()
+		return { townStops()[1], townStops()[2],
+			{ id = "g603", entity = 603, x = -200, y = 100, name = "C", areas = { WIDE } }, townStops()[3] }
+	end
+	local m = open({ lines = lines, stops = mixed() })
+	alive[900] = true
+	planStop(m, true)
+	local g = groupOfLine(m, 900)
+	g.start, g.noHub = nil, true
+	truthy(model.join(m, "g603"))
+	local got = builds(m)
+	eq(got.result.reason, nil); eq(table.concat(got.placed, ","), "P", "the hub's step ran")
+	eq(trace.read({ kind = "build.start" }).entries[1].data.hubSkipped, nil)
+	-- and with no hub it stops there as before, in the old words
+	m = open({ lines = lines, stops = mixed() })
+	alive[900] = true
+	m.state.hub = nil
+	g = groupOfLine(m, 900)
+	g.start, g.noHub = nil, true
+	truthy(model.join(m, "g603"))
+	got = builds(m)
+	eq(got.result.reason, "nohub"); truthy(m.dialog.text:find("BHP_WHY_NOHUB", 1, true), m.dialog.text)
+	-- (s) a tram-only group off the hub and a new bus group at the hub
+	m = tramOnlyTown({ more = { { id = "g601", entity = 601, x = -100, y = 0, name = "A" } } })
+	planStop(m, true)
+	truthy(model.join(m, "g612"))
+	truthy(controls.doubleClickStop(m, "g601"))
+	eq(planMod.group(m.state, m.state.current).noHub, nil)
+	got = builds(m)
+	eq(got.result.reason, nil); eq(table.concat(got.placed, ","), "P"); eq(#got.sent, 2)
+	-- the pure judgement: no group, nil, junk
+	eq(planMod.hubUnused(m.state, {}), false); eq(planMod.hubUnused(nil, nil), false)
+end)
+
+utest("(k) every language has the new texts, with the stop's and the group's names", function()
+	local texts = readStrings()
+	local n = 0
+	for lang, list in pairs(texts) do
+		n = n + 1
+		for _, k in ipairs({ "BHP_JOIN_TRAMONLY_BUSES", "BHP_JOIN_TRAMONLY_SWITCH" }) do
+			truthy(type(list[k]) == "string" and list[k]:find("{stop}", 1, true) and list[k]:find("{group}", 1, true), lang .. " " .. k)
+		end
+		truthy(type(list.BHP_TIP_MODE_TRAMONLY) == "string" and list.BHP_TIP_MODE_TRAMONLY ~= "", lang)
+		-- the button's own label, the same in every language
+		truthy(tostring(list.BHP_NO_HUB_TRAMONLY):find("HUB", 1, true), lang .. " BHP_NO_HUB_TRAMONLY")
+	end
+	eq(n, 13)
+end)
 end)()
 
 print(string.format("%d passed, %d failed", passes, failures))

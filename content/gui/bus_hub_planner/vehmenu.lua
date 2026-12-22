@@ -40,9 +40,9 @@ vehmenu.KIND = "vehmenu"
 -- (management: Select Terminals, Send to line) hang from their top left
 -- (line_vehicle_mgmt.css.lua 982-984) on BaseLight with an AccentLight
 -- border (ibid. 997-1001) [ソース]. The menu is one of those: down from the
--- name's bottom left, opaque (bhp.css.lua Window!popover!bhp-vehmenu,
--- which also sets the anchor itself); bhp-term-menu: no title bar, as
--- wide as its widest line.
+-- name's bottom left (bhp.css.lua Window!popover!bhp-vehmenu, which also
+-- sets the anchor itself); bhp-term-menu: opaque, no title bar, as wide
+-- as its widest line.
 vehmenu.WINDOW_CLASS = terminal.MENU_CLASS .. ", management, bhp-vehmenu"
 -- the lines in the menu's order
 vehmenu.ITEMS = { "sell", "replace", "sendCurrent", "sendLast" }

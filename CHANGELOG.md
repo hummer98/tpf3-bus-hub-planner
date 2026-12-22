@@ -7,6 +7,24 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+### Added
+- The Line Manager shows an "Open the planner" icon button left of the
+  auto-rename button (A+) when one bus or tram line the planner works with is
+  selected. It opens that town's planner on the Lines tab with the line's group
+  chosen, as the button in the line window does.
+- The planner now works with stops that only trams can use, such as the base
+  game's Underground Stop. They are on the map and count towards the coverage, and
+  the tram lines that stop there appear as groups. A tram-only stop goes into
+  tram groups only (the planner tells you when you try to put it into a bus
+  group), a group that has one cannot be switched to bus, and it cannot be the
+  hub. The "Open the planner" button is in its window too. You connect the
+  ramps and the track down to an underground stop yourself.
+
+### Changed
+- Where a line stops twice at the same stop, the small menu that asks which of
+  the two to use now has a solid background like the vehicle menu: the map and
+  text behind it no longer show through.
+
 ## [1.3.0] - 2026-12-21
 
 ### Added

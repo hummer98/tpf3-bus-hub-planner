@@ -125,14 +125,15 @@ end
 -- The town's stops as read (snap.stops): its street stops and its
 -- terminals that buses or trams stop at (terminal = true; mx, my the
 -- station's middle; cx, cy where the mark is drawn; areas the circles the
--- range is counted through; boxes a street stop's platforms, read.stations).
+-- range is counted through; boxes a street stop's platforms; tramOnly: only
+-- trams stop there, read.stations).
 local function existingStops(m)
 	local out = {}
 	for _, s in ipairs(m.snap.stops) do
 		local cap, visit = stopCounts(m, s)
 		out[#out + 1] = { id = s.id, x = s.x, y = s.y, name = s.name, entity = s.entity,
 			cap = cap, visit = visit, terminal = s.terminal, mx = s.mx, my = s.my,
-			cx = s.cx, cy = s.cy, areas = s.areas, boxes = s.boxes }
+			cx = s.cx, cy = s.cy, areas = s.areas, boxes = s.boxes, tramOnly = s.tramOnly }
 	end
 	return out
 end
@@ -294,7 +295,9 @@ function model.hubNearStation(m, c)
 	if not placedAt(c) then return { kind = "cand", id = c.id, street = true }, { rule = 2, station = c.id } end
 	local cargo = model.cargoStops(m)
 	for _, s in ipairs(m and m.state and m.state.stops or {}) do
-		if s.phys and not s.excluded and placedAt(s) and not (s.entity ~= nil and cargo[s.entity]) then
+		-- (nor a tram-only one: no hub, spec 11.75)
+		if s.phys and not s.excluded and not s.tramOnly and placedAt(s)
+			and not (s.entity ~= nil and cargo[s.entity]) then
 			local d = math.sqrt((s.x - c.x) ^ 2 + (s.y - c.y) ^ 2)
 			if d < bestD then best, bestD = s, d end
 		end
@@ -377,8 +380,8 @@ function model.defaultHub(m)
 	for _, s in ipairs(m.state and m.state.stops or {}) do
 		-- a street stop, as before the list's A made terminals stops: a
 		-- terminal left here is cargo's or outside the town (rule 0 takes
-		-- the others)
-		if not s.terminal then
+		-- the others). Nor a tram-only stop: no hub (spec 11.75)
+		if not s.terminal and not s.tramOnly then
 			local dd = (s.x - shape.x) ^ 2 + (s.y - shape.y) ^ 2
 			if dd < bestD then best, bestD = s, dd end
 		end
@@ -417,12 +420,14 @@ local function sync(m)
 			if e then
 				s.x, s.y, s.name = e.x, e.y, e.name or s.name
 				s.terminal, s.mx, s.my, s.cx, s.cy, s.areas = e.terminal, e.mx, e.my, e.cx, e.cy, e.areas
-				s.boxes = e.boxes
-			elseif hubs[s.entity] or not read.comp(s.entity, "STATION_GROUP") or not read.takesBuses(s.entity) then
+				s.boxes, s.tramOnly = e.boxes, e.tramOnly
+			elseif hubs[s.entity] or not read.comp(s.entity, "STATION_GROUP")
+				or not (read.takesBuses(s.entity) or read.tramOnly(s.entity)) then
 				gone = true
 			else
 				-- a station group the town's list did not have (a stop past
 				-- its range): kept, where the game has it now
+				s.tramOnly = read.tramOnly(s.entity) or nil
 				local x, y = read.groupPosition(s.entity)
 				if x then s.x, s.y = x, y end
 				local areas = read.groupAreas and read.groupAreas(s.entity) or {}
@@ -454,11 +459,16 @@ local function sync(m)
 		if not byEntity[e.entity] and not planMod.stop(st, e.id) then
 			st.stops[#st.stops + 1] = { id = e.id, x = e.x, y = e.y, name = e.name, group = group,
 				excluded = false, phys = true, existing = true, entity = e.entity, cap = e.cap, visit = e.visit,
-				terminal = e.terminal, mx = e.mx, my = e.my, cx = e.cx, cy = e.cy, areas = e.areas, boxes = e.boxes }
+				terminal = e.terminal, mx = e.mx, my = e.my, cx = e.cx, cy = e.cy, areas = e.areas, boxes = e.boxes,
+				tramOnly = e.tramOnly }
+			planMod.settleTramOnly(st, st.stops[#st.stops])
 		end
 	end
 	for _, s in ipairs(st.stops) do
 		s.cap, s.visit = stopCounts(m, s)
+		-- the saved hub is a stop only trams stop at by now: no hub (spec
+		-- 11.75), chosen again below
+		if s.tramOnly and planMod.hubStopId(st) == s.id then st.hub = nil end
 	end
 	-- the groups are not in the save: model.readGroups reads them from the
 	-- game's lines after this
@@ -918,7 +928,10 @@ function model.readGroups(m)
 			route = planMod.newRoute({ routeLast = m.routeLast }) }
 		st.nextGroup = 1
 		if not model.hasLines(m) then
-			for _, s in ipairs(st.stops) do s.group = 0 end
+			for _, s in ipairs(st.stops) do
+				s.group = 0
+				planMod.settleTramOnly(st, s)
+			end
 			-- its kind follows its stops (spec 11.64): out-and-back in a town
 			-- too small for a loop. Not in a town whose lines made no group:
 			-- its stops are not in #1, the player sorts them
@@ -1220,7 +1233,9 @@ function model.rotateLoops(m, buildMod, refresh)
 end
 
 -- Bus or tram for a game line with no vehicles (linegroups.read's
--- emptyMode; info: its read.lines entry): a bus, but a tram when a tram
+-- emptyMode; info: its read.lines entry): a tram when it stops at a
+-- tram-only stop, whatever the depots (why "tramonly", spec 11.75: no bus
+-- stops there). Else a bus, but a tram when a tram
 -- depot of the town (m.depots, read.tramDepots: within the town's radius
 -- and DEPOT_EXTRA) reaches one of the line's stops by tram (a tram when a tram depot in the town is connected).
 -- Whether one does is the base game's own path search on the track
@@ -1234,6 +1249,13 @@ end
 -- Main thread (the engine's path search).
 function model.emptyMode(m, info)
 	local depots = m and m.depots or {}
+	local groups = {}
+	for _, sg in ipairs(type(info) == "table" and type(info.groups) == "table" and info.groups or {}) do groups[sg] = true end
+	for _, s in ipairs(m and m.state and m.state.stops or {}) do
+		if s.tramOnly and s.entity ~= nil and groups[s.entity] then
+			return { mode = "tram", why = "tramonly", depots = #depots }
+		end
+	end
 	if #depots == 0 then return { mode = "bus", why = "nodepot", depots = 0 } end
 	local from = {}
 	for _, d in ipairs(depots) do
@@ -1678,6 +1700,24 @@ end
 
 function model.save(m)
 	store.save(m.town, m.state)
+end
+
+-- Why a plan has no hub, for the words shown then: "tramonly" when every
+-- stop of the plan is a tram-only one and no bus station can be chosen
+-- (spec 11.75: "right-click a stop to make it the hub" cannot be done
+-- there; the group's HUB button off can), nil else, as with a hub.
+function model.noHubWhy(m)
+	local st = type(m) == "table" and m.state or nil
+	if type(st) ~= "table" or st.hub then return nil end
+	for _, c in ipairs(type(m.snap) == "table" and m.snap.hubs or {}) do
+		if c.kind ~= "rail" then return nil end
+	end
+	local any = false
+	for _, s in ipairs(st.stops or {}) do
+		if s.tramOnly then any = any or not s.excluded
+		elseif not s.excluded then return nil end
+	end
+	return any and "tramonly" or nil
 end
 
 -- Whether the hub is a station buses cannot stop at (a train station)
@@ -7671,8 +7711,20 @@ function model.noteInserts(m, puts)
 end
 
 -- The menu's "put into the current group" (plan.join): an Undo step.
+-- A tram-only stop is not put into a bus group (spec 11.75): the plan stays
+-- as it is and base's dialog says why, what to do about it by whether the
+-- group's buses run (then it cannot be switched to trams, model.modeLock).
+-- While a build runs nothing is said, as for every edit.
 function model.join(m, id)
 	m.menu = nil
+	local gid = m.state.current
+	if not model.isBusy(m) and planMod.canJoin(m.state, id) and planMod.joinRefused(m.state, id) then
+		local buses = model.modeLock(m, planMod.group(m.state, gid)) == "bus"
+		pcall(trace.add, "plan.join", { stop = id, group = gid, refused = "tramonly", buses = buses }, { level = "info" })
+		model.say(m, T(buses and "BHP_JOIN_TRAMONLY_BUSES" or "BHP_JOIN_TRAMONLY_SWITCH",
+			{ stop = stopLabel(m, id), group = groupLabel(m, gid) }), "lines", "fail")
+		return false
+	end
 	return model.act(m, T("BHP_DID_JOIN", { stop = stopLabel(m, id), group = groupLabel(m, m.state.current) }),
 		function(st) return planMod.join(st, id) end, "join")
 end
@@ -7817,9 +7869,21 @@ function model.modeLock(m, g)
 	return present.modeLock(model.liveVehicles(m, g))
 end
 
+-- The mode buttons the group cannot take for its stops, { [value] =
+-- reason }, nil when none (drawn grey as model.kindRefused's): the bus of a
+-- tram group with a tram-only stop (spec 11.75). Not while its vehicles lock
+-- it: their reason goes first (they are to be sold before anything else).
+function model.modeRefused(m, g)
+	if type(m) ~= "table" or type(g) ~= "table" then return nil end
+	if planMod.mode(g) ~= "tram" or model.modeLock(m, g) or not planMod.hasTramOnly(m.state, g) then return nil end
+	return { bus = T("BHP_TIP_MODE_TRAMONLY") }
+end
+
 function model.setMode(m, gid, mode)
-	local lock = model.modeLock(m, planMod.group(m.state, gid) or {})
+	local g = planMod.group(m.state, gid) or {}
+	local lock = model.modeLock(m, g)
 	if lock and mode ~= lock then return false end
+	if (model.modeRefused(m, g) or {})[mode] then return false end
 	return model.act(m, T(mode == "tram" and "BHP_DID_TRAM" or "BHP_DID_BUS", { group = groupLabel(m, gid) }),
 		function(st) return planMod.setMode(st, gid, mode) end)
 end
@@ -8681,7 +8745,9 @@ function model.build(m, buildMod, refresh, opts)
 		end
 		if result.reason then
 			local why = result.reason:match("^[^:]+")
-			text = join(text, T("BHP_WHY_" .. why:upper(), { n = result.missingBuses, stop = result.failedStop or "?" }))
+			local key = "BHP_WHY_" .. why:upper()
+			if why == "nohub" and model.noHubWhy(m) then key = "BHP_NO_HUB_TRAMONLY" end
+			text = join(text, T(key, { n = result.missingBuses, stop = result.failedStop or "?" }))
 			partial = true
 		end
 		if result.tramReason then

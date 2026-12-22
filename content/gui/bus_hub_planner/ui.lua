@@ -4693,9 +4693,11 @@ local function build()
 				end) }),
 			-- bus or tram (per group, bus by default);
 			-- a group whose lines run vehicles: only their kind (spec 3.6,
-			-- 11.7; model.modeLock, read again with the live numbers)
+			-- 11.7; model.modeLock, read again with the live numbers); no
+			-- bus with a tram-only stop in it (spec 11.75, model.modeRefused)
 			segment("mode", mode, function(v) if controls.setMode(m, g.id, v) then refresh() end end,
-				model.modeLock(m, g), T("BHP_TIP_MODE_LOCKED"), orange.mode, R("mode"), nil, blockedOut, pressOut),
+				model.modeLock(m, g), T("BHP_TIP_MODE_LOCKED"), orange.mode, R("mode"), model.modeRefused(m, g),
+				blockedOut, pressOut),
 			-- the loop both ways grey while the first line runs on a one-way
 			-- street (spec 11.28); both loops while the group
 			-- is short of stops for one (spec 11.38, BHP-81): model.kindRefused
@@ -5154,7 +5156,7 @@ local function build()
 					if controls.pickHubIndex(m, i) then refresh() end
 				end) }
 		else
-			item = text(T("BHP_NO_HUB"), "bhp-text, bhp-wrap, " .. A)
+			item = text(T(model.noHubWhy(m) and "BHP_NO_HUB_TRAMONLY" or "BHP_NO_HUB"), "bhp-text, bhp-wrap, " .. A)
 		end
 		return sectionOf(T("BHP_HUB"), { item }, nil, layRef("head", "lines"), nil, true)
 	end
