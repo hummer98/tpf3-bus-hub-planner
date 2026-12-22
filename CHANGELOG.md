@@ -7,6 +7,8 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-22
+
 ### Added
 - The Line Manager shows an "Open the planner" icon button left of the
   auto-rename button (A+) when one bus or tram line the planner works with is
