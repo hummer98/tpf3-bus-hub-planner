@@ -7,6 +7,8 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-24
+
 ### Added
 - Stops can be placed by hand on the Stops tab. Press "Add stops" and click a street:
   the stop is added to the plan at the place you point at, and "Place stops" builds it
