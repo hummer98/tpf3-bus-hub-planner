@@ -59,6 +59,7 @@ local function build()
 	local present = require "hummer_bus_hub_planner::/gui/bus_hub_planner/present.lua"
 	local coverage = require "hummer_bus_hub_planner::/gui/bus_hub_planner/coverage.lua"
 	local buildMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/game_build.lua"
+	local hand = require "hummer_bus_hub_planner::/gui/bus_hub_planner/handstop.lua"
 	local read = require "hummer_bus_hub_planner::/gui/bus_hub_planner/game_read.lua"
 	-- what each button and gesture does (the remote probe's commands call the
 	-- same, through e2e_bridge)
@@ -149,9 +150,10 @@ local function build()
 	--   or hub's mark with one that it can reach:
 	--   aimsUnder: those that reach a number; numbers; aims: the others;
 	--   hub: the "HUB" tag and the "H"; stops: the marks with a picture
+	--   hand: where a stop would go by hand (BhpHandGhost)
 	--   label: the hovered stop's name; calib; weights; menus
 	local MAP_LAYERS = { "under", "flow", "over", "rects", "waypoints", "rail", "aimsUnder", "numbers", "aims", "hub",
-		"stops", "label", "calib", "weights", "menus" }
+		"stops", "hand", "label", "calib", "weights", "menus" }
 
 	local function text(s, class)
 		return builtin.TextView{ meta = { class = class or "bhp-text" }, text = tostring(s or "") }
@@ -866,7 +868,8 @@ local function build()
 		-- a 両回りループ, model.onewayDrawn): the lines do not change as the
 		-- mouse comes and goes, so the map keeps its height
 		local oneWays = (m.tab ~= "stops" and model.anyOneWay(m)) and 1 or 0
-		local entries = present.legend(m.tab, failed, oneWays, cut)
+		local entries = present.legend(m.tab, failed, oneWays, cut, m.tab == "stops" and model.toDeleteCount(m) or 0,
+			m.tab == "stops" and model.toMoveCount(m) or 0)
 		local px = section.fonts(m.fontScale).annotation
 		local widths = {}
 		for i, e in ipairs(entries) do
@@ -896,9 +899,14 @@ local function build()
 				q.onDouble(q.id)
 				return true
 			end
-			-- right button (2): the menu, on press so it opens once
+			-- right button (2): the menu, on press so it opens once; its
+			-- release and click are the mark's too, so the map under it does
+			-- not take them for a right click on nothing
 			if evt.type == Type.Pressed and evt.button == 2 then
 				q.onMenu(q.id)
+				return true
+			end
+			if evt.button == 2 and (evt.type == Type.Released or (Type.Clicked ~= nil and evt.type == Type.Clicked)) then
 				return true
 			end
 			return false
@@ -1325,14 +1333,24 @@ local function build()
 	-- still takes the left press and release (q.onClick: controls.clickStop,
 	-- which only writes lastPick there and closes an open menu) and the
 	-- double click, as before, so the map under it gets none of them; it
-	-- takes no right button: the right one still drags the map from it.
+	-- takes no right button: the right one still drags the map from it. But
+	-- for a hub still to place (q.onMenu): it can be moved, and its menu
+	-- says why it cannot be deleted.
 	-- q.make draws the mark as before (no button: its look stays).
 	------------------------------------------------------------------
 	local InfoMark = react.RegisterRecipe("BhpInfoMark", function(q)
 		local selfRef = react.useSelfRef and react.useSelfRef() or nil
 		react.onMouseEvent(guard.wrap("mouse BhpInfoMark", function(evt)
 			local ok, Type = pcall(function() return api.gui.mouse.Event.Type end)
-			if not ok or evt.button ~= 0 then return false end
+			if not ok then return false end
+			if evt.button == 2 and q.onMenu then
+				if evt.type == Type.Pressed then
+					q.onMenu(q.id)
+					return true
+				end
+				return evt.type == Type.Released or (Type.Clicked ~= nil and evt.type == Type.Clicked)
+			end
+			if evt.button ~= 0 then return false end
 			if evt.type == Type.DoubleClicked then
 				q.onDouble(q.id)
 				return true
@@ -1758,7 +1776,8 @@ local function build()
 		for _, r in ipairs(model.stopRects(m, scale, numbers)) do
 			local ux, uy = (r.x1 - r.x0), (r.y1 - r.y0)
 			local L = math.sqrt(ux * ux + uy * uy)
-			local fill = L > 0 and geometry.rectFill(r.x, r.y, ux, uy, r.lengthPx, r.widthPx, scale)
+			local fill = L > 0 and (r.outline and geometry.rectFrame or geometry.rectFill)(r.x, r.y, ux, uy,
+				r.lengthPx, r.widthPx, scale)
 			if fill then
 				-- the e2e's points: the rectangle's two ends, as before
 				local pts = { { x = r.x0, y = r.y0 }, { x = r.x1, y = r.y1 } }
@@ -1768,7 +1787,7 @@ local function build()
 				end
 				local desc = { kind = "stopRect", stop = r.stop, station = r.station, group = r.group, x = r.x, y = r.y,
 					lengthPx = r.lengthPx, widthPx = r.widthPx, planned = r.planned == true, border = r.border,
-					colourFrom = r.colourFrom, points = pts }
+					colourFrom = r.colourFrom, outline = r.outline, points = pts }
 				add(fill, r.rgb, geometry.DOT_LINE, 1, desc, "rect", true)
 			end
 		end
@@ -1907,6 +1926,176 @@ local function build()
 	end
 
 	------------------------------------------------------------------
+	-- where a stop would go by hand (model.handAim), over the map's marks:
+	-- its range, its two platforms and the people it adds, or why it cannot
+	-- go there. A recipe of its own, as large as the map: a move of the mouse
+	-- draws it alone, not the map's streets, routes and marks (hundreds of
+	-- series). The mouse's moves are only noted (controls.handMouse); its
+	-- step works them out once a frame. q.frame: the map's Chart as the map
+	-- drew it (view, size classes, axes), q.m the model.
+	------------------------------------------------------------------
+	local Ghost = react.RegisterRecipe("BhpHandGhost", function(q)
+		react.setMouseTransparent(true)
+		local drawn = react.useState(0)
+		local cur = react.useRef(nil)
+		cur:set(q)
+		local revRef = react.useRef(nil)
+		react.onStep(guard.wrap("step BhpHandGhost", function()
+			local c = cur:get()
+			local m = c and c.m
+			if not m or not model.handMode(m) then return end
+			if controls.handDue(m) then
+				-- (the window may have moved since the map was measured)
+				local okC, chart = pcall(bridge.chartNow, m)
+				controls.handStep(m, okC and chart or nil)
+			end
+			if revRef:get() ~= m.hand.rev then drawn:set(drawn:old() + 1) end
+		end))
+		local ok, out = guard.call("render BhpHandGhost", function()
+			local watch = stopwatch()
+			local m, f = q.m, q.frame
+			local h = m.hand or {}
+			revRef:set(h.rev)
+			local g = model.handMode(m) and h.ghost or nil
+			-- why a stop is not taken up: the label alone, by its mark
+			local note = nil
+			if not model.handMode(m) and h.note then
+				local s = planMod.stop(m.state, h.note.stop)
+				if s then
+					note = h.note
+					local x, y = geometry.markAt(s)
+					g = { x = x, y = y, why = note.why }
+				end
+			end
+			local v = f.view
+			local kids = { builtin.FloatingLayoutChild{ localKey = "room", h = -1, v = -1, item = builtin.Component{
+				meta = { class = "bhp-map-room" .. f.twoCls }, mouseTransparent = true,
+				layout = builtin.BoxLayout{ orientation = H, children = {} } } } }
+			local series = {}
+			-- bottom up, as the map's; whole: a filled shape, not at all when
+			-- cut by the edge
+			local box = geometry.bounds(v)
+			local function add(pts, rgb, alpha, width, whole)
+				local parts = geometry.clipPolyline(pts, box)
+				if whole and (#parts ~= 1 or #parts[1] ~= #pts) then return end
+				for _, part in ipairs(parts) do
+					local xs, ys = {}, {}
+					for i, pt in ipairs(part) do
+						local x, y = geometry.chartPoint(v, pt.x, pt.y)
+						xs[i] = math.max(f.box.minx, math.min(f.box.maxx, x))
+						ys[i] = math.max(f.box.miny, math.min(f.box.maxy, y))
+					end
+					series[#series + 1] = builtin.Series{ label = "", type = "LINE", color = vec4(rgb, alpha), lineWidth = width,
+						gradientFill = false, xValues = xs, yValues = ys }
+				end
+			end
+			local info = nil
+			if g then
+				local scale = geometry.scale(v)
+				local px, py = geometry.project(v, g.x, g.y)
+				local R = coverage.RADIUS / scale
+				info = { px = px, py = py, why = g.why }
+				if not g.why then
+					-- the range: the stops' white disc, a little less clear
+					-- than the shown ranges', and its edge
+					local size, clamped = present.fillClassSize(present.fillFrame(2 * R))
+					local b = size and not clamped and geometry.fillBox(v, g.x, g.y, size)
+					if b and b.visible then
+						kids[#kids + 1] = builtin.FloatingLayoutChild{ localKey = "disc", h = b.h, v = b.v, item = builtin.Component{
+							meta = { class = "bhp-fill, " .. present.fillAlphaClass(0.15) .. ", " .. present.fillSizeClass(size) },
+							mouseTransparent = true, layout = builtin.BoxLayout{ orientation = H, children = {} } } }
+						info.disc = size
+					end
+					add(geometry.circle(g.x, g.y, coverage.RADIUS, 64), present.FILL.RGB, 1, 2)
+				end
+				local e = model.pieceAt(m.streetById and m.streetById[g.edge], g.param)
+				local B = hand.RECT
+				local rects = note and {} or geometry.plannedRects(g.x, g.y, e, scale, B.length, B.off)
+				for pass = g.why and 2 or 1, 2 do
+					for _, r in ipairs(rects) do
+						local more = pass == 1 and 2 * B.border or 0
+						local fill = geometry.rectFill(r.x, r.y, r.x1 - r.x0, r.y1 - r.y0, B.length + more, B.width + more, scale)
+						if fill then
+							add(fill, pass == 1 and present.FILL.RGB or (g.why and hand.BAD_RGB or present.PLAN_ORANGE), 1,
+								geometry.DOT_LINE, true)
+						end
+					end
+				end
+				info.rects = #rects
+				if #series > 0 then
+					-- the Chart draws its first series on top (BHP-8)
+					local n = #series
+					for i = 1, math.floor(n / 2) do series[i], series[n + 1 - i] = series[n + 1 - i], series[i] end
+					series[n + 1] = builtin.Series{ label = "", type = "LINE", color = api.type.Vec4f.new(0, 0, 0, 0), lineWidth = 1,
+						gradientFill = false, xValues = { f.xMin, f.xMax }, yValues = { f.yMin, f.yMax } }
+					kids[#kids + 1] = builtin.FloatingLayoutChild{ localKey = "chart", h = -1, v = -1, item = builtin.Chart{
+						meta = { class = "bhp-map-chart, " .. f.sizeCls .. ", bhp-rects", mouseTransparent = true, styleSheet = f.sizeOf() },
+						series = series, xAxisMin = f.xMin, xAxisMax = f.xMax, yAxisMin = f.yMin, yAxisMax = f.yMax,
+						xAxisMarkers = { f.xMin, f.xMax }, yAxisMarkers = { f.yMin, f.yMax },
+						xAxisLabelFormatter = function() return "" end, yAxisLabelFormatter = function() return "" end } }
+				end
+				-- the label: what it adds and its range's whole, or why not
+				local function cells(list)
+					local out = {}
+					for i, x in ipairs(list) do
+						out[i] = builtin.Component{ meta = { class = "bhp-hand-cell" }, mouseTransparent = true,
+							layout = builtin.BoxLayout{ orientation = H, children = { x } } }
+					end
+					return builtin.Component{ meta = { class = "bhp-hand-col" }, mouseTransparent = true,
+						layout = builtin.BoxLayout{ orientation = V, children = out } }
+				end
+				local padW, padH = 2 * section.LABEL_PAD_H, 2 * section.LABEL_PAD_V
+				local w, lh, make
+				if g.why then
+					local why = T(note and (({ line = "BHP_HOLD_LINE", hub = "BHP_HOLD_HUB" })[g.why] or "BHP_HOLD_NO")
+						or ({ taken = "BHP_HAND_TAKEN", near = "BHP_HAND_NEAR", street = "BHP_HAND_STREET" })[g.why]
+						or "BHP_HAND_GAME")
+					info.text = why
+					w, lh = section.textWidth(why, 12) + padW, section.HAND_ROW + padH
+					make = function() return { cells({ text(why, "bhp-hand-why") }) } end
+				else
+					local function plus(n) return n ~= nil and "+" .. present.thousands(n) or section.NO_VALUE end
+					local function all(n) return n ~= nil and present.thousands(n) or section.NO_VALUE end
+					local words = { T("BHP_HAND_NEW"), T("BHP_HAND_ALL") }
+					local homes, comes = { plus(g.newCap), all(g.cap) }, { plus(g.newVisit), all(g.visit) }
+					info.text = table.concat({ words[1], homes[1], comes[1], words[2], homes[2], comes[2] }, "|")
+					local function wide(a, b, icon)
+						return math.max(section.textWidth(a, 14), section.textWidth(b, 12))
+							+ (icon and section.LABEL_ICON + section.PERSON_TIGHT or 0)
+					end
+					w = wide(words[1], words[2]) + wide(homes[1], homes[2], true) + wide(comes[1], comes[2], true)
+						+ 2 * section.LABEL_GAP + padW
+					lh = 2 * section.HAND_ROW + padH
+					local function numbers(list, iconName)
+						local o = { transparent = true, icon = iconName, iconClass = "bhp-label-icon" }
+						return cells({ personNumber(list[1], "bhp-hand-new", o), personNumber(list[2], "bhp-hand-all", o) })
+					end
+					make = function()
+						return { cells({ text(words[1], "bhp-hand-new"), text(words[2], "bhp-hand-all") }),
+							numbers(homes, "town"), numbers(comes, "industry") }
+					end
+				end
+				local at = hand.labelAt(px, py, R, w, lh)
+				if at then
+					kids[#kids + 1] = builtin.FloatingLayoutChild{ localKey = "label", h = at.h, v = at.v, item = builtin.Component{
+						meta = { class = "bhp-hand-label" }, mouseTransparent = true,
+						layout = builtin.BoxLayout{ orientation = H, children = make() } } }
+					info.label = { left = at.left, top = at.top, w = w, h = lh }
+				end
+			end
+			m.handDraws = (m.handDraws or 0) + 1
+			-- what was drawn, for the e2e's state
+			m.handDrawn = info
+			local node = root({ builtin.Component{ meta = { class = "bhp-map-layer" }, mouseTransparent = true,
+				layout = builtin.FloatingLayout{ meta = { class = "bhp-map-layer-in" }, children = kids } } })
+			h.drawMs = watch()
+			return node
+		end)
+		if not ok then return errorView(out) end
+		return out
+	end)
+
+	------------------------------------------------------------------
 	-- the minimap
 	------------------------------------------------------------------
 	local Map = react.RegisterRecipe("BhpMap", function(p)
@@ -1998,11 +2187,18 @@ local function build()
 				cp.refresh()
 				return true
 			end
+			-- where the mouse is, pressed or not and also over a mark: only
+			-- noted (a stop placed by hand follows it, BhpHandGhost)
+			if evt.type == Type.Moved then controls.handMouse(cm, evt.x, evt.y) end
 			if evt.type == Type.Released or evt.type == Type.PressedOutside then
-				local had, redraw = controls.mapRelease(cm, evt.x, evt.y, evt.type == Type.PressedOutside, evt.button)
+				local had, redraw = controls.mapRelease(cm, evt.x, evt.y, evt.type == Type.PressedOutside, evt.button,
+					buildMod)
 				if redraw then cp.refresh() end
-				return had
+				-- (the right button's is always the map's: one left to the
+				-- game closed the window)
+				return had or (evt.type == Type.Released and evt.button == 2)
 			end
+			if Type.Clicked ~= nil and evt.type == Type.Clicked and evt.button == 2 then return true end
 			if evt.type == Type.Moved and cm.press then
 				return controls.mapMove(cm, evt.x, evt.y)
 			end
@@ -2067,7 +2263,9 @@ local function build()
 			m.mapPx = { w = geometry.WIDTH, h = geometry.HEIGHT, from = mapFrom, askedW = askedW, askedH = askedH }
 			local v = m.view
 			local hub = model.hub(m)
-			local hovered = m.hover and planMod.stop(m.state, m.hover)
+			-- (no stop's own range and name while one is placed by hand: its
+			-- ghost shows those)
+			local hovered = m.hover and not model.handMode(m) and planMod.stop(m.state, m.hover) or nil
 			-- the current group's numbers (spec 11.45), once a draw: the
 			-- lines' key, the rectangles and the badges take these
 			local numbers = model.stopNumbers(m)
@@ -2575,11 +2773,12 @@ local function build()
 			-- game line still stops at says so (lineIn: read so at open,
 			-- the line keeps it after a build too);
 			-- last what the mouse does there (spec 11.26 5a)
-			local function markTip(s)
+			local function markTip(s, old)
 				local onS = m.tab == "stops"
+				if onS and (old or s.erase) then return present.stopTip(s.name, nil, nil, nil, T("BHP_ACT_MENU")) end
 				-- (in no group as the mark's grey has it, model.stopGroup)
 				local g = model.stopGroup(m, s)
-				local markKind = (s.excluded and "excluded") or ((not onS and not g) and "loose") or "stop"
+				local markKind = (model.canHold(m, s) and "movable") or (s.excluded and "excluded") or ((not onS and not g) and "loose") or "stop"
 				local actKey = present.actionsKey(m.tab, markKind)
 				-- (the stops tab: no range's people, the label the mouse
 				-- shows over the mark has them,
@@ -2660,7 +2859,7 @@ local function build()
 			local hubStop = planMod.hubStopId(m.state)
 			local onStops = m.tab == "stops"
 			local function onStopClick(id)
-				if controls.clickStop(m, id) then p.refresh() end
+				if controls.clickStop(m, id, buildMod) then p.refresh() end
 			end
 			local function onStopDouble(id)
 				if controls.doubleClickStop(m, id) then p.refresh() end
@@ -2677,6 +2876,9 @@ local function build()
 				-- dragged: no range, as a redraw for it would work
 				-- every line out again on that frame
 				if m.dragging then return end
+				-- (nor while a stop is placed by hand: its ghost follows
+				-- the mouse over the marks without the map drawn again)
+				if on and model.handMode(m) then return end
 				-- a mouse callback (main thread): the zone is game GUI
 				if on then
 					m.hover = id
@@ -2701,6 +2903,9 @@ local function build()
 			local function hoverHub(on)
 				if hubStop then return hoverStop(hubStop, on) end
 				if m.dragging then return end
+				-- (as hoverStop: no redraw of the map while a stop is
+				-- placed by hand)
+				if on and model.handMode(m) then return end
 				local was = m.hoverHub == true
 				if on then
 					-- a stop's range left by a row or a locate press
@@ -2717,15 +2922,21 @@ local function build()
 			local function onHubOver(on) hoverHub(on == true) end
 			local function hubMark(make)
 				if not (onStops and hubStop) then return make() end
-				return InfoMark{ id = hubStop, make = make, onClick = onStopClick, onDouble = onStopDouble }
+				-- (a stop as the hub has a menu: why it is not deleted; a
+				-- station building has nothing there)
+				local menu = planMod.eraseRefused(m.state, hubStop) ~= "building"
+				return InfoMark{ id = hubStop, make = make, onClick = onStopClick, onDouble = onStopDouble,
+					onMenu = menu and function(id) if controls.openMenu(m, id) then p.refresh() end end or nil }
 			end
-			-- the hub's marks' tooltip: its name (spec 11.42: no click
-			-- works on them on either tab, present.actionsKey); on the
-			-- stops tab, a hub with a stop of its own, what its label's
-			-- two numbers are under it (spec 11.41 3)
+			-- the hub's marks' tooltip: its name; on the stops tab, a hub
+			-- with a stop of its own, what its label's two numbers are
+			-- under it (spec 11.41 3) and what the mouse does
 			local function hubTip(name)
 				local key = present.reachKey(m.tab, "hub", hubStop ~= nil)
-				return present.stopTip(name, key and T(key) or nil)
+				local s = onStops and hubStop and planMod.eraseRefused(m.state, hubStop) ~= "building"
+					and planMod.stop(m.state, hubStop) or nil
+				return present.stopTip(name, key and T(key) or nil, nil, nil,
+					s and T(present.actionsKey(m.tab, model.canHold(m, s) and "movable" or "stop")) or nil)
 			end
 			-- stops. The stops tab: base's neutral group colour 0 for a
 			-- stop in a group, filled = in the game, white with the colour's
@@ -2750,12 +2961,22 @@ local function build()
 			m.mapNumbers = badgeRows
 			-- a stop's mark (toPlace: counted among the stops to place;
 			-- under: it has no picture and reaches a number, below)
-			local function stopMark(s, toPlace, under)
+			-- old: a moved stop's mark where it is in the game still, its
+			-- menu only
+			local function stopMark(s, toPlace, under, old)
 				-- the group whose colour it is in and why (the e2e's
 				-- colourFrom; model.stopRectsOf draws the rectangles so)
 				local g, from = model.stopGroup(m, s)
 				local cls, size, label, xIcon
-				if s.excluded then
+				local held = onStops and model.handHeld(m) == s.id
+				if old or held then
+					-- (its platforms were not read: a frame as its
+					-- rectangles')
+					cls, size, label, from = "bhp-stop, bhp-stop-movefrom, bhp-stop-phys", 16, "", "moveFrom"
+				elseif s.erase then
+					-- (the same: a round mark as red)
+					cls, size, label, from = "bhp-stop, bhp-stop-delete, bhp-stop-phys", 16, "", "delete"
+				elseif s.excluded and not s.from then
 					-- its × base's window close icon, as the legend's
 					-- (bhp-map-x); the text × where the icon
 					-- cannot be drawn
@@ -2791,7 +3012,11 @@ local function build()
 				-- 11.7, workOutLines): this mark stays where it was and
 				-- as big, with no picture, for the clicks, the menu, the
 				-- tooltip and the range under the mouse
-				local asRects = #model.stopRectsOf(m, s, geometry.scale(v), numbers) > 0
+				-- (one moved and held again has nothing where the plan had it)
+				local asRects = held and s.from ~= nil and not old
+				for _, r in ipairs(model.stopRectsOf(m, s, geometry.scale(v), numbers)) do
+					if not s.from or (r.colourFrom == "moveFrom") == (old == true) then asRects = true end
+				end
 				-- a stop of the current group is its number badge (spec
 				-- 3.3, 11.45), drawn in this mark, as big as the badge, the
 				-- terminals' too (BHP-91)
@@ -2800,8 +3025,8 @@ local function build()
 				-- (not bhp-stop: its marker picture must not come back
 				-- by whichever of two rules the engine takes last)
 				if asRects or num then cls = "bhp-stop-target, bhp-stop-t" .. size end
-				local tip = markTip(s)
-				local sx, sy = geometry.markAt(s)
+				local tip = markTip(s, old)
+				local sx, sy = geometry.markAt(old and s.from or s)
 				local badge, rgb = nil, nil
 				if num then
 					rgb = model.groupRGB(planMod.group(m.state, num.group))
@@ -2814,14 +3039,15 @@ local function build()
 				-- no number, as the badge was; a mark that goes to another
 				-- layer is another node too, so its leaving is told by the
 				-- layer it was in: hoverStop)
-				local key = (badge and "n" or "s") .. s.id
+				local key = (badge and "n" or (old and "o") or "s") .. s.id
 				local node = layer .. key
-				local pos = place(layer, "s" .. s.id, sx, sy, size, function() return StopMarker{ id = s.id, class = cls, label = label,
+				local pos = place(layer, (old and "o" or "s") .. s.id, sx, sy, size, function() return StopMarker{ id = s.id, from = old,
+					class = cls, label = label,
 					tooltip = tip, icon = xIcon, iconClass = xIcon and "bhp-map-x" or nil,
 					badge = badge, box = badge and "bhp-marker-" .. BADGE or nil,
-					onClick = onStopClick,
+					onClick = old and function(id) if controls.clickStop(m, id, buildMod, true) then p.refresh() end end or onStopClick,
 					onDouble = onStopDouble,
-					onMenu = function(id) if controls.openMenu(m, id) then p.refresh() end end,
+					onMenu = function(id) if controls.openMenu(m, id, old) then p.refresh() end end,
 					onHover = function(id, on) hoverStop(id, on, node) end } end, nil, cls, key)
 				if pos and toPlace then planned = planned + 1 end
 				if num then
@@ -2908,7 +3134,8 @@ local function build()
 				mk.tooltip = tip
 			end
 			for _, s in ipairs(m.state.stops) do
-				local toPlace = onStops and not s.phys and not s.excluded
+				local toPlace = onStops and planMod.comes(s)
+				if onStops and s.from then stopMark(s, false, nil, true) end
 				if placed[s.id] then
 					-- placed above
 				elseif s.id ~= hubStop and (onStops or (s.phys and not s.excluded)) then
@@ -3026,6 +3253,14 @@ local function build()
 						or nil }
 			end
 
+			-- where a stop would go by hand, only while one is placed; or
+			-- why the one clicked is not taken up
+			if onStops and withChart and (model.handMode(m) or (m.hand and m.hand.note)) then
+				layers.hand[1] = builtin.FloatingLayoutChild{ localKey = "hand", h = -1, v = -1, item = Ghost{ m = m,
+					frame = { view = v, sizeCls = sizeCls, sizeOf = sizeOf, twoCls = twoCls, box = box, xMin = xMin, xMax = xMax,
+						yMin = yMin, yMax = yMax } } }
+			end
+
 			-- the calibration's marks at the crosses' points, placed as a
 			-- stop is (geometry.marker's h and v), on top of the stops
 			if calibOn then
@@ -3050,7 +3285,8 @@ local function build()
 			if m.menu then
 				local s = planMod.stop(m.state, m.menu.id)
 				-- (its nodes made only with a place on the map, BHP-67)
-				local pos = s and geometry.marker(v, s.x, s.y, 0)
+				local at = s and m.menu.from and s.from or s
+				local pos = at and geometry.marker(v, at.x, at.y, 0)
 				if pos then
 					local items = { text(s.name, "bhp-menu-title") }
 					for _, it in ipairs(controls.menuItems(m)) do
@@ -3060,7 +3296,7 @@ local function build()
 							-- closed the menu (m.menu) before this click arrives
 							controls.pickMenu(m, key, stopId)
 							p.refresh()
-						end, { class = "bhp-menu-item" })
+						end, { class = "bhp-menu-item", enabled = it.why == nil, tooltip = it.why })
 					end
 					layers.menus[#layers.menus + 1] = builtin.FloatingLayoutChild{ localKey = "menu",
 						h = math.min(pos.h + 0.02, 0.7), v = math.min(pos.v + 0.02, 0.6),
@@ -5034,22 +5270,15 @@ local function build()
 	local function stopsTab(m, refresh)
 		local cards = {}
 		local st = m.state
-		local have, add = 0, 0
-		for _, s in ipairs(st.stops) do
-			if not s.excluded then
-				if s.phys then have = have + 1 else add = add + 1 end
-			end
-		end
-		-- the hub station's street stop is placed by this tab's button too
-		-- (model.hubStreetStop), so it is one to add
-		if model.hubStreetStop(m) then add = add + 1 end
+		local n = model.planCounts(m)
 		-- the options: a Segmented Control of the three, their numbers in
 		-- the tooltips (the mock: "60%" and so on on the buttons)
 		local buttons = {}
 		for i, o in ipairs(m.options or {}) do
 			local pct = math.floor(o.target * 100 + 0.5)
-			buttons[#buttons + 1] = { meta = { tooltip = T("BHP_TIP_OPTION", { pct = pct, n = o.count,
-				have = o.count - o.newCount, add = o.newCount, got = math.floor(o.share * 100 + 0.5) }) },
+			local num = model.optionNumbers(m, o)
+			buttons[#buttons + 1] = { meta = { tooltip = T("BHP_TIP_OPTION", { pct = pct, n = num.n,
+				have = num.have, add = num.add, got = math.floor(o.share * 100 + 0.5) }) },
 				content = text(tostring(pct) .. "%", "bhp-text, bhp-seg-word, " .. B) }
 		end
 		local optSeg = builtin.ToggleButtonGroup{ meta = { class = "bhp-seg, bhp-seg-option",
@@ -5057,24 +5286,42 @@ local function build()
 			onValueChange = guard.wrap("segment option", function(i)
 				if controls.chooseOption(m, i) then refresh() end
 			end) }
-		cards[#cards + 1] = sectionOf(T("BHP_LAYOUT_HEAD"), {
+		-- stops placed by hand on the map (the ranges toggle's form)
+		local adding = model.handMode(m) == "add"
+		local addToggle = builtin.ToggleButton{ meta = { class = "bhp-solo", enabled = controls.canAdd(m) },
+			content = builtin.Component{ layout = hbox({ icon("add", "bhp-bar-icon"),
+				text(T("BHP_HAND_ADD"), "bhp-text, " .. A) }, 2) },
+			value = adding and 1 or 0,
+			onValueChange = guard.wrap("toggle add stops", function()
+				if controls.setAddMode(m) then refresh() end
+			end) }
+		m.handToggleDrawn = { on = adding, enabled = controls.canAdd(m) }
+		local lostRow = m.handLost and srow({ text(T("BHP_HAND_LOST", { n = m.handLost.n }), "bhp-text, bhp-note, bhp-wrap, " .. A) },
+			"bhp-srow, bhp-srow-tight", nil, 1) or nil
+		local marksRow = m.marksOff and srow({ text(T("BHP_MARKS_OFF", { n = m.marksOff.n }), "bhp-text, bhp-note, bhp-wrap, " .. A) },
+			"bhp-srow, bhp-srow-tight", nil, 1) or nil
+		cards[#cards + 1] = sectionOf(T("BHP_LAYOUT_HEAD"), compact({
 			-- the coverage is shown beside the tabs (spec 11.14 (4)), not here
-			srow({ optSeg }, nil, nil, 1),
+			srow({ optSeg, spacer(), addToggle }, nil, nil, 3),
 			srow({
-				value("stations", tostring(have + add), T("BHP_TIP_STOPS_USED")),
-				tipText(T("BHP_STOPS_HAVE", { n = have }), "bhp-text, " .. A, T("BHP_TIP_STOPS_HAVE")),
-				tipText(T("BHP_STOPS_ADD", { n = add }), "bhp-text, " .. A, T("BHP_TIP_STOPS_ADD")),
+				value("stations", tostring(n.total), T("BHP_TIP_STOPS_USED")),
+				tipText(T("BHP_STOPS_HAVE", { n = n.have }), "bhp-text, " .. A, T("BHP_TIP_STOPS_HAVE")),
+				tipText(T("BHP_STOPS_ADD", { n = n.add }), "bhp-text, " .. A, T("BHP_TIP_STOPS_ADD")),
+				n.move > 0 and tipText(T("BHP_STOPS_MOVE", { n = n.move }), "bhp-text, " .. A, T("BHP_TIP_STOPS_MOVE")) or nil,
+				n.delete > 0 and tipText(T("BHP_STOPS_DELETE", { n = n.delete }), "bhp-text, " .. A, T("BHP_TIP_STOPS_DELETE")) or nil,
 				-- no count of the stops gone from the game (m.gone): the
 				-- words alone did not tell what it meant and the player
 				-- cannot act on it; model.sync takes
 				-- them out of the plan silently, the e2e reads m.gone
-			}, nil, nil, 4),
-		}, nil, layRef("head", "stops"))
+			}, nil, nil, 5),
+			lostRow, marksRow,
+		}, 4), nil, layRef("head", "stops"))
 		-- the excluded stops, one row each: name, what it was, show it on
 		-- the map, put it back (also its menu on the map)
 		local ex = {}
 		for _, s in ipairs(st.stops) do
-			if s.excluded then ex[#ex + 1] = s end
+			-- (not one to delete or moved: those have their own marks)
+			if s.excluded and not s.erase and not s.from then ex[#ex + 1] = s end
 		end
 		m.excludedRowsDrawn = nil
 		if #ex > 0 then
@@ -5102,6 +5349,7 @@ local function build()
 				else
 					nameNode = #nameViews == 1 and nameViews[1] or col(nameViews, "bhp-name-lines")
 				end
+				local backWhy = controls.restoreWhy(m, id)
 				rows[#rows + 1] = srow({
 					nameNode,
 					spacer(),
@@ -5114,7 +5362,7 @@ local function build()
 					partsButton("restore excluded", { T("BHP_EX_BACK") }, function()
 						if controls.restoreStop(m, id) then refresh() end
 					end, { tooltip = T("BHP_TIP_EX_BACK"), textClass = "bhp-text, " .. A,
-						enabled = not model.isBusy(m) }),
+						enabled = not model.isBusy(m) and backWhy == nil, why = backWhy }),
 				}, "bhp-srow, bhp-srow-tight", nil, 5)
 			end
 			m.excludedRowsDrawn = drawn
@@ -5122,14 +5370,15 @@ local function build()
 		end
 		-- while it places: its label is the step (model.say "progress"),
 		-- greyed
-		local placeLabel = (m.progress and m.progress.button == "place") and m.progress.text or T("BHP_PLACE", { n = add })
+		local words, placeTip = controls.placeWords(m)
+		local placeLabel = (m.progress and m.progress.button == "place") and m.progress.text or words
 		m.buttonsDrawn = m.buttonsDrawn or {}
-		m.buttonsDrawn.place = { label = placeLabel, enabled = controls.canPlace(m),
+		m.buttonsDrawn.place = { label = placeLabel, enabled = controls.canPlace(m), tooltip = placeTip,
 			progress = (m.progress and m.progress.button == "place") or nil }
 		local place = partsButton("place stops", { icon("stations"), placeLabel }, function()
 			controls.place(m, buildMod, refresh)
 			refresh()
-		end, { class = "bhp-wide, primary", enabled = controls.canPlace(m), tooltip = T("BHP_TIP_PLACE") })
+		end, { class = "bhp-wide, primary", enabled = controls.canPlace(m), tooltip = placeTip })
 		return tabBody(m, cards, foot(m, {}, place, "stops"), "stops")
 	end
 
@@ -5505,6 +5754,32 @@ local function build()
 		m.weightRowsDrawn = drawn
 		return col(rows, "bhp-weights")
 	end
+	-- what the mouse does on the map now (controls.guide), right of the
+	-- ranges toggle: "what to do:" grey, what it does white
+	local function guideBar(m)
+		local texts = {}
+		for i, k in ipairs(controls.guide(m)) do texts[i] = T(k) end
+		if #texts == 0 then
+			m.guideDrawn = nil
+			return nil
+		end
+		local px = section.fonts(m.fontScale).annotation
+		-- the bar less the toggle, the three map buttons and the gaps
+		local room = section.guideRoom(barWidth(m), section.textWidth(T("BHP_RANGES"), px))
+		local plan = section.guideRows(texts, px, room)
+		m.guideDrawn = { texts = texts, rows = #plan.rows, width = plan.width, room = room }
+		local rows = {}
+		for r, list in ipairs(plan.rows) do
+			local items = {}
+			for k, i in ipairs(list) do
+				local head, rest = section.guideParts(texts[i])
+				items[k] = builtin.Component{ layout = hbox({ head and text(head, "bhp-text, bhp-note, " .. A) or nil,
+					text(rest, "bhp-text, " .. A) }, 2) }
+			end
+			rows[r] = builtin.Component{ meta = { class = "bhp-guide-row" }, layout = hbox(items) }
+		end
+		return col(rows, "bhp-guide")
+	end
 	local function topBar(m, refresh)
 		local onStops = m.tab == "stops"
 		m.barsDrawn = m.barsDrawn or {}
@@ -5530,6 +5805,7 @@ local function build()
 				onValueChange = guard.wrap("toggle ranges", function()
 					if controls.setRanges(m) then refresh() end
 				end) } or nil,
+			onStops and guideBar(m) or nil,
 			-- the lines tab: the route bar in the ranges' place (spec 3.9)
 			(not onStops) and routeBar(m, rb, refresh) or nil,
 			spacer(),
@@ -5538,7 +5814,7 @@ local function build()
 			mapButton("zoom in", "add", "+", function() controls.zoom(m, 1); refresh() end, T("BHP_ZOOM_IN")),
 			mapButton("zoom out", "minus", "-", function() controls.zoom(m, -1); refresh() end, T("BHP_ZOOM_OUT")),
 			mapButton("zoom fit", "town", T("BHP_ZOOM_FIT"), fit, T("BHP_SEC_TIP_ZOOM_FIT")),
-		}, "bhp-bar, bhp-bar-top, " .. section.barWClass(barWidth(m)), nil, 6, layRef("topbar"))
+		}, "bhp-bar, bhp-bar-top, " .. section.barWClass(barWidth(m)), nil, 7, layRef("topbar"))
 	end
 	local function bottomBar(m, refresh)
 		-- the legend's entries and its lines (legendPlan: the map took the

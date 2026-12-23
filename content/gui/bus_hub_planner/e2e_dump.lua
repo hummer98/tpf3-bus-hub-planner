@@ -89,14 +89,20 @@ local function markOf(mk)
 		-- the number of the badge in it (spec 11.24)
 		if mk.number then out.number = mk.number end
 		-- why it has its colour (a mark with its picture only):
-		-- current, owner, loose (lines tab), neutral, planned, loose
-		-- (stops tab), excluded (model.stopGroup)
+		-- current, owner, loose (lines tab), neutral, planned, loose,
+		-- delete (stops tab), excluded (model.stopGroup)
 		if mk.colourFrom ~= nil then out.colourFrom = mk.colourFrom end
 		-- an excluded stop's ×: base's window close icon as the legend's
 		-- (icon: its path, class bhp-map-x, size and margin in UI px)
 		if type(mk.xIcon) == "table" then
 			out.xIcon = { icon = mk.xIcon.icon, class = mk.xIcon.class, size = mk.xIcon.size, margin = mk.xIcon.margin }
 		end
+	elseif key:match("^o[gn]%d+$") then
+		-- where a stop to move is still: target and colourFrom (moveFrom)
+		-- as a stop's
+		out.mark, out.stop = "stopFrom", key:sub(2)
+		if mk.target then out.target = true end
+		if mk.colourFrom ~= nil then out.colourFrom = mk.colourFrom end
 	elseif key:match("^h%d+$") then
 		out.mark, out.candidate = "candidate", tonumber(key:sub(2))
 	else
@@ -214,9 +220,11 @@ function dump.series(m, args)
 				e.lengthPx, e.widthPx, e.planned = d.lengthPx, d.widthPx, d.planned == true
 				e.border = color(d.border, 1)
 				-- why its colour (model.stopRectsOf): current, owner,
-				-- loose on the lines tab; neutral, planned, loose on the
-				-- stops tab
+				-- loose on the lines tab; neutral, planned, loose, delete,
+				-- moveFrom on the stops tab
 				e.colourFrom = d.colourFrom
+				-- a frame with nothing in it (the old place of one moved or held)
+				if d.outline then e.outline = true end
 			end
 			push(e, d.points)
 		end

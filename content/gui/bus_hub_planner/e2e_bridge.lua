@@ -199,6 +199,39 @@ function bridge.snapshot()
 	return out
 end
 
+-- The stops placed by hand (m.hand, model.handAim): plain values only.
+local function handState(m)
+	local h = type(m.hand) == "table" and m.hand or {}
+	local g = h.ghost
+	local r = m.placeResult
+	local failed = nil
+	if type(r) == "table" and type(r.failed) == "table" then
+		failed = {}
+		for i, f in ipairs(r.failed) do failed[i] = { id = f.id, name = f.name, why = f.why, op = f.op, lines = f.n } end
+	end
+	local left = nil
+	if type(r) == "table" and type(r.left) == "table" then
+		left = {}
+		for i, f in ipairs(r.left) do left[i] = { id = f.id, name = f.name, why = f.why, entity = f.entity } end
+	end
+	local last = nil
+	if type(h.last) == "table" then
+		last = {}
+		for k, v in pairs(h.last) do last[k] = v end
+	end
+	return { mode = model.handMode(m), adding = h.mode == "add", held = h.held, canAdd = controls.canAdd(m),
+		ghost = g and { edge = g.edge, param = g.param, x = g.x, y = g.y, why = g.why, msg = g.msg, cap = g.cap,
+			visit = g.visit, newCap = g.newCap, newVisit = g.newVisit } or nil,
+		note = h.note and { stop = h.note.stop, why = h.note.why, lines = h.note.n } or nil,
+		last = last, aimMs = h.aimMs, drawMs = h.drawMs, draws = m.handDraws,
+		-- what the last draw put over the map, and the line over it
+		drawn = m.handDrawn, guide = m.guideDrawn, toggle = m.handToggleDrawn,
+		lost = m.handLost and { n = m.handLost.n, from = m.handLost.from } or nil,
+		counts = model.planCounts(m),
+		marksOff = m.marksOff and m.marksOff.n or nil,
+		placeResult = r and { placed = r.placed, deleted = r.deleted, moved = r.moved, left = left, hubPlaced = r.hubPlaced, reason = r.reason, failed = failed } or nil }
+end
+
 snapshotOf = function()
 	local p = bridge.planner
 	if not p then return { open = false } end
@@ -859,6 +892,8 @@ snapshotOf = function()
 		-- the row a window's button marked (controls.markRow) and the scroll
 		-- to it (state.mark)
 		mark = bridge.markState(m),
+		-- the stops placed by hand (state.hand)
+		hand = handState(m),
 		-- the open's turn of the loops (spec 11.26 11b) and the stop lists'
 		-- waiting people, by the group's id as text (rotated, waits above)
 		rotated = rotated, waits = waits,
@@ -1000,14 +1035,14 @@ end)
 RUN.click = withPlanner(function(m, a)
 	local ok, err = needStop(m, a.stop)
 	if not ok then return nil, err end
-	return { changed = controls.clickStop(m, a.stop) }
+	return { changed = controls.clickStop(m, a.stop, bridge.env.buildMod()) }
 end)
 
 -- the mouse's own order: the first click, then the double click event
 RUN.double = withPlanner(function(m, a)
 	local ok, err = needStop(m, a.stop)
 	if not ok then return nil, err end
-	local first = controls.clickStop(m, a.stop)
+	local first = controls.clickStop(m, a.stop, bridge.env.buildMod())
 	local second = controls.doubleClickStop(m, a.stop)
 	return { changed = first or second }
 end)
@@ -1019,12 +1054,69 @@ RUN.menu = withPlanner(function(m, a, p)
 	if a.item == nil then return { changed = true } end
 	if not controls.pickMenu(m, a.item) then
 		local keys = {}
-		for _, it in ipairs(controls.menuItems(m)) do keys[#keys + 1] = it.key end
+		for _, it in ipairs(controls.menuItems(m)) do
+			keys[#keys + 1] = it.key
+			if it.key == a.item and it.why then
+				p.refresh()
+				return nil, "the menu of " .. a.stop .. ": " .. a.item .. " cannot be pressed (" .. it.why .. ")"
+			end
+		end
 		p.refresh() -- the menu is open, as after the right click
 		return nil, "the menu of " .. a.stop .. " has no entry " .. a.item .. " (it has: " .. table.concat(keys, ", ") .. ")"
 	end
 	return { changed = true }
 end)
+
+-- The stops placed by hand: the mouse's own functions.
+RUN.handmode = withPlanner(function(m, a)
+	return { changed = controls.setAddMode(m, a.on == "on"), hand = handState(m) }
+end)
+
+RUN.handhold = withPlanner(function(m, a)
+	local ok, err = needStop(m, a.stop)
+	if not ok then return nil, err end
+	return { changed = controls.holdStop(m, a.stop), hand = handState(m) }
+end)
+
+-- (no redraw of the window: the layer over the map follows by itself, as
+-- with the mouse, so its times are the mouse's)
+function RUN.handaim(a)
+	local p, err = needPlanner()
+	if not p then return nil, err end
+	if not model.handMode(p.m) then return nil, "no stop is placed by hand now (send handmode or handhold first)" end
+	local changed = controls.handAimAt(p.m, a.x, a.y)
+	return { changed = changed, hand = handState(p.m) }
+end
+
+RUN.handclick = withPlanner(function(m, a)
+	if not model.handMode(m) then return nil, "no stop is placed by hand now (send handmode or handhold first)" end
+	if (a.x == nil) ~= (a.y == nil) then return nil, "x and y go together" end
+	if a.x ~= nil then controls.handAimAt(m, a.x, a.y) end
+	return { changed = controls.handClick(m, bridge.env.buildMod()), hand = handState(m) }
+end)
+
+RUN.handcancel = withPlanner(function(m)
+	return { changed = controls.handRight(m), hand = handState(m) }
+end)
+
+RUN.erase = withPlanner(function(m, a)
+	local ok, err = needStop(m, a.stop)
+	if not ok then return nil, err end
+	-- (the lines that stop there now, as the menu's opening reads them)
+	local s = planMod.stop(m.state, a.stop)
+	if s and s.entity ~= nil then model.readStopLines(m, s.entity) end
+	local why, n = model.eraseRefused(m, a.stop)
+	return { changed = controls.eraseStop(m, a.stop), why = why, lines = n, hand = handState(m) }
+end)
+
+for name in pairs({ unerase = true, unmove = true }) do
+	RUN[name] = withPlanner(function(m, a)
+		local ok, err = needStop(m, a.stop)
+		if not ok then return nil, err end
+		local why = model.unmarkRefused(m, a.stop)
+		return { changed = controls[name](m, a.stop), why = why, hand = handState(m) }
+	end)
+end
 
 RUN.hub = withPlanner(function(m, a)
 	if a.candidate ~= nil then
@@ -1273,8 +1365,17 @@ RUN.veh = withPlanner(function(m, a)
 	return { changed = controls.vehPlus(m, a.group), disabled = not can }
 end)
 
--- the line row k of a group by its lane (cw: 1, ccw: 2, none: 1)
-local function laneK(a)
+-- the line row k of a group by its lane: of a loop both ways the line that
+-- runs that way (model.lineTurn, as its row says); no lane: 1. Any other
+-- group: ccw 2, a line it does not have
+function bridge.laneK(m, a)
+	if a.lane == nil then return 1 end
+	local g = planMod.group(m.state, a.group)
+	if g and type(g.lines) == "table" and #g.lines == 2 then
+		for k = 1, 2 do
+			if model.lineTurn(m, g, k) == a.lane then return k end
+		end
+	end
 	return a.lane == "ccw" and 2 or 1
 end
 
@@ -1290,7 +1391,7 @@ RUN.toggle = withPlanner(function(m, a)
 		return { changed = changed, scroll = (n ~= before) and n or nil }
 	end
 	local g = planMod.group(m.state, a.group)
-	return { changed = controls.toggleVehicles(m, a.group, model.hasLineRows(g) and laneK(a) or 0) }
+	return { changed = controls.toggleVehicles(m, a.group, model.hasLineRows(g) and bridge.laneK(m, a) or 0) }
 end)
 
 -- a line row's occupancy, the button of its occupancy record (spec 11.40
@@ -1298,7 +1399,7 @@ end)
 RUN.rectoggle = withPlanner(function(m, a)
 	local ok, err = needGroup(m, a.group)
 	if not ok then return nil, err end
-	local k = a.k or laneK(a)
+	local k = a.k or bridge.laneK(m, a)
 	local changed, why = controls.toggleRecord(m, a.group, k)
 	return { changed = changed == true, open = controls.recordOpen(m, a.group, k), why = not changed and why or nil }
 end)
@@ -1322,7 +1423,7 @@ local function lineRow(m, a)
 	if not ok then return nil, err end
 	local g = planMod.group(m.state, a.group)
 	if not model.hasLineRows(g) then return nil, "group " .. tostring(a.group) .. " has no lines in the game (use veh)" end
-	local r = model.lineRows(m, g)[laneK(a)]
+	local r = model.lineRows(m, g)[bridge.laneK(m, a)]
 	if not r then return nil, "group " .. tostring(a.group) .. " has no line " .. tostring(a.lane) end
 	return g, r
 end
@@ -1363,7 +1464,7 @@ RUN.buttonpress = withPlanner(function(m, a)
 	else
 		local ok, err = needGroup(m, a.group)
 		if not ok then return nil, err end
-		key = a.button .. ":" .. a.group .. ":" .. laneK(a)
+		key = a.button .. ":" .. a.group .. ":" .. bridge.laneK(m, a)
 	end
 	local fn = type(m.pressDrawn) == "table" and m.pressDrawn[key] or nil
 	if type(fn) ~= "function" then

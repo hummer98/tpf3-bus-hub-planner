@@ -373,12 +373,13 @@ end
 --   "loose": the lines tab's stop in no group: a click does nothing
 --     (controls.clickStop "in no group"), a double click makes a group,
 --     right click the menu
+--   "movable": the stops tab's stop a click takes up now (model.canHold)
 --   "excluded": the stops tab's ×: the menu only
 --   "hub": the hub's tag or H mark: nothing on either tab (spec 11.42: the
 --     stops tab's click showed the stop info, taken down)
 -- nil when no action works there (the train stations, the hub).
 present.ACTIONS = {
-	stops = { stop = "BHP_ACT_MENU", excluded = "BHP_ACT_MENU" },
+	stops = { stop = "BHP_ACT_MENU", movable = "BHP_ACT_MOVE", excluded = "BHP_ACT_MENU" },
 	lines = { stop = "BHP_ACT_LINES", loose = "BHP_ACT_LOOSE" },
 }
 function present.actionsKey(tab, mark)
@@ -518,6 +519,15 @@ present.PLAN_ORANGE = { 1.00, 0.55, 0.10 }
 -- legend's "路線なし" (model.LOOSE_RGB is this; the kit's NeutralMedium
 -- #808080, spec 3.3 2026-12-12: a colour of its own for a stop with no line)
 present.LOOSE_RGB = { 0.502, 0.502, 0.502 }
+-- a stop the button deletes (the map's rectangles and the legend's "削除"):
+-- a full red, told from PLAN_ORANGE beside it (the kit's Negative #f08080
+-- was too near it). The same as the lines tab's MAP_COLORS.TRACK_FAIL, which
+-- the stops tab does not draw.
+present.DELETE_RED = { 0.90, 0.20, 0.20 }
+-- where a stop the button moves is still, and where one held was taken
+-- from: a frame with nothing in it, white as the kit's NeutralVeryLight (a filled mark beside the orange one of
+-- where it goes looked like one stop)
+present.MOVE_FROM_RGB = { 0.894, 0.894, 0.894 }
 
 -- Whether the map draws the streets to lay tram track on (orange). Off
 -- for now (what matters is whether the route is right,
@@ -595,7 +605,9 @@ present.LEGEND = {
 		{ key = "existing", text = "BHP_LEG_EXISTING", swatch = "bhp-key-existing" },
 		{ key = "nogroup", text = "BHP_LEG_NOLINE", swatch = "bhp-key-nogroup" },
 		{ key = "new", text = "BHP_LEG_NEW", swatch = "bhp-key-new" },
+		{ key = "moveFrom", text = "BHP_LEG_MOVE_FROM", swatch = "bhp-key-movefrom", move = true },
 		{ key = "excluded", text = "BHP_LEG_EXCLUDED", swatch = "bhp-key-excluded", icon = "x" },
+		{ key = "delete", text = "BHP_LEG_DELETE", swatch = "bhp-key-delete", delete = true },
 	},
 	lines = {
 		{ key = "built", text = "BHP_LEG_BUILT", swatch = "bhp-key-built" },
@@ -616,14 +628,18 @@ local LEGEND_WHITE = { 0.894, 0.894, 0.894 }
 -- group's first line runs on, spec 11.28) is. cut (how many streets are
 -- red for a built tram line's cut track, spec 3.8, 11.50) above 0 shows
 -- the red's one entry too, its word 「線路の無い道」 (BHP_LEG_NOTRACK), no
--- second swatch of the same red.
-function present.legend(tab, failed, oneWays, cut)
+-- second swatch of the same red. deletes, moves: how many stops the stops
+-- tab's button deletes (red) and moves (their old places' frames); each
+-- entry only above 0.
+function present.legend(tab, failed, oneWays, cut, deletes, moves)
 	local out = {}
 	local isCut = type(cut) == "number" and cut > 0
 	for _, e in ipairs(present.LEGEND[tab == "stops" and "stops" or "lines"]) do
 		local shown = true
 		if e.failed and not ((type(failed) == "number" and failed > 0) or isCut) then shown = false end
 		if e.oneway and not (type(oneWays) == "number" and oneWays > 0) then shown = false end
+		if e.delete and not (type(deletes) == "number" and deletes > 0) then shown = false end
+		if e.move and not (type(moves) == "number" and moves > 0) then shown = false end
 		if shown and e.failed and isCut then
 			local c = {}
 			for k, v in pairs(e) do c[k] = v end
@@ -646,6 +662,8 @@ function present.legendSwatches()
 		-- a stop's rectangle (the map's 9 x 3, larger to be seen)
 		{ class = "bhp-key-existing", size = { 14, 6 }, rgb = stopRgb },
 		{ class = "bhp-key-new", size = { 14, 6 }, rgb = present.PLAN_ORANGE },
+		{ class = "bhp-key-delete", size = { 14, 6 }, rgb = present.DELETE_RED },
+		{ class = "bhp-key-movefrom", size = { 14, 6 }, rgb = present.MOVE_FROM_RGB, frame = 1 },
 		-- a placed stop in no group ("路線なし", spec 3.3 2026-12-12): the map's
 		-- grey rectangle on both tabs
 		{ class = "bhp-key-nogroup", size = { 14, 6 }, rgb = present.LOOSE_RGB },

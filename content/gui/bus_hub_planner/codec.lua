@@ -246,6 +246,33 @@ local function areasOf(list)
 	return #out > 0 and out or nil
 end
 
+-- The places of the stops deleted ({x, y} each, plan.eraseStop), the whole
+-- ones only; nil when none.
+local function pointsOf(list)
+	if type(list) ~= "table" then return nil end
+	local out = {}
+	for _, p in ipairs(list) do
+		if type(p) == "table" and num(p.x) and num(p.y) then out[#out + 1] = { x = p.x, y = p.y } end
+	end
+	return #out > 0 and out or nil
+end
+
+-- A stop's mark of deletion (plan.eraseStop): what it was before
+local function eraseOf(t)
+	if type(t) ~= "table" then return nil end
+	return { excluded = t.excluded == true, kept = t.kept == true or nil, cargoOut = t.cargoOut == true or nil,
+		lineIn = t.lineIn == true or nil, x = num(t.x), y = num(t.y) }
+end
+
+-- What a moved stop is in the game (plan.relocateStop): the rest of it is
+-- read again at each open (model's sync). The middle of its platforms stays,
+-- for a stop put back where it was.
+local function fromOf(t)
+	if type(t) ~= "table" or not (int(t.entity) and num(t.x) and num(t.y)) then return nil end
+	return { entity = t.entity, x = t.x, y = t.y, cx = num(t.cx), cy = num(t.cy), existing = t.existing == true,
+		cap = int(t.cap), visit = num(t.visit) }
+end
+
 local function ints(list)
 	local out = {}
 	for _, l in ipairs(type(list) == "table" and list or {}) do
@@ -300,6 +327,16 @@ function codec.toSaved(plan, opts)
 				phys = s.phys == true or nil, existing = s.existing == true or nil,
 				cargoOut = s.cargoOut == true or nil, kept = s.kept == true or nil,
 				entity = int(s.entity), cap = int(s.cap),
+				-- put there by hand (plan.addStop, relocateStop), and where on
+				-- which street; a version before reads the stop without them,
+				-- so codec.VERSION stays
+				hand = s.hand == true and not s.phys or nil,
+				edge = s.hand == true and not s.phys and int(s.edge) or nil,
+				param = s.hand == true and not s.phys and num(s.param) or nil,
+				-- to delete, and moved (the same: such a stop reads as a
+				-- town's excluded one, or as one to place, before)
+				erase = s.phys == true and eraseOf(s.erase) or nil,
+				from = not s.phys and fromOf(s.from) or nil,
 				-- the window's form only: a terminal among the stops, a stop
 				-- excluded but in a game line's group (both read at open)
 				terminal = window and s.terminal == true or nil, lineIn = window and s.lineIn == true or nil,
@@ -382,7 +419,7 @@ function codec.toSaved(plan, opts)
 		v = codec.VERSION, window = window or nil, town = int(plan.town), option = int(plan.option),
 		hub = hub, hubStops = #hubStops > 0 and hubStops or nil, stops = #stops > 0 and stops or nil, groups = #groups > 0 and groups or nil,
 		current = window and int(plan.current) or nil, nextGroup = window and int(plan.nextGroup) or nil,
-		nextStop = int(plan.nextStop),
+		nextStop = int(plan.nextStop), erased = pointsOf(plan.erased),
 	}
 end
 
@@ -398,7 +435,7 @@ function codec.fromSaved(t)
 	local plan = {
 		town = int(t.town), option = int(t.option) or 2,
 		current = int(t.current), nextGroup = int(t.nextGroup) or 1,
-		nextStop = int(t.nextStop) or 1, stops = {}, groups = {},
+		nextStop = int(t.nextStop) or 1, stops = {}, groups = {}, erased = pointsOf(t.erased),
 	}
 	local ids = {}
 	for _, s in ipairs(type(t.stops) == "table" and t.stops or {}) do
@@ -410,6 +447,11 @@ function codec.fromSaved(t)
 				phys = s.phys == true, existing = s.existing == true,
 				cargoOut = s.cargoOut == true or nil, kept = s.kept == true or nil,
 				entity = int(s.entity), cap = int(s.cap) or 0,
+				hand = s.hand == true and s.phys ~= true or nil,
+				edge = s.hand == true and s.phys ~= true and int(s.edge) or nil,
+				param = s.hand == true and s.phys ~= true and num(s.param) or nil,
+				erase = s.phys == true and eraseOf(s.erase) or nil,
+				from = s.phys ~= true and fromOf(s.from) or nil,
 				terminal = window and s.terminal == true or nil, lineIn = window and s.lineIn == true or nil,
 				tramOnly = window and s.tramOnly == true or nil,
 				cx = window and num(s.cx) or nil, cy = window and num(s.cy) or nil,

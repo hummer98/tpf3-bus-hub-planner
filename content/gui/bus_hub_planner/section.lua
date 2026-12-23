@@ -440,6 +440,39 @@ function section.textWidth(s, px)
 	return math.ceil(sum * px / 1000 * SLACK + 1)
 end
 
+-- The line over the map saying what the mouse does (controls.guide): texts
+-- "what to do: what it does" at font size px in room (UI px): { rows = {
+-- { i, ... } } (the texts' indexes, one row or, where they do not fit side
+-- by side, one each), width (the widest row) }.
+section.GUIDE_GAP = 16
+function section.guideRows(texts, px, room)
+	local sum, widest = 0, 0
+	local all, each = {}, {}
+	for i, s in ipairs(texts) do
+		local w = section.textWidth(s, px)
+		sum = sum + w + (i > 1 and section.GUIDE_GAP or 0)
+		widest = math.max(widest, w)
+		all[i], each[i] = i, { i }
+	end
+	if #texts == 0 then return { rows = {}, width = 0 } end
+	if sum <= room then return { rows = { all }, width = sum } end
+	return { rows = each, width = widest }
+end
+-- Its room in a bar barW wide beside the ranges toggle (its picture 20 and
+-- its word wordW) and the three map buttons, a GAP between each
+function section.guideRoom(barW, wordW)
+	return barW - (20 + section.GAP_TIGHT + wordW + section.BUTTON_PAD + 2) - 3 * (section.SMALL + 2) - 6 * section.GAP
+end
+-- "what to do:" and the rest of such a text (the first is drawn grey); nil
+-- and the text for one with no colon
+function section.guideParts(s)
+	for _, colon in ipairs({ ":", "\239\188\154" }) do
+		local a, b = s:find(colon, 1, true)
+		if a then return s:sub(1, b), (s:sub(b + 1):gsub("^%s+", "")) end
+	end
+	return nil, s
+end
+
 -- A number of people on the map (ui.lua personNumber, spec 11.26 3a, 3b):
 -- base's person icon drawn PERSON_ICON, PERSON_TIGHT before the number
 section.PERSON_ICON = 12
@@ -466,6 +499,7 @@ section.LABEL_PAD_V, section.LABEL_PAD_H, section.LABEL_BORDER = 4, 6, 1
 -- line, 18 as spec 11.41 1), PERSON_TIGHT before each number, LABEL_GAP
 -- between the name and the two
 section.LABEL_ICON = 18
+section.HAND_ROW = 20
 function section.iconNumberWidth(num, px)
 	return section.LABEL_ICON + section.PERSON_TIGHT + section.textWidth(num, px or 12)
 end

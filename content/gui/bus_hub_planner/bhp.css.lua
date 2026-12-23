@@ -117,17 +117,21 @@ function data()
 	add("R::Component!bhp-legend-item R::Component", { gravity = { 0, 0.5 } })
 	-- round: the map's stop mark's picture (Button!bhp-stop's MARKER)
 	-- tinted rgb, as the map draws the excluded stop, with no square ground
-	local function swatch(cls, wh, rgb, margin, round)
+	-- frame: only its edge, that thick, nothing in it
+	local function swatch(cls, wh, rgb, margin, round, frame)
 		local st = { size = wh, minSize = wh, maxSize = wh, padding = { 0, 0, 0, 0 }, margin = margin or { 0, 0, 0, 0 } }
 		if round then
 			st.backgroundImage1, st.backgroundColor1 = MARKER, { rgb[1], rgb[2], rgb[3], 1 }
+		elseif frame then
+			st.backgroundColor, st.borderColor = { 0, 0, 0, 0 }, { rgb[1], rgb[2], rgb[3], 1 }
+			st.borderWidth = { frame, frame, frame, frame }
 		else
 			st.backgroundColor = { rgb[1], rgb[2], rgb[3], 1 }
 		end
 		add("R::Component!" .. cls, st)
 	end
 	if okP and present.LEGEND then
-		for _, e in ipairs(present.legendSwatches()) do swatch(e.class, e.size, e.rgb, e.margin, e.round) end
+		for _, e in ipairs(present.legendSwatches()) do swatch(e.class, e.size, e.rgb, e.margin, e.round, e.frame) end
 	end
 	-- the × on the excluded swatch: base's window close icon (section.ICON.x,
 	-- the kit's symbol_close_18) LEGEND_X_SHARE of the swatch's size, in
@@ -246,6 +250,28 @@ function data()
 	add("ImageView!bhp-label-icon", { size = { LI, LI }, minSize = { LI, LI }, maxSize = { LI, LI },
 		padding = { 0, 0, 0, 0 }, margin = { 0, 0, 0, 0 }, color = C.NeutralLightest, gravity = { 0, 0.5 } })
 
+	-- the label of the place a stop would go to by hand (ui.lua
+	-- BhpHandGhost): two rows in three columns (the words, the residents,
+	-- the shops' and works' people), each cell HAND_ROW high so the columns'
+	-- rows meet; the first row is what the stop adds, bigger; the second the
+	-- whole of its range, grey
+	local HR = okS and section.HAND_ROW or 20
+	add("R::Component!bhp-hand-label", { padding = { LPV, LPH, LPV, LPH }, margin = { 0, 0, 0, 0 },
+		backgroundColor = C.BaseVeryDark })
+	add("R::Component!bhp-hand-label > BoxLayout", { innerSpacing = { LGAP, 0 } })
+	add("R::Component!bhp-hand-col", { padding = { 0, 0, 0, 0 }, margin = { 0, 0, 0, 0 } })
+	add("R::Component!bhp-hand-col > BoxLayout", { innerSpacing = { 0, 0 } })
+	add("R::Component!bhp-hand-cell", { padding = { 0, 0, 0, 0 }, margin = { 0, 0, 0, 0 },
+		minSize = { -1, HR }, maxSize = { -1, HR } })
+	add("R::Component!bhp-hand-cell > BoxLayout", { innerSpacing = { PT, 0 } })
+	add("TextView!bhp-hand-new", { fontSize = 14, fontWeight = "Bold", color = C.NeutralLightest, textAutoWrap = false,
+		gravity = { 0, 0.5 } })
+	add("TextView!bhp-hand-all", { fontSize = 12, color = C.NeutralLight, textAutoWrap = false, gravity = { 0, 0.5 } })
+	add("TextView!bhp-hand-why", { fontSize = 12, color = C.Warning, textAutoWrap = false })
+	-- the line over the map saying what the mouse does (section.guideRows)
+	add("R::Component!bhp-guide", { padding = { 0, 0, 0, 0 }, margin = { 0, 0, 0, okS and section.GAP or 8 } })
+	add("R::Component!bhp-guide-row > BoxLayout", { innerSpacing = { okS and section.GUIDE_GAP or 16, 0 } })
+
 	-- the buildings are chart series (ui.lua), no styles here
 
 	-- the calibration's marks (the e2e's calib, geometry.calibPoints): a
@@ -310,6 +336,11 @@ function data()
 	stopSize("Button!bhp-stop-loose", 12)
 	add("Button!bhp-stop-loose", { backgroundColor1 = C.NeutralMedium })
 	add("Button!bhp-stop-nogroup", { backgroundColor1 = C.NeutralMedium })
+	-- to delete, when its platforms are not read (else red rectangles)
+	add("Button!bhp-stop-delete", { backgroundColor1 = { present.DELETE_RED[1], present.DELETE_RED[2], present.DELETE_RED[3], 1 } })
+	-- the old place of one moved or held, the same: a frame, as its rectangles are
+	add("Button!bhp-stop-movefrom", { backgroundColor1 = { 0, 0, 0, 0 }, borderWidth = { 2, 2, 2, 2 },
+		borderColor = { present.MOVE_FROM_RGB[1], present.MOVE_FROM_RGB[2], present.MOVE_FROM_RGB[3], 1 } })
 	add("Button!bhp-stop-excluded", { backgroundColor1 = { 0.23, 0.25, 0.29, 1 } })
 	add("TextView!bhp-marker-text", { fontSize = 11, color = { 0.8, 0.8, 0.85, 1 }, gravity = { 0.5, 0.5 } })
 	-- the excluded stop's × on the map: the legend's (bhp-legend-x), base's

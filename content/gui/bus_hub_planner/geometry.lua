@@ -216,6 +216,15 @@ function geometry.labelBox(v, x, y, w, lh, atX, atY, dy)
 	return { h = (lx - w / 2) / (W - w), v = (ly - lh / 2) / (H - lh), px = px, py = py, lx = lx, ly = ly }
 end
 
+-- A box w x h (map px) with its left top at (left, top), kept inside the map:
+-- { h, v (a FloatingLayoutChild's), left, top }; nil for one as large as it.
+function geometry.boxAt(left, top, w, h)
+	local W, H = geometry.WIDTH, geometry.HEIGHT
+	if not (finite(left) and finite(top) and finite(w) and finite(h)) or w >= W or h >= H then return nil end
+	left, top = math.max(0, math.min(W - w, left)), math.max(0, math.min(H - h, top))
+	return { h = left / (W - w), v = top / (H - h), left = left, top = top }
+end
+
 -- The hovered stop's label right over its mark (an e2e: placed over the
 -- range disc's top edge it was some 95 px off its stop and read as
 -- another stop's name): centred on the mark (x, y)
@@ -1419,7 +1428,7 @@ geometry.ROUTE_OFFSET_PX = 5
 -- (ROUTE_OFFSET_PX off the middle, 2 px wider than the line: pieceWidth,
 -- with an edge of the map's ground, border px)
 geometry.STOP_RECT = { length = 9, width = 3, currentLength = 13, minOffset = 3.5,
-	pieceWidth = { current = 6, other = 4 }, border = 1 }
+	pieceWidth = { current = 6, other = 4 }, border = 1, frameWidth = 4 }
 
 -- A street stop's platform drawn as a short thick line along its street
 -- (spec 11.7: rectangles on both sides of the street, not a round
@@ -1499,6 +1508,27 @@ function geometry.rectFill(x, y, ux, uy, lengthPx, widthPx, scale, step)
 		if i % 2 == 1 then a, b = b, a end
 		pts[#pts + 1] = { x = x + ux * a + nx * w, y = y + uy * a + ny * w }
 		pts[#pts + 1] = { x = x + ux * b + nx * w, y = y + uy * b + ny * w }
+	end
+	return pts
+end
+
+-- The same rectangle's frame, nothing in it: one line round it (its middle
+-- on the rectangle's edge), on past the first corner so that corner is
+-- joined as the others are. The line is up to 2 px thick (rectFill), so
+-- widthPx is 4 or more (STOP_RECT.frameWidth) for the inside to be seen; in
+-- map pixels, the same at every zoom. Its points, or nil as rectFill.
+function geometry.rectFrame(x, y, ux, uy, lengthPx, widthPx, scale)
+	if not (finite(x) and finite(y) and finite(ux) and finite(uy) and finite(lengthPx) and finite(widthPx)
+		and finite(scale)) or not (lengthPx > 0 and widthPx > 0 and scale > 0) then
+		return nil
+	end
+	local L = math.sqrt(ux * ux + uy * uy)
+	if not (L > 0) then return nil end
+	local lx, ly = ux / L * lengthPx / 2 * scale, uy / L * lengthPx / 2 * scale
+	local wx, wy = uy / L * widthPx / 2 * scale, -ux / L * widthPx / 2 * scale
+	local pts = {}
+	for i, c in ipairs({ { -1, 1 }, { 1, 1 }, { 1, -1 }, { -1, -1 }, { -1, 1 }, { 1, 1 } }) do
+		pts[i] = { x = x + c[1] * lx + c[2] * wx, y = y + c[1] * ly + c[2] * wy }
 	end
 	return pts
 end

@@ -20,6 +20,7 @@ local route = require "hummer_bus_hub_planner::/gui/bus_hub_planner/route.lua"
 local trackMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/track.lua"
 local consistMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/consist.lua"
 local oneway = require "hummer_bus_hub_planner::/gui/bus_hub_planner/oneway.lua"
+local hand = require "hummer_bus_hub_planner::/gui/bus_hub_planner/handstop.lua"
 local trace = require "hummer_bus_hub_planner::/gui/bus_hub_planner/trace.lua"
 local diag = require "hummer_bus_hub_planner::/gui/bus_hub_planner/diag.lua"
 local lanesMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/lanes.lua"
@@ -43,6 +44,7 @@ local platformWarned = {}
 function build._resetPlatformWarned() platformWarned = {} end
 
 build.STOP_SEARCH = 80        -- m around a planned stop to find its street
+build.HAND_NEAR = 5           -- m a hand stop's street may be off its place
 build.HUB_STOP_SEARCH = 200   -- m around a station to put its bus stop
 build.MIN_EDGE = 30
 -- new edge objects are numbered from here downwards (the engine expects
@@ -80,6 +82,37 @@ local function send(cmd, cb, what)
 		end
 		pcall(cb, nil, false, nil)
 	end
+end
+
+-- For what answers once, whatever fails on the way: answer(...) is done but
+-- for a second call, and try(fn) a function that runs fn and gives an error
+-- it raises to lost(err) (which answers) while there is no answer yet. In
+-- the callback of a command nothing else would tell: send takes the error,
+-- and the window would wait for the answer for good. An error past the
+-- answer is that of what came after it, and goes on up.
+local function answering(done, lost)
+	local answered = false
+	local function answer(...)
+		if answered then return end
+		answered = true
+		return done(...)
+	end
+	local function try(fn)
+		return function(...)
+			local ok, err = pcall(fn, ...)
+			if ok then return end
+			if answered then error(err, 0) end
+			lost(err)
+		end
+	end
+	return answer, try
+end
+
+-- Runs fn for what must not keep the next step from coming (the plan
+-- saved, a stop written into it); an error is told in the log only.
+local function quietly(what, fn, ...)
+	local ok, err = pcall(fn, ...)
+	if not ok then failed("after", what, nil, err) end
 end
 
 -- done(...) that first records kind with fields and the answer's first
@@ -369,10 +402,15 @@ end
 -- request for re-laying it (api.engine.util.proposal.replaceSegment) with
 -- the two halves of the stop added, as the base game does when a player
 -- places a stop. What the street had stays: its lanes (a tram track laid
--- by hand), its edge objects and the track's way through its end nodes
+-- by hand), its trees and the like (edgeDecorations), its edge objects and
+-- the track's way through its end nodes
 -- (see above). Raises when that cannot be kept; placeStop then reports the
--- stop as not placed.
-local function stopProposal(edgeId, resource, player, name)
+-- stop as not placed. param: where along the street (0 at node0, 1 at
+-- node1), nil its middle.
+-- without: the stations of the stops there that go in the same request (a
+-- stop moved along its street, one deleted since): they must be all the
+-- street has.
+local function stopProposal(edgeId, resource, player, name, param, without)
 	local old = read.comp(edgeId, "BASE_EDGE")
 	local oldObjects = 0
 	if old then pcall(function() oldObjects = #(old.objects or {}) end) end
@@ -382,14 +420,25 @@ local function stopProposal(edgeId, resource, player, name)
 	local okL, why = build.carryLanes(seg, old)
 	if not okL then error("the street's lanes cannot be kept (" .. tostring(why) .. ")") end
 	local comp = seg.comp
-	local objects = build.stopObjects(comp.objects, oldObjects)
+	local objects
+	if without then
+		if oldObjects ~= #without then error("the street has other edge objects than the stop that goes") end
+		objects = build.stopObjects({}, 0)
+	else
+		objects = build.stopObjects(comp.objects, oldObjects)
+	end
 	if not objects then error("the street's edge objects are not in the proposal") end
 	comp.objects = objects
+	local trees = old and old.edgeDecorations or {}
+	if #trees ~= #(comp.edgeDecorations or {}) then comp.edgeDecorations = trees end
 	seg.comp = comp
+	if #trees ~= #(seg.comp.edgeDecorations or {}) then
+		error("the street's decorations cannot be kept")
+	end
 	local function half(left)
 		local eo = api.type.SimpleStreetProposal.EdgeObject.new()
 		eo.edgeEntity = seg.entity
-		eo.param = 0.5
+		eo.param = param or 0.5
 		eo.oneWay = false
 		eo.left = left
 		eo.model = resource
@@ -419,9 +468,139 @@ local function stopProposal(edgeId, resource, player, name)
 	p.streetProposal.edgesToRemove = { edgeId }
 	p.streetProposal.edgesToAdd = { seg }
 	p.streetProposal.edgeObjectsToAdd = { half(true), half(false) }
+	if without then p.streetProposal.edgeObjectsToRemove = without end
 	if #add > 0 then p.streetProposal.nodeConfigsToAdd = add end
 	if #remove > 0 then p.streetProposal.nodeConfigsToRemove = remove end
 	return p
+end
+
+------------------------------------------------------------------------
+-- taking a stop off its street (the stops tab's deletions and moves)
+------------------------------------------------------------------------
+
+-- A list the game hands out as plain items (it may be userdata)
+local function itemsOf(v)
+	local out = {}
+	for i = 1, v ~= nil and #v or 0 do out[i] = v[i] end
+	return out
+end
+
+-- A street stop as the game has it now: { group, stations (ids), edge, kept
+-- (the street's other edge objects, { {entity, kind} }) }, or nil, why it
+-- cannot be taken off and how many lines stop there: "gone" (no such stop
+-- any more), "line", "building" (on no street of its own), "split" (on two
+-- streets), "unread" (something is not known: nothing is done then).
+-- at: { entity, x, y } the station group and where it was when the player
+-- marked it (plan.markPlace). "elsewhere": the number is a stop's still, but
+-- not there: moved since, or another stop with the number of one that is
+-- gone. It is not the one the player marked, so nothing is done to it.
+function build.stopNow(at)
+	local group = at.entity
+	local sg = read.comp(group, "STATION_GROUP")
+	if not sg then return nil, "gone" end
+	local ok, stations = pcall(function() return itemsOf(sg.stations) end)
+	if not ok then return nil, "unread" end
+	if #stations == 0 then return nil, "gone" end
+	if at.x == nil or at.y == nil then return nil, "unread" end
+	local x, y = read.groupCentre(group)
+	if not x then return nil, "unread" end
+	if not planMod.isMarked(at, x, y) then return nil, "elsewhere" end
+	local n = read.linesAt(group, stations)
+	if n == nil then return nil, "unread" end
+	if n > 0 then return nil, "line", n end
+	local edge = nil
+	for _, st in ipairs(stations) do
+		local e = read.edgeOfObject(st)
+		if e == nil then return nil, "building" end
+		if edge ~= nil and e ~= edge then return nil, "split" end
+		edge = e
+	end
+	if read.edgeIsConstruction(edge) then return nil, "building" end
+	local going, seen, kept = {}, 0, {}
+	for _, st in ipairs(stations) do going[st] = true end
+	local okO = pcall(function()
+		local T = api.type.enum.EdgeObjectType
+		local base = read.comp(edge, "BASE_EDGE")
+		local L, R = tostring(T.STOP_LEFT), tostring(T.STOP_RIGHT)
+		for _, o in ipairs(itemsOf(base.objects)) do
+			local id, kind = o[1], o[2]
+			if type(id) ~= "number" or kind == nil then error("an edge object not read") end
+			if going[id] then
+				if tostring(kind) ~= L and tostring(kind) ~= R then error("no stop") end
+				seen = seen + 1
+			else
+				kept[#kept + 1] = { id, kind }
+			end
+		end
+	end)
+	if not okO or seen ~= #stations then return nil, "unread" end
+	return { group = group, stations = stations, edge = edge, kept = kept }
+end
+
+-- The street laid again as it is but for the stop now (build.stopNow): its
+-- BASE_EDGE cloned, so its lanes (track, catenary), its decorations and all
+-- else stay, with the edge objects less the stop's; and the lane connections
+-- and crosswalks of its two nodes, naming the new piece. Not
+-- replaceSegment: that takes the lanes from the street's type. A request
+-- that only takes the street away is never made (the game crashed on one).
+-- Raises when something cannot be kept or does not read back as written.
+local function removeProposal(now)
+	local edge = now.edge
+	local base = read.comp(edge, "BASE_EDGE")
+	local seg = read.newRecord("SegmentAndEntity")
+	seg.entity = -1
+	-- a street, not a track (type.d.tl)
+	seg.type = 0
+	seg.comp = base:clone()
+	local comp = seg.comp
+	comp.objects = now.kept
+	seg.comp = comp
+	local street = read.comp(edge, "BASE_EDGE_STREET")
+	if street == nil then error("the street's BASE_EDGE_STREET is not read") end
+	seg.streetEdge = street
+	local owned = read.comp(edge, "PLAYER_OWNED")
+	if owned ~= nil then seg.playerOwned = owned end
+	if #seg.comp.objects ~= #now.kept then error("the new piece's edge objects do not read back") end
+	if #seg.comp.laneConfigs ~= #base.laneConfigs then error("the new piece's lanes do not read back") end
+	if #(seg.comp.edgeDecorations or {}) ~= #(base.edgeDecorations or {}) then error("the new piece's decorations do not read back") end
+	local add, remove = {}, {}
+	for _, node in ipairs(base.node0 == base.node1 and { base.node0 } or { base.node0, base.node1 }) do
+		local cfg = read.nodeConfig(node)
+		if cfg ~= nil then
+			local conns, walks, named = itemsOf(cfg.laneConnections), itemsOf(cfg.crosswalks), false
+			for i, c in ipairs(conns) do
+				if c.segment0 == edge then c.segment0, named = -1, true end
+				if c.segment1 == edge then c.segment1, named = -1, true end
+				conns[i] = c
+			end
+			for i, w in ipairs(walks) do
+				if w == edge then walks[i], named = -1, true end
+			end
+			if named then
+				local entry = read.newRecord("BaseNodeLaneConnectionAndEntity")
+				entry.entity = node
+				entry.comp = cfg
+				local ec = entry.comp
+				ec.laneConnections, ec.crosswalks = conns, walks
+				entry.comp = ec
+				local back = itemsOf(entry.comp.laneConnections)
+				if #back ~= #conns then error("a node's lane connections do not read back") end
+				for _, c in ipairs(back) do
+					if c.segment0 == edge or c.segment1 == edge then error("a node's lane connection names the old street") end
+				end
+				add[#add + 1], remove[#remove + 1] = entry, node
+			end
+		end
+	end
+	local p = api.type.SimpleProposal.new()
+	p.streetProposal.edgesToRemove = { edge }
+	p.streetProposal.edgesToAdd = { seg }
+	p.streetProposal.edgeObjectsToRemove = now.stations
+	if #add > 0 then
+		p.streetProposal.nodeConfigsToAdd = add
+		p.streetProposal.nodeConfigsToRemove = remove
+	end
+	return p, base.node0, base.node1
 end
 
 ------------------------------------------------------------------------
@@ -439,14 +618,15 @@ build.plainLanes = plainLanes
 -- The new piece's lanes with the track wanted on both sides
 -- (track.laneWants), written back at every level and read back. The
 -- street's own track (laid by hand) is carried first (carryLanes), so it is
--- not lost where the street type has none. Returns how many lanes it wrote,
+-- not lost where the street type has none. left: the side the town drives
+-- on (track.townLeft), for a one-way street. Returns how many lanes it wrote,
 -- or nil and why: "lanes"/"readback" (carryLanes), "nolane" (no driving
 -- lane), "trackback" (the lanes do not read back as written).
-function build.trackLanes(seg, old, want)
+function build.trackLanes(seg, old, want, left)
 	local okC, why = build.carryLanes(seg, old)
 	if not okC then return nil, why end
 	local M = read.modeValues()
-	local wants, changed = trackMod.laneWants(plainLanes(seg.comp), want, M)
+	local wants, changed = trackMod.laneWants(plainLanes(seg.comp), want, M, left)
 	if not wants then return nil, changed end
 	if changed == 0 then return 0 end
 	local comp = seg.comp
@@ -631,8 +811,8 @@ end
 -- street: the street laid again as it is (replaceSegment, as for a stop),
 -- with its lanes (trackLanes), its edge objects (the stops on it) and the
 -- tram's ways through its nodes (joinTram). nil when the street has the
--- track already. Raises when that cannot be kept.
-local function trackProposal(edgeId, want)
+-- track already. left: as build.trackLanes. Raises when that cannot be kept.
+local function trackProposal(edgeId, want, left)
 	local old = read.comp(edgeId, "BASE_EDGE")
 	if not old then error("no street " .. tostring(edgeId)) end
 	if trackMod.satisfies(trackMod.kindOf(plainLanes(old), read.modeValues()), want) then return nil end
@@ -642,7 +822,7 @@ local function trackProposal(edgeId, want)
 	local native = api.engine.util.proposal.replaceSegment(edgeId)
 	local sp = native.proposal
 	local seg = sp.addedSegments[1]
-	local n, why = build.trackLanes(seg, old, want)
+	local n, why = build.trackLanes(seg, old, want, left)
 	if not n then error("the lanes cannot take the track (" .. tostring(why) .. ")") end
 	if n == 0 then return nil end
 	local kept = 0
@@ -767,7 +947,8 @@ build.touched = 0
 -- (BHP-12, TransportNetworkSystem AreAllNodesEmpty [計測]); the plan keeps
 -- such streets out already, this is the last check before the game.
 -- info: more fields for its entry in the record (layAll: the street's
--- nodes, the pass); the entry is written once, with the answer.
+-- nodes, the pass, left = the side the town drives on, build.trackLanes);
+-- the entry is written once, with the answer.
 function build.layTrack(edgeId, want, done, info)
 	local fields = { edge = edgeId, want = want, sent = false }
 	for k, v in pairs(info or {}) do fields[k] = v end
@@ -777,7 +958,7 @@ function build.layTrack(edgeId, want, done, info)
 			.. " is a construction's own: no track laid there", "debug")
 		return done(false, "construction")
 	end
-	local ok, p, n, set, added = pcall(trackProposal, edgeId, want)
+	local ok, p, n, set, added = pcall(trackProposal, edgeId, want, fields.left)
 	if not ok then
 		-- (a street each: debug; the build's one line, model.build's
 		-- trackfailed, tells how many and why)
@@ -844,6 +1025,8 @@ function build.layTrackOn(edgeId, done)
 	end)
 	if not okP then return done({ ok = false, edge = edgeId, reason = "nostreet" }) end
 	local want = trackMod.want(read.year())
+	-- (no town here: the streets around tell the side driven on)
+	local left = trackMod.townLeft(read.streets({ x = x, y = y, radius = r }))
 	build.layTrack(edgeId, want, function(ok, reason, cost)
 		if not ok then return done({ ok = false, edge = edgeId, reason = reason, want = want }) end
 		for _, e in ipairs(read.streets({ x = x, y = y, radius = r }, 20)) do
@@ -852,7 +1035,7 @@ function build.layTrackOn(edgeId, done)
 			end
 		end
 		done({ ok = false, edge = edgeId, reason = "notfound", cost = cost, want = want })
-	end)
+	end, { left = left })
 end
 
 -- The value of a construction's param tramTrack for the track wanted
@@ -938,7 +1121,8 @@ end
 -- edge), one street at a time. After a pass the streets are read again:
 -- what still lacks track goes through once more (a street refused before
 -- its neighbour had track may go after it), then what is left has failed.
---   jobs(): { lay = streets, laid = streets, want, noWay } (model.trackJobs)
+--   jobs(): { lay = streets, laid = streets, want, noWay, left }
+--     (model.trackJobs)
 --   progress(i, n): the street being laid
 -- done(summary) with summary = { want, total, laid, failed = { {id, node0,
 -- node1, x0, y0, x1, y1, why} }, cost, noWay, wireTotal, wired, wireCost }:
@@ -1008,7 +1192,7 @@ function build.layAll(jobs, progress, done)
 					why[trackMod.pairKey(e.node0, e.node1)] = reason
 				end
 				nextStreet()
-			end, { node0 = e.node0, node1 = e.node1, pass = attempt, wireOnly = only or nil })
+			end, { node0 = e.node0, node1 = e.node1, pass = attempt, wireOnly = only or nil, left = first.left })
 		end
 		nextStreet()
 	end
@@ -1016,9 +1200,83 @@ function build.layAll(jobs, progress, done)
 	pass(first.lay, 1)
 end
 
+-- The street and the share along it a hand stop goes on (at: its edge and
+-- param), read from the game now: its own street, or the one laid in its
+-- place since (handstop.resolve), never another near by: the player chose
+-- it. at.without: the stops that go from there in the same request
+-- (plan.markPlace's; read now); the stations are the third value. Returns the
+-- street and the share, or nil and why ("nostreet", "taken", "street").
+local function streetAt(x, y, at)
+	local streets = read.streets({ x = x, y = y, radius = build.STOP_SEARCH }, 0)
+	local e, param = hand.resolve(streets, { x = x, y = y, edge = at.edge, param = at.param }, build.HAND_NEAR)
+	if not e then return nil, "nostreet" end
+	if hand.streetWhy(e, hand.lengthOf(e)) then return nil, "street" end
+	if e.objects or not e.free then
+		local stations = {}
+		for _, mark in ipairs(at.without or {}) do
+			local now, why = build.stopNow(mark)
+			if now and now.edge == e.id then
+				for _, st in ipairs(now.stations) do stations[#stations + 1] = st end
+			elseif not now and why ~= "gone" and why ~= "elsewhere" then
+				return nil, "taken"
+			end
+		end
+		-- (what else is on the street would have to stay beside the new stop)
+		local okN, n = pcall(function() return #read.comp(e.id, "BASE_EDGE").objects end)
+		if #stations == 0 or not okN or n ~= #stations then return nil, "taken" end
+		return e, param, stations
+	end
+	return e, param
+end
+
+-- Asks the game whether a stop can go at `at` ({ x, y, edge, param }), as
+-- the build would be asked but with nothing built. Once a click, not as the
+-- mouse moves. Returns true, or false and why ("nostreet", "taken",
+-- "street", "game") and the game's message. The real build is refused also
+-- for messages and infos that are not critical, so any of them is a no
+-- here. An evaluation that cannot be had is no refusal: true, "unchecked"
+-- (the placing itself says when the game refuses).
+function build.canPlaceAt(at)
+	local e, param, without = streetAt(at.x, at.y, at)
+	if not e then return false, param end
+	local data = { edge = e.id, param = param, x = at.x, y = at.y }
+	local player = read.player()
+	local ok, proposal = pcall(stopProposal, e.id, stopResource(read.year()), player, nil, param, without)
+	if not ok then
+		failed("handproposal", "the proposal of a stop placed by hand", data, proposal)
+		return false, "game", tostring(proposal)
+	end
+	local okD, pd = pcall(function()
+		local context = api.type.Context.new()
+		context.player = player
+		return api.engine.util.proposal.makeProposalData(proposal, context)
+	end)
+	if not okD or pd == nil then
+		failed("handcheck", "makeProposalData (whether a stop can go there)", data, okD and "no answer" or pd)
+		return true, "unchecked"
+	end
+	local okE, critical, msg = pcall(function()
+		local es = pd.errorState
+		local first = (es.messages or {})[1]
+		if first == nil then first = (es.infos or {})[1] end
+		return es.critical == true, first
+	end)
+	if not okE then
+		failed("handcheck", "reading errorState (whether a stop can go there)", data, critical)
+		return true, "unchecked"
+	end
+	if critical or msg ~= nil then return false, "game", msg ~= nil and tostring(msg) or "critical" end
+	return true
+end
+
 -- Places one stop near (x, y). done(group, x, y) with the station group of
 -- the new stop and where it ended up, or done(nil, reason).
-function build.placeStop(x, y, name, done)
+-- at: { edge, param } of a stop placed by hand: it goes on that street at
+-- that place (streetAt); nil: the middle of the nearest free street.
+-- at.without: the stops taken off that street in the same request
+-- (plan.markPlace's). done is called once, also when the game's API raises
+-- ("error").
+function build.placeStop(x, y, name, done, at)
 	-- the record: the stop asked, and the station group or the reason, and
 	-- where it ended up
 	local inner = done
@@ -1027,64 +1285,189 @@ function build.placeStop(x, y, name, done)
 	local street = {}
 	done = function(group, a, b)
 		pcall(trace.add, "stop.place", { name = name, x = x, y = y, group = group, why = group == nil and a or nil,
-			px = group ~= nil and a or nil, py = group ~= nil and b or nil, edge = street.edge, newEdge = street.new,
+			px = group ~= nil and a or nil, py = group ~= nil and b or nil, edge = street.edge, param = street.param, newEdge = street.new,
 			newFrom = street.from })
 		return inner(group, a, b)
 	end
-	local edge = build.nearestFreeStreet(x, y, build.STOP_SEARCH)
-	if not edge then return done(nil, "nostreet") end
-	local player = read.player()
-	-- the stations around the street before and after are read around the
-	-- same point, so a stop that was already there is never taken for the
-	-- new one
-	local mx, my = (edge.x0 + edge.x1) / 2, (edge.y0 + edge.y1) / 2
-	local before = streetStations(mx, my)
-	local ok, proposal = pcall(stopProposal, edge.id, stopResource(read.year()), player, name)
-	if not ok then
-		read.log("proposal", "stop proposal failed: " .. tostring(proposal))
-		return done(nil, "proposal")
-	end
-	local context = api.type.Context.new()
-	context.player = player
-	street.edge = edge.id
-	send(api.cmd.makeWorldBuildProposalCmd(proposal, context, false, true), function(res, success, entities)
-		if not success then
-			-- (BHP-70: the game's refusal is a failure; the run stops there)
-			failed("stop", "placing a stop (the game's answer)", { name = name, edge = edge.id, x = mx, y = my },
-				answerOf(res) or ("answered " .. tostring(success)))
-			return done(nil, "refused")
+	local answer, try = answering(done, function(err)
+		failed("placestep", "placing a stop", { name = name, x = x, y = y, edge = street.edge }, err)
+		done(nil, "error")
+	end)
+	done = answer
+	try(function()
+		local edge, param, without = nil, nil, nil
+		if at then edge, param, without = streetAt(x, y, at) else edge = build.nearestFreeStreet(x, y, build.STOP_SEARCH) end
+		if not edge then
+			if at then failed("handstreet", "the street of a stop placed by hand", { name = name, edge = at.edge, x = x, y = y }, param) end
+			return done(nil, at and param or "nostreet")
 		end
-		pcall(function()
-			street.new, street.from = build.newEdgeOf(edge.id, edge.node0, edge.node1, entities)
-			noteRenamed(edge.id, street.new, street.from, "stop")
-		end)
-		build.touched = build.touched + 1
-		local okF, list = pcall(api.engine.util.octree.findEntitiesInCircle, api.type.Vec2f.new(mx, my), 120,
-			api.type.ComponentType.STATION)
-		if not okF then
-			failed("newstop", "findEntitiesInCircle (the new stop)", { edge = edge.id, x = mx, y = my }, list)
+		street.param = param
+		local player = read.player()
+		-- the stations around the street before and after are read around the
+		-- same point, so a stop that was already there is never taken for the
+		-- new one
+		local mx, my = (edge.x0 + edge.x1) / 2, (edge.y0 + edge.y1) / 2
+		-- (a long street's middle may be too far from a stop near its end)
+		if param then mx, my = hand.pointAt(edge, param) end
+		local before = streetStations(mx, my)
+		-- (the ones that go: the new halves may get their numbers)
+		for _, st in ipairs(without or {}) do before[st] = nil end
+		local ok, proposal = pcall(stopProposal, edge.id, stopResource(read.year()), player, name, param, without)
+		if not ok then
+			read.log("proposal", "stop proposal failed: " .. tostring(proposal))
+			return done(nil, "proposal")
 		end
-		for _, s in ipairs(okF and list or {}) do
-			if not before[s] and read.comp(s, "EDGE_OBJECT") then
-				local g = read.stationGroup(s)
-				if g then
-					local px, py = read.stationPosition(s)
-					if name then
-						send(api.cmd.makeEntitySetNameCmd(g, name), function(_, okN)
-							if okN ~= true then
-								failed("stopnamecmd", "makeEntitySetNameCmd (the new stop's name)", { group = g, name = name },
-									"answered " .. tostring(okN))
-							end
-						end, { what = "stopName", group = g })
+		local context = api.type.Context.new()
+		context.player = player
+		street.edge = edge.id
+		send(api.cmd.makeWorldBuildProposalCmd(proposal, context, false, true), try(function(res, success, entities)
+			if not success then
+				-- (BHP-70: the game's refusal is a failure; the caller goes on
+				-- with the other stops, placeAll, or ends there, run)
+				failed("stop", "placing a stop (the game's answer)", { name = name, edge = edge.id, x = mx, y = my },
+					answerOf(res) or ("answered " .. tostring(success)))
+				return done(nil, "refused")
+			end
+			pcall(function()
+				street.new, street.from = build.newEdgeOf(edge.id, edge.node0, edge.node1, entities)
+				noteRenamed(edge.id, street.new, street.from, "stop")
+			end)
+			-- (the old one's halves would be taken for the new one's)
+			if without and street.from == "same" then
+				failed("movestands", "moving a stop the game says it did", { name = name, edge = edge.id }, "the street is as it was")
+				return done(nil, "stands")
+			end
+			build.touched = build.touched + 1
+			local okF, list = pcall(api.engine.util.octree.findEntitiesInCircle, api.type.Vec2f.new(mx, my), 120,
+				api.type.ComponentType.STATION)
+			if not okF then
+				failed("newstop", "findEntitiesInCircle (the new stop)", { edge = edge.id, x = mx, y = my }, list)
+			end
+			for _, s in ipairs(okF and list or {}) do
+				if not before[s] and read.comp(s, "EDGE_OBJECT") then
+					local g = read.stationGroup(s)
+					if g then
+						local px, py = read.stationPosition(s)
+						if name then
+							-- (the stop is there, named or not)
+							quietly("naming a stop", function()
+								send(api.cmd.makeEntitySetNameCmd(g, name), function(_, okN)
+									if okN ~= true then
+										failed("stopnamecmd", "makeEntitySetNameCmd (the new stop's name)", { group = g, name = name },
+											"answered " .. tostring(okN))
+									end
+								end, { what = "stopName", group = g })
+							end)
+						end
+						return done(g, px or mx, py or my)
 					end
-					return done(g, px or mx, py or my)
 				end
 			end
+			failed("stopfound", "finding the stop the game placed", { name = name, edge = edge.id, x = mx, y = my },
+				"no new station near the street")
+			done(nil, "notfound")
+		end), { what = "stop", edge = edge.id, name = name })
+	end)()
+end
+
+-- Takes a street stop out of the game: its street laid again without it
+-- (removeProposal), everything read anew just before. done(true) when it is
+-- gone (also when it was already), or done(false, why, n): build.stopNow's
+-- reasons (n: its lines), "proposal" (something of the street cannot be
+-- kept, nothing sent), "refused", "stands" (answered yes, and still there),
+-- "error" (the game's API raised; done is called once then too). at:
+-- { x, y } where the stop was when it was marked (build.stopNow).
+function build.removeStop(group, done, at)
+	local tell = traced("stop.remove", { group = group }, { "ok", "why", "n" }, done)
+	local answer, try
+	answer, try = answering(tell, function(err)
+		failed("removestep", "deleting a stop", { group = group }, err)
+		answer(false, "error")
+	end)
+	done = answer
+	try(function()
+		local now, why, n = build.stopNow({ entity = group, x = at and at.x, y = at and at.y })
+		if not now then
+			if why == "gone" then return done(true) end
+			if why ~= "line" and why ~= "elsewhere" then failed("removestop", "reading a stop to delete", { group = group }, why) end
+			return done(false, why, n)
 		end
-		failed("stopfound", "finding the stop the game placed", { name = name, edge = edge.id, x = mx, y = my },
-			"no new station near the street")
-		done(nil, "notfound")
-	end, { what = "stop", edge = edge.id, name = name })
+		local ok, p, n0, n1 = pcall(removeProposal, now)
+		if not ok then
+			failed("removeproposal", "the proposal of a street without its stop", { group = group, edge = now.edge }, p)
+			return done(false, "proposal")
+		end
+		-- (a context that knocks nothing down: the street is laid where it was)
+		local context = api.type.Context.new()
+		context.player = read.player()
+		context.cleanupStreetGraph, context.gatherBuildings, context.gatherFields = false, false, false
+		send(api.cmd.makeWorldBuildProposalCmd(p, context, false, true), try(function(res, success, entities)
+			if not success then
+				failed("removestopcmd", "deleting a stop (the game's answer)", { group = group, edge = now.edge },
+					answerOf(res) or ("answered " .. tostring(success)))
+				return done(false, "refused")
+			end
+			local new, from = nil, nil
+			pcall(function()
+				new, from = build.newEdgeOf(now.edge, n0, n1, entities)
+				noteRenamed(now.edge, new, from, "stop")
+			end)
+			build.touched = build.touched + 1
+			local stands = from == "same"
+			for _, st in ipairs(now.stations) do
+				if read.edgeOfObject(st) ~= nil then stands = true end
+			end
+			if stands then
+				failed("removestands", "deleting a stop the game says it did", { group = group, edge = now.edge, new = new }, "still there")
+				return done(false, "stands")
+			end
+			done(true)
+		end), { what = "stopRemove", edge = now.edge, group = group })
+	end)()
+end
+
+-- Moves a stop of the game (s: the plan's stop, s.from what it is in the
+-- game) to its new place. Along its own street in one request, the old one
+-- off and the new one on: the station group stays. To another street the
+-- new one first (a station group of its own, given the name), the old one
+-- off when that is in the game. done(group, x, y, left) with the new
+-- station group; left: why the old one is still there (build.removeStop's),
+-- nil when it is gone. Or done(nil, why, nil, nil, n), nothing changed.
+-- done is called once, also when the game's API raises ("error").
+function build.moveStop(s, done)
+	local mark = planMod.markPlace(s)
+	local group = mark.entity
+	-- the new one, once it is in the game: { group, x, y }
+	local new = nil
+	local answer, try
+	answer, try = answering(done, function(err)
+		failed("movestep", "moving a stop", { group = group, name = s.name }, err)
+		if new then return answer(new[1], new[2], new[3], "error") end
+		answer(nil, "error")
+	end)
+	done = answer
+	try(function()
+		local now, why, n = build.stopNow(mark)
+		if not now and why ~= "gone" then
+			if why ~= "line" and why ~= "elsewhere" then failed("movestop", "reading a stop to move", { group = group }, why) end
+			return done(nil, why, nil, nil, n)
+		end
+		build.placeStop(s.x, s.y, s.name, try(function(g, x, y)
+			if not g then return done(nil, x) end
+			new = { g, x, y }
+			-- (gone with the same request, or before)
+			if g == group or not build.standing(now) then return done(g, x, y) end
+			build.removeStop(group, function(ok, w) done(g, x, y, not ok and w or nil) end, mark)
+		end), { edge = s.edge, param = s.param, without = now and { mark } or nil })
+	end)()
+end
+
+-- Whether a stop read before (build.stopNow) is on a street now.
+function build.standing(now)
+	for _, st in ipairs(now and now.stations or {}) do
+		if read.edgeOfObject(st) ~= nil then return true end
+	end
+	return false
 end
 
 local function passengerConfig()
@@ -2324,10 +2707,39 @@ end
 -- off the street until the window was opened again (spec 11.7, n5).
 local function placed(s, group, x, y)
 	s.entity, s.phys, s.x, s.y = group, true, x, y
+	-- in the game: its place is the game's from now on, not the player's
+	-- share of a street that was laid again
+	s.hand, s.param = nil, nil
+	-- (one moved is what it was: the town's, or this window's)
+	if s.from then s.existing, s.from = s.from.existing == true, nil end
 	local ok, shape = pcall(function() return read.placedStop and read.placedStop(group) end)
 	if ok and type(shape) == "table" then
 		s.cx, s.cy, s.areas, s.boxes = shape.cx, shape.cy, shape.areas, shape.boxes
 	end
+end
+
+-- A marked stop that is elsewhere in the game by now (build.stopNow): the
+-- mark goes, the stop stays in the plan as the game has it. hasLines: as
+-- plan.newStopGroup.
+local function asInGame(state, s, hasLines)
+	planMod.dropMark(state, s.id, hasLines)
+	local cx, cy = read.groupCentre(s.entity)
+	local x, y = read.groupPosition(s.entity)
+	s.cx, s.cy = cx or s.cx, cy or s.cy
+	placed(s, s.entity, x or cx or s.x, y or cy or s.y)
+	local name = read.name(s.entity)
+	if name ~= "?" then s.name = name end
+end
+
+-- The old stop of a move that did not go: back in the plan, so it is seen.
+local function leftOne(state, from, name, why)
+	return { id = planMod.leftBehind(state, from, name), name = name, why = tostring(why), entity = from.entity }
+end
+
+-- Where build.placeStop puts stop s of the plan: the street and the share
+-- of one placed by hand, nil for the options'.
+local function placeAtOf(s)
+	return s.hand and { edge = s.edge, param = s.param } or nil
 end
 
 -- The step that gives the lines their first stop at the hub (hub:
@@ -2347,11 +2759,11 @@ local function hubStep(ctx, state, hub)
 			ctx.progress("BHP_PROGRESS_STOP", { name = hubStop.name })
 			return build.placeStop(hubStop.x, hubStop.y, hubStop.name, function(g, x, y)
 				if not g then return stop("hubstop:" .. tostring(x)) end
-				placed(hubStop, g, x, y)
+				quietly("the plan after a stop", placed, hubStop, g, x, y)
 				hub.group, hub.x, hub.y = g, x, y
-				ctx.save()
+				quietly("saving the plan", ctx.save)
 				nextStep()
-			end)
+			end, placeAtOf(hubStop))
 		end
 		if hub.busReady then return nextStep() end
 		if not state.hub then return stop("nohub") end
@@ -2368,22 +2780,60 @@ local function hubStep(ctx, state, hub)
 			if not g then return stop("hubstop") end
 			state.hub.busStop = g
 			hub.group = g
-			ctx.save()
+			quietly("saving the plan", ctx.save)
 			nextStep()
 		end)
 	end
 end
 
--- The stops tab's button: places every stop of the plan not in the game
+-- The moves in the order they can be made: one whose new street another one
+-- has still to leave goes after it. Two that change streets are not made by
+-- hand (model.handAim); as they are should one read otherwise by now (the
+-- first finds its street taken and says so).
+local function movesInOrder(state)
+	local list, out = {}, {}
+	for _, s in ipairs(planMod.toMove(state)) do
+		local now = build.stopNow(planMod.markPlace(s))
+		local e = hand.resolve(read.streets({ x = s.x, y = s.y, radius = build.STOP_SEARCH }, 0) or {}, s, build.HAND_NEAR)
+		list[#list + 1] = { stop = s, from = now and now.edge, to = e and e.id }
+	end
+	while #list > 0 do
+		local pick = 1
+		for i, a in ipairs(list) do
+			local waits = false
+			for j, b in ipairs(list) do
+				if i ~= j and a.to ~= nil and a.to == b.from then waits = true end
+			end
+			if not waits then
+				pick = i
+				break
+			end
+		end
+		out[#out + 1] = table.remove(list, pick).stop
+	end
+	return out
+end
+
+-- The stops tab's button: takes out the stops marked to delete, then moves
+-- the ones moved, then places every stop of the plan not in the game
 -- yet (not excluded; also those of no group), one at a time, then the
 -- hub's stop (hubStep), and nothing else: no line is made or changed, no vehicle
 -- bought (placing stops and editing lines are apart). A stop
--- the game refuses ends the run there; the ones placed before it stay placed.
---   ctx = { state, hubPos (model.hub's form), progress = fn(key, values), save = fn() }
--- done(result) with result = { placed (the stops placed now, the hub's
+-- the game refuses is told at the end; the others are placed all the same.
+-- The ones placed by hand go first: each needs its own street, an option's
+-- stop whose street went takes the nearest free one.
+--   ctx = { state, hubPos (model.hub's form), progress = fn(key, values), save = fn(),
+--     hasLines (model.hasLines) }
+-- A deletion or a move that fails does not stop the rest, but no stop goes
+-- on the street the old one still stands on (each street has one).
+-- done(result) with result = { deleted, moved (how many, nil: none), gone
+-- (the station groups that are no more, or elsewhere), left = { {id, name,
+-- why, entity} } the moves whose old stop is still there, placed (the stops placed now, the hub's
 -- stop among them: a stop of the plan or a station's street stop), hubPlaced (the
--- hub's stop went in now), reason ("stop:<id>:<why>", the hub step's
--- reasons), failedStop (name) }.
+-- hub's stop went in now), reason (the hub step's reasons), failed = { {id,
+-- name, why, op ("delete" / "move" / "place"), n (the lines, why "line")} }
+-- the stops of the plan not done (nil: none; why: removeStop's, moveStop's
+-- and placeStop's reasons, "error") }.
 function build.placeAll(ctx, done)
 	local state = ctx.state
 	local result = { placed = 0 }
@@ -2397,20 +2847,134 @@ function build.placeAll(ctx, done)
 	local oldBus = state.hub and state.hub.busStop
 	local hadHub = (hubStop and hubStop.phys)
 		or (oldBus ~= nil and read.exists(oldBus) and read.comp(oldBus, "STATION_GROUP") ~= nil)
-	for _, s in ipairs(planMod.toPlace(state)) do
-		if s.id ~= hubId then
-			steps[#steps + 1] = function(nextStep, stop)
-				ctx.progress("BHP_PROGRESS_STOP", { name = s.name })
-				build.placeStop(s.x, s.y, s.name, function(group, x, y)
+	local function refused(s, why, op, n)
+		result.failed = result.failed or {}
+		result.failed[#result.failed + 1] = { id = s.id, name = s.name, why = tostring(why), op = op or "place", n = n }
+	end
+	-- the places whose old stop did not go: { x, y }
+	local blocked = {}
+	local function block(s) blocked[#blocked + 1] = { x = s.cx or s.x, y = s.cy or s.y } end
+	-- (by place: the streets' numbers change with each stop)
+	local function isBlocked(s)
+		if #blocked == 0 then return false end
+		local streets = read.streets({ x = s.x, y = s.y, radius = build.STOP_SEARCH }, 0) or {}
+		local e = hand.resolve(streets, s, build.HAND_NEAR)
+		for _, b in ipairs(e and blocked or {}) do
+			if hand.distTo(e, b.x, b.y) <= build.HAND_NEAR then
+				local at = hand.resolve(streets, b, build.HAND_NEAR)
+				if at == nil or at.id == e.id then return true end
+			end
+		end
+		return false
+	end
+	local function gone(entity)
+		result.gone = result.gone or {}
+		result.gone[#result.gone + 1] = entity
+	end
+	-- one step: run(answer) sends it; answer(...) is what take gets. An error
+	-- before the answer is that stop's failure only
+	local function step(s, op, key, run, take)
+		return function(nextStep)
+			ctx.progress(key, { name = s.name })
+			local answered = false
+			local ok, err = pcall(run, function(...)
+				answered = true
+				quietly("the plan after a stop", take, ...)
+				quietly("saving the plan", ctx.save)
+				nextStep()
+			end)
+			if not ok then
+				if answered then error(err, 0) end
+				failed(op .. "step", op .. " of a stop", { stop = s.id, name = s.name }, err)
+				refused(s, "error", op)
+				block(s.from or s)
+				nextStep()
+			end
+		end
+	end
+	for _, s in ipairs(planMod.toErase(state)) do
+		steps[#steps + 1] = step(s, "delete", "BHP_PROGRESS_DELETE", function(answer) build.removeStop(s.entity, answer, planMod.markPlace(s)) end, function(ok, why, n)
+			if not ok then
+				refused(s, why, "delete", n)
+				if why == "elsewhere" then return asInGame(state, s, ctx.hasLines) end
+				return block(s)
+			end
+			gone(s.entity)
+			planMod.eraseDone(state, s.id)
+			result.deleted = (result.deleted or 0) + 1
+		end)
+	end
+	if #planMod.toMove(state) > 0 then
+		-- (in the order the streets are free in once the deletions are done)
+		steps[#steps + 1] = function(nextStep, stop)
+			local moves = {}
+			-- (not read: in the plan's order, each says itself what is wrong)
+			local okO, order = pcall(movesInOrder, state)
+			if not okO then
+				failed("moveorder", "the order of the moves", nil, order)
+				order = planMod.toMove(state)
+			end
+			for _, s in ipairs(order) do
+				local from = s.from
+				moves[#moves + 1] = step(s, "move", "BHP_PROGRESS_MOVE", function(answer) build.moveStop(s, answer) end, function(group, x, y, left, n)
 					if not group then
-						result.failedStop = s.name
-						return stop("stop:" .. s.id .. ":" .. tostring(x))
+						refused(s, x, "move", n)
+						if x == "elsewhere" then return asInGame(state, s, ctx.hasLines) end
+						return block(from)
 					end
 					placed(s, group, x, y)
-					result.placed = result.placed + 1
-					ctx.save()
-					nextStep()
+					result.moved = (result.moved or 0) + 1
+					gone(from.entity)
+					if left ~= nil then
+						result.left = result.left or {}
+						result.left[#result.left + 1] = leftOne(state, from, s.name, left)
+						block(from)
+					end
 				end)
+			end
+			chain(moves, function(reason)
+				if reason then return stop(reason) end
+				nextStep()
+			end)
+		end
+	end
+	local list = {}
+	for _, first in ipairs({ true, false }) do
+		for _, s in ipairs(planMod.toPlace(state)) do
+			if s.id ~= hubId and not s.from and (s.hand == true) == first then list[#list + 1] = s end
+		end
+	end
+	for _, s in ipairs(list) do
+		steps[#steps + 1] = function(nextStep)
+			ctx.progress("BHP_PROGRESS_STOP", { name = s.name })
+			local okB, blockedNow = pcall(isBlocked, s)
+			if not okB then
+				failed("blocked", "whether a stop's street still has another", { stop = s.id, name = s.name }, blockedNow)
+				refused(s, "error")
+				return nextStep()
+			end
+			if blockedNow then
+				refused(s, "taken")
+				return nextStep()
+			end
+			local answered = false
+			local ok, err = pcall(build.placeStop, s.x, s.y, s.name, function(group, x, y)
+				answered = true
+				if group then
+					quietly("the plan after a stop", placed, s, group, x, y)
+					result.placed = result.placed + 1
+					quietly("saving the plan", ctx.save)
+				else
+					refused(s, x)
+				end
+				nextStep()
+			end, placeAtOf(s))
+			if not ok then
+				-- (past its answer it is the next step's, chain's to tell)
+				if answered then error(err, 0) end
+				failed("placestep", "placing a stop", { stop = s.id, name = s.name, x = s.x, y = s.y }, err)
+				refused(s, "error")
+				nextStep()
 			end
 		end
 	end
@@ -2419,6 +2983,12 @@ function build.placeAll(ctx, done)
 	-- A plan without a hub places its stops all the same.
 	if state.hub then steps[#steps + 1] = hubStep(ctx, state, hub) end
 	chain(steps, function(reason)
+		-- a stop of the plan as the hub is one of the stops refused
+		local whyHub = hubStop and type(reason) == "string" and reason:match("^hubstop:(.*)$")
+		if whyHub then
+			refused(hubStop, whyHub)
+			reason = nil
+		end
 		result.reason = reason
 		-- a street stop placed now has a new id (a stale one left as it was
 		-- is no stop placed)
@@ -2450,7 +3020,10 @@ end
 --           plannedLegs = fn(group, k) -> the legs line k was planned on
 --             ({fromName, toName, source}: model.traceLegs, the record's
 --             build.legs), for the values of the problems' warn,
---           lineName = fn(group, dirIndex, dirCount), lineColor = fn(group) -> Vec3f,
+--           lineName = fn(group, dirIndex, dirCount, order, start), lineColor = fn(group) -> Vec3f,
+--           lineRename = fn(group, dirIndex, dirCount, order, start, its
+--             name now) -> the name a line written again gets, nil: it
+--             keeps its own,
 --           progress = fn(key, values), save = fn(), orders = fn(group) -> route.orders' form,
 --           trackJobs = fn(hubGroup, noHubOnly) -> model.trackJobs' answer
 --             (noHubOnly: the hub refused trams, only the tram groups that
@@ -2618,16 +3191,21 @@ function build.run(ctx, done)
 			if not s.phys then
 				steps[#steps + 1] = function(nextStep, stop)
 					if hubRefused(g) then return nextStep() end
-					ctx.progress("BHP_PROGRESS_STOP", { name = s.name })
-					build.placeStop(s.x, s.y, s.name, function(group, x, y)
+					ctx.progress(s.from and "BHP_PROGRESS_MOVE" or "BHP_PROGRESS_STOP", { name = s.name })
+					local from = s.from
+					local function answer(group, x, y, left)
 						if not group then
 							result.failedStop = s.name
+							if x == "elsewhere" then quietly("the plan after a stop", asInGame, state, s) end
 							return stop("stop:" .. s.id .. ":" .. tostring(x))
 						end
-						placed(s, group, x, y)
-						ctx.save()
+						quietly("the plan after a stop", placed, s, group, x, y)
+						if from and left ~= nil then quietly("the old stop of a move", leftOne, state, from, s.name, left) end
+						quietly("saving the plan", ctx.save)
 						nextStep()
-					end)
+					end
+					if from then return build.moveStop(s, answer) end
+					build.placeStop(s.x, s.y, s.name, answer, placeAtOf(s))
 				end
 			end
 		end
@@ -2802,6 +3380,23 @@ function build.run(ctx, done)
 							lines[k] = old
 							g.lines = g.lines or {}
 							g.lines[k] = old
+							-- a loop turned round by hand: its name says the way
+							-- it runs now (not waited for: the line runs without)
+							local was = nil
+							local okR, name = pcall(function()
+								was = read.lineName(old)
+								return ctx.lineRename and ctx.lineRename(g, k, #orders, order, gh, was)
+							end)
+							if not okR then
+								failed("linename", "working out a line's name for the way it runs", { group = g.id, k = k, line = old }, name)
+							elseif name then
+								send(api.cmd.makeEntitySetNameCmd(old, name), function(_, okN)
+									if okN ~= true then
+										failed("linenamecmd", "makeEntitySetNameCmd (a line's name for the way it runs)",
+											{ group = g.id, k = k, line = old, name = name }, "answered " .. tostring(okN))
+									end
+								end, { what = "lineName", line = old, group = g.id, k = k, from = was, to = name })
+							end
 							nextSub()
 						end, { what = "lineUpdate", line = old, group = g.id, k = k })
 					else
@@ -2815,8 +3410,8 @@ function build.run(ctx, done)
 							and lines[1] and read.exists(lines[1]) then mirror = read.comp(lines[1], "LINE") end
 						local data, placedWp, wpInfo = build.makeLine(seq, nil, planMod.mode(g), nil, mirror,
 							{ waypoints = wp, platforms = plats })
-						send(api.cmd.makeLineCreateCmd(ctx.lineName(g, k, #orders), ctx.lineColor(g), read.player(),
-							data), function(res, ok, entities)
+						send(api.cmd.makeLineCreateCmd(ctx.lineName(g, k, #orders, order, gh), ctx.lineColor(g),
+							read.player(), data), function(res, ok, entities)
 							local line = nil
 							local okE, errE = pcall(function() line = entities[1][1] end)
 							if not line then

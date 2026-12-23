@@ -7,6 +7,41 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+### Added
+- Stops can be placed by hand on the Stops tab. Press "Add stops" and click a street:
+  the stop is added to the plan at the place you point at, and "Place stops" builds it
+  there. Before you click, the map shows how many people the stop would newly reach,
+  or why it cannot go there.
+- Stops can be moved: click a stop, then click where it should go. This works for the
+  orange stops still to place and for stops already in the game that no line uses.
+- A stop's right-click menu has a new entry to delete it, also for a stop already in
+  the game when no line uses it.
+- The hub cannot be deleted, nor moved once it is in the game. Station buildings cannot
+  be moved or deleted.
+- A stop in the game that will be deleted shows in red, and the old place of one that
+  will be moved as a white outline. Nothing changes in the game until you press the
+  button at the bottom, which then says how many stops it adds, moves and deletes.
+  Moving and deleting cost money, and Undo cannot bring a deleted stop back.
+- Stops you added or moved stay where you put them when you choose another placement
+  option or open the planner again. The options count the people they reach, and
+  do not put a stop back where you deleted one.
+- A line over the map says what the mouse buttons do.
+
+### Changed
+- When the game refuses a stop, "Place stops" now goes on with the others and lists the
+  stops that were not placed, moved or deleted, each with its reason.
+- An excluded stop can no longer be put back when its section of the street has another
+  stop by now, because a section takes only one.
+
+### Fixed
+- With a mod that makes traffic drive on the left, new tram track on roads with two or
+  more lanes each way is laid in the lane by the kerb, not by the middle of the road.
+- "CW" and "CCW" on a loop's lines now say the way each line really runs, also when you
+  put the stops in the opposite order: in the line's name (corrected when you build the
+  group again), the icons, the menus and the warnings. A name you gave a line yourself
+  stays. A loop that is nearly a straight line has no clear way round: its line is called
+  CW, and with lines both ways the first is CW and the second CCW.
+
 ## [1.5.0] - 2026-12-22
 
 ### Added

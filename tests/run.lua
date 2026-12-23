@@ -1407,6 +1407,26 @@ test("route: a one-stop out-and-back is hub and the stop", function()
 	eq(ids(route.lineStops("p2p", hub, o[1])), "H,a")
 end)
 
+test("BHP-135: the way round of a loop as its stops are ordered: clockwise, the other way, or not told", function()
+	local hub = { x = 0, y = 0 }
+	local a, b, c = { id = "a", x = 0, y = 100 }, { id = "b", x = 100, y = 100 }, { id = "c", x = 100, y = 0 }
+	eq(route.turn(hub, { a, b, c }), "cw")
+	eq(route.turn(hub, { c, b, a }), "ccw")
+	-- without the hub: round the stops alone
+	eq(route.turn(hub, { a, b, c }, true), "cw")
+	eq(route.turn({ x = 1e6, y = -1e6 }, { c, b, a }, true), "ccw", "the hub does not count")
+	eq(route.turn(nil, { c, b, a }, true), "ccw")
+	-- no round to tell it by
+	eq(route.turn(hub, { a }), nil, "one stop")
+	eq(route.turn(hub, { a, b }, true), nil, "two stops without the hub")
+	eq(route.turn(hub, { a, { x = 0, y = 200 }, { x = 0, y = 300 } }), nil, "one line")
+	eq(route.turn(hub, { { x = 0, y = 500 }, { x = 5, y = 1000 } }), nil, "nearly one line")
+	eq(route.turn(hub, { hub, hub }), nil, "no length")
+	eq(route.turn(hub, {}), nil); eq(route.turn(hub, {}, true), nil)
+	eq(route.turn(hub, nil), nil); eq(route.turn(nil, { a, b, c }), nil)
+	eq(route.turn(hub, { a, {}, c }), nil, "a stop with no place")
+end)
+
 test("route: loop goes round by angle, the first line clockwise, the second the other way", function()
 	local stops = { { id = "n", x = 0, y = 100 }, { id = "e", x = 100, y = 0 },
 		{ id = "s", x = 0, y = -100 }, { id = "w", x = -100, y = 0 } }
@@ -3352,6 +3372,20 @@ end)
 
 -- one LINE as wide as the rectangle drew 2 to 3 px
 -- whatever its lineWidth (BHP-5), so the rectangles are filled like dots
+test("geometry: rectFrame goes once round a turned rectangle and past its first corner; its inside is clear at the line's thickness", function()
+	local pts = assert(geometry.rectFrame(10, 20, 0, 3, 9, 4, 2))
+	eq(#pts, 6, "the first corner is not joined")
+	local function has(i, x, y) near(pts[i].x, x, 1e-9); near(pts[i].y, y, 1e-9) end
+	-- along y: 9 px of 2 m long, 4 px across
+	has(1, 14, 11); has(2, 14, 29); has(3, 6, 29); has(4, 6, 11); has(5, 14, 11); has(6, 14, 29)
+	eq(geometry.rectFrame(0, 0, 0, 0, 9, 4, 1), nil); eq(geometry.rectFrame(0, 0, 1, 0, 9, 0, 1), nil)
+	eq(geometry.rectFrame(nil, 0, 1, 0, 9, 4, 1), nil); eq(geometry.rectFrame(0, 0, 1, 0, 9, 4, 0), nil)
+	-- (a line is up to 2 px thick whatever its lineWidth)
+	truthy(geometry.STOP_RECT.frameWidth - 2 >= 2)
+	-- the two sides of a street do not meet
+	truthy(geometry.STOP_RECT.minOffset - geometry.STOP_RECT.frameWidth / 2 - 1 > 0)
+end)
+
 test("geometry: rectFill fills a turned rectangle, rows at most DOT_STEP apart across its whole width", function()
 	local function check(x, y, ux, uy, lp, wp, scale, step)
 		local pts = assert(geometry.rectFill(x, y, ux, uy, lp, wp, scale, step))
@@ -5006,6 +5040,110 @@ test("track: the kerb lane of each side", function()
 	eq(k.back, nil)
 	k = track.kerbLanes(nil)
 	eq(k.fwd, nil)
+end)
+
+-- The lanes of a street as the Left Hand Traffic mod's new map gave them
+-- (town_new_xsmall, read in a game 2026-12-23): the pavements as before,
+-- the two road lanes the other way round. n: more road lanes a way, as the
+-- mod turns each road lane's forward and nothing else.
+local function leftStreet(n)
+	local out = { L(false, { 0, 1 }) }
+	for _ = 1, n do out[#out + 1] = L(true, { 2, 3, 4 }) end
+	for _ = 1, n do out[#out + 1] = L(false, { 2, 3, 4 }) end
+	out[#out + 1] = L(true, { 0, 1 })
+	return out
+end
+
+test("regression BHP-134: with traffic on the left the track goes on the lane by the kerb each way, not by the middle", function()
+	local function marks(lanes, want, left)
+		local w, n = track.laneWants(lanes, want or "plain", nil, left)
+		local got = {}
+		for i, s in ipairs(w) do if s[5] then got[#got + 1] = i end end
+		return table.concat(got, ","), n
+	end
+	eq(track.trafficLeft(leftStreet(1)), true)
+	eq(marks(leftStreet(1)), "2,3", "one lane a way: as before")
+	local k = track.kerbLanes(leftStreet(2))
+	eq(k.fwd, 2); eq(k.back, 5)
+	eq(marks(leftStreet(2)), "2,5", "two lanes a way: the outer ones")
+	eq(marks(leftStreet(3)), "2,7", "three")
+	eq(marks(leftStreet(2), "plain", false), "2,5", "the street's own lanes tell, not the town's")
+	-- track there already stays the way's track: the inner lanes an earlier
+	-- build laid get the catenary, no second lane
+	local had = leftStreet(2)
+	had[3].set[5], had[4].set[5] = true, true
+	eq(marks(had), "3,4")
+	local w, n = track.laneWants(had, "electric")
+	eq(n, 2); eq(setText(w[3]), "2+3+4+5+6"); eq(setText(w[2]), "2+3+4")
+	-- one way: the lanes alone do not tell the side, the town's two-way
+	-- streets do (left); either way along the street
+	local fwd = { L(false, { 0 }), L(true, { 2, 3 }), L(true, { 2, 3 }), L(true, { 2, 3 }), L(true, { 0 }) }
+	local back = { L(false, { 0 }), L(false, { 2, 3 }), L(false, { 2, 3 }), L(false, { 2, 3 }), L(true, { 0 }) }
+	eq(track.trafficLeft(fwd), nil); eq(track.trafficLeft(back), nil)
+	eq(marks(fwd), "4"); eq(marks(fwd, "plain", false), "4"); eq(marks(fwd, "plain", true), "2")
+	eq(marks(back), "2"); eq(marks(back, "plain", true), "4")
+	-- the mod's one-way street, the modes changed over: the lane without cars
+	-- (buses and trucks) at the left kerb
+	eq(marks({ L(false, { 0 }), L(true, { 2, 4 }), L(true, { 2, 3, 4 }), L(true, { 0 }) }, "plain", true), "2")
+	-- nothing to tell
+	eq(track.trafficLeft(nil), nil); eq(track.trafficLeft({}), nil); eq(track.trafficLeft({ {} }), nil)
+	eq(track.trafficLeft({ L(true, { 0 }), L(false, { 0 }) }), nil, "a footpath")
+end)
+
+test("BHP-134: with traffic on the right the track's lanes are those of before, on every order of up to six lanes", function()
+	-- the rule of before, whole: the last forward lane, the first backward
+	local function before(lanes)
+		local f, b
+		for i, l in ipairs(lanes) do
+			if not l.set[0] then
+				if l.forward then f = i elseif not b then b = i end
+			end
+		end
+		return f, b
+	end
+	local kinds = { { false, { 0 } }, { true, { 0 } }, { true, { 2, 3 } }, { false, { 2, 3 } }, { true, { 5, 6 } }, { false, { 2, 4 } } }
+	local seen, turned = 0, 0
+	for n = 1, 6 do
+		for code = 0, (#kinds) ^ n - 1 do
+			local lanes, c = {}, code
+			for i = 1, n do
+				local kind = kinds[c % #kinds + 1]
+				lanes[i] = L(kind[1], kind[2])
+				c = math.floor(c / #kinds)
+			end
+			local f, b = before(lanes)
+			local k = track.kerbLanes(lanes)
+			if track.trafficLeft(lanes) then
+				turned = turned + 1
+				-- left only when every forward lane is left of every backward
+				for i, l in ipairs(lanes) do
+					if not l.set[0] then
+						if l.forward then truthy(i <= f and i < b) else truthy(i >= b) end
+					end
+				end
+			elseif k.fwd ~= f or k.back ~= b then
+				error("changed: " .. n .. "/" .. code)
+			end
+			seen = seen + 1
+		end
+	end
+	truthy(turned > 0 and turned < seen)
+end)
+
+test("BHP-134: the side a town drives on is that of most of its two-way streets", function()
+	local function S(...)
+		local out = {}
+		for i, v in ipairs({ ... }) do
+			out[i] = { id = i }
+			if v ~= "one" then out[i].left = v end
+		end
+		return out
+	end
+	eq(track.townLeft(S(true, true, "one", false)), true)
+	eq(track.townLeft(S(false, false, true)), false)
+	eq(track.townLeft(S(true, false)), false, "as many: as with traffic on the right")
+	eq(track.townLeft(S("one", "one")), false, "one-way streets alone")
+	eq(track.townLeft({}), false); eq(track.townLeft(nil), false); eq(track.townLeft({ 1, "x" }), false)
 end)
 
 test("track: lanes get the track on both sides, the catenary from 1910, nothing else changes", function()
@@ -10263,8 +10401,9 @@ do
 				eq(r.visits[1].line, 701) eq(r.visits[2].line, 702)
 				eq(r.visits[1].k, 1) eq(r.visits[2].k, 2)
 			end
-			local items = terminal.menuItems(mOf(g, ls), g, row(g, ls, "n1").visits)
-			eq(items[1].dir, "BHP_SEC_DIR_CW") eq(items[2].dir, "BHP_SEC_DIR_CCW")
+			local items = terminal.menuItems(mOf(g, ls), g, row(g, ls, "n1").visits,
+				function(_, _, k) return k == 1 and "ccw" or "cw" end)
+			eq(items[1].dir, "BHP_SEC_DIR_CCW") eq(items[2].dir, "BHP_SEC_DIR_CW", "the way each runs, not its place")
 			eq(items[1].n, 2) eq(items[2].n, 4, "the second line's own number")
 			-- an out-and-back: hub, a, b (the turn), a: a twice, the hub and
 			-- the turn once
@@ -10292,7 +10431,7 @@ do
 		end)
 	end)
 
-	test("terminal: the menu's words come from the game lines' shape, not the plan's kind: both ways CW / CCW by k; an out-and-back Out / Back from its hub, the line turned round too; else none", function()
+	test("terminal: the menu's words come from the game lines' shape, not the plan's kind: both ways CW / CCW as each runs; an out-and-back Out / Back from its hub, the line turned round too; else none", function()
 		withEnv(recipesEnv(40460), function()
 			local hub, a, b, c = 100, 200, 300, 400
 			local p = { hub = { kind = "cand", id = hub },
@@ -10302,11 +10441,12 @@ do
 				for i, x in ipairs(list) do out[i] = { group = x, waypoints = 0 } end
 				return out
 			end
+			local function turnOf(_, _, k) return k == 1 and "cw" or "ccw" end
 			local function words(g, ls, stop)
 				local m = { state = p, live = { lineStops = { [g.id] = ls }, platforms = {} } }
 				local r = terminal.row(m, g, stop)
 				local out = {}
-				for i, it in ipairs(terminal.menuItems(m, g, r.visits)) do out[i] = tostring(it.dir) .. "@" .. it.n end
+				for i, it in ipairs(terminal.menuItems(m, g, r.visits, turnOf)) do out[i] = tostring(it.dir) .. "@" .. it.n end
 				return table.concat(out, ",")
 			end
 			-- built both ways, then made an out-and-back in the plan
@@ -13339,12 +13479,12 @@ do
 		local b = lanes.build(r)
 		for _, e in ipairs(b.edges) do truthy(e.entity ~= 40, "a trams-only street is in no bus's graph") end
 		eq(b.entities.street, 5)
-		-- with traffic on the left: the lane laneWants takes, the inner one
-		-- (the test below sets the two side by side)
+		-- with traffic on the left: the lane laneWants takes, the kerb's (the
+		-- test below sets the two side by side)
 		local r4, s4 = town.make({ [1] = { 0, 0 }, [2] = { 100, 0 } }, { { id = 10, node0 = 1, node1 = 2, lanes = 2 } })
 		for _, e in ipairs(r4.entities) do for _, l in ipairs(e.lanes) do l.offset = -l.offset end end
 		for _, e in ipairs(lanes.tramGraph(r4, { streets = s4 }).edges) do
-			if e.kind == "street" then eq(e.offset, 2) end
+			if e.kind == "street" then eq(e.offset, 6) end
 		end
 		-- nil, empty, junk, a lane to its own node, a cycle, userdata
 		local ud = newproxy and newproxy(false) or io.stdout
@@ -13367,9 +13507,9 @@ do
 		-- A street's laneConfigs from the left kerb to the right one, looking
 		-- from node0 (track.lua), 4 m apart: with traffic on the right the
 		-- way back is on the left. The lanes' offset is to the left of their
-		-- own way [計測, on the right: -2 each way]. On the left both are a
-		-- guess [推測: no game with traffic on the left was read]: the
-		-- configs still run from the left kerb, the two ways changed over
+		-- own way [計測: -2 each way on the right; on the left +, and the
+		-- configs from the left kerb too, the two ways changed over]. A
+		-- one-way street's side is the town's (opts.left, laneWants' left)
 		local M = track.MODES
 		local function set(m) return { [m] = true, [M.CAR] = true } end
 		for _, leftTraffic in ipairs({ false, true }) do
@@ -13390,13 +13530,19 @@ do
 					{ entity = 11, kind = "street", lanes = {
 						{ index = 0, fromE = 5, fromI = 1, toE = 6, toI = 1, length = 50, offset = side, bus = true, road = true, tram = false },
 						{ index = 1, fromE = 6, fromI = 2, toE = 5, toI = 2, length = 50, offset = side, bus = true, road = true, tram = false } } } } }
-				local g = lanes.tramGraph(r, { streets = { { id = 10, node0 = 1, node1 = 2 } } })
+				local g = lanes.tramGraph(r, { streets = { { id = 10, node0 = 1, node1 = 2 } }, left = leftTraffic })
 				local got, want = {}, {}
 				for _, e in ipairs(g.edges) do if e.lay and e.entity == 10 then got[#got + 1] = e.index end end
-				for i, s in ipairs((track.laneWants(configs, "plain"))) do if s[M.TRAM] then want[#want + 1] = i - 1 end end
+				for i, s in ipairs((track.laneWants(configs, "plain", nil, leftTraffic))) do if s[M.TRAM] then want[#want + 1] = i - 1 end end
 				table.sort(got)
 				eq(table.concat(got, ","), table.concat(want, ","), string.format("%s, %d there %d back",
 					leftTraffic and "on the left" or "on the right", c[1], c[2]))
+				-- and it is the lane at the street's edge
+				local edge = {}
+				if c[1] > 0 then edge[#edge + 1] = leftTraffic and 0 or n - 1 end
+				if c[2] > 0 then edge[#edge + 1] = leftTraffic and n - 1 or 0 end
+				table.sort(edge)
+				eq(table.concat(got, ","), table.concat(edge, ","), "the kerb's")
 			end
 		end
 	end)
@@ -13822,6 +13968,349 @@ test("platform round: a leg with no way at all counts 0; a pair with no way is n
 	eq(r.why, nil); eq(#r.dead, 2, "no number anywhere: both legs dead, the sum 0")
 	eq(r.pick[2], "b1"); eq(r.round, 0)
 	eq(platforms.sum(nil, nil, 2), nil); eq(platforms.r1(1 / 0), nil); eq(platforms.r1(1.26), 1.3)
+end)
+end)()
+
+------------------------------------------------------------------------
+-- stops placed by hand: handstop.lua, plan.lua, codec.lua
+------------------------------------------------------------------------
+;(function()
+local hand = require(P .. "handstop.lua")
+-- a straight street of 200 m
+local function street(o)
+	local e = { id = 1, x0 = 0, y0 = 0, x1 = 200, y1 = 0, free = true }
+	for k, v in pairs(o or {}) do e[k] = v end
+	return e
+end
+-- a quarter circle of radius 100 (tangents of its length, as the game's)
+local L = math.pi * 50
+local function bend() return street({ x1 = 100, y1 = 100, tx0 = L, ty0 = 0, tx1 = 0, ty1 = L }) end
+
+test("hand: the foot is at the share pointed at; near an end it is 12 m off it", function()
+	local e = street()
+	local f = hand.foot(e, 60, 20, hand.END_M)
+	near(f.x, 60, 1e-6); near(f.y, 0, 1e-6); near(f.param, 0.3, 1e-6); near(f.d, 20, 1e-6)
+	for _, x in ipairs({ -10, 0, 5, 11.9 }) do near(hand.foot(e, x, 3, hand.END_M).x, 12, 1e-6, "from " .. x) end
+	for _, x in ipairs({ 189, 200, 230 }) do near(hand.foot(e, x, 3, hand.END_M).x, 188, 1e-6, "from " .. x) end
+	near(hand.foot(e, 12.5, 3, hand.END_M).x, 12.5, 1e-6)
+end)
+
+test("hand: on a curved street the place is on the curve, not on the line between its ends", function()
+	local e = bend()
+	near(hand.lengthOf(e), L, 2)
+	local mx, my = hand.pointAt(e, 0.5)
+	-- (the arc's middle: 100 sin 45, 100 - 100 cos 45)
+	near(mx, 70.7, 1.5); near(my, 29.3, 1.5)
+	local f = hand.foot(e, 80, 20, hand.END_M)
+	near(math.sqrt(f.x ^ 2 + (f.y - 100) ^ 2), 100, 2, "off the arc")
+	near(f.param, 0.5, 0.02)
+	truthy(hand.nearest({ e }, mx, my, 1), "the curve is nearest")
+	eq(hand.nearest({ e }, 50, 50, 10), nil, "the chord is no street")
+end)
+
+test("hand: the nearest street within reach; none past it", function()
+	local a, b = street(), street({ id = 2, y0 = 60, y1 = 60 })
+	eq(hand.nearest({ a, b }, 50, 25, 40).id, 1)
+	eq(hand.nearest({ a, b }, 50, 35, 40).id, 2)
+	eq(hand.nearest({ a, b }, 50, 110, 40), nil)
+	eq(hand.nearest(nil, 50, 110, 40), nil)
+	eq(hand.nearest({}, 0, 0, 40), nil)
+	eq(hand.nearest({ { id = 3 } }, 0, 0, 40), nil, "a street with no ends")
+end)
+
+test("hand: why a place is refused, each reason; free otherwise", function()
+	local function why(e, x, taken, stops) return hand.why(e, hand.foot(e, x, 0, hand.END_M), taken, stops) end
+	eq(why(street(), 60, {}, {}), nil)
+	eq(why(street({ objects = "stop", free = false }), 60, {}, {}), "taken", "a stop in the game")
+	eq(why(street(), 60, { [1] = true }, {}), "taken", "a planned one")
+	eq(why(street(), 60, {}, { { x = 60, y = 19 } }), "near")
+	eq(why(street(), 60, {}, { { x = 60, y = 21 } }), nil)
+	for name, o in pairs({ bridge = { free = false }, building = { free = false, con = true }, short = { x1 = 29 },
+		tramonly = { road = false }, hub = { hubArea = true } }) do
+		eq(why(street(o), 14, {}, {}), "street", name)
+	end
+	eq(why(street({ x1 = 31 }), 14, {}, {}), nil, "31 m is long enough")
+end)
+
+test("hand.resolve: the street chosen, else the nearest within 5 m with the share taken anew, else none", function()
+	local a, b = street(), street({ id = 2, y0 = 4, y1 = 4 })
+	local s = { x = 60, y = 0, edge = 1, param = 0.3 }
+	local e, t = hand.resolve({ b, a }, s, 5)
+	eq(e.id, 1); eq(t, 0.3)
+	-- laid again as another id, the other way round
+	local again = street({ id = 9, x0 = 200, x1 = 0 })
+	e, t = hand.resolve({ again }, s, 5)
+	eq(e.id, 9); near(t, 0.7, 1e-6)
+	-- the same id somewhere else
+	e = hand.resolve({ street({ y0 = 500, y1 = 500 }) }, s, 5)
+	eq(e, nil)
+	eq(hand.resolve({ street({ id = 3, y0 = 6, y1 = 6 }) }, s, 5), nil, "6 m off is another street")
+	eq(hand.resolve({}, s, 5), nil)
+	eq(hand.resolve({ a }, nil, 5), nil)
+end)
+
+local function state()
+	return { town = 1, option = 2, current = 1, nextGroup = 2, nextStop = 3,
+		stops = { { id = "g1", x = 0, y = 0, name = "G", phys = true, existing = true, entity = 5, group = 1 },
+			{ id = "n1", x = 300, y = 0, name = "One", group = 1, phys = false, excluded = false },
+			{ id = "n2", x = 600, y = 0, name = "Two", group = 1, phys = false, excluded = false } },
+		groups = { { id = 1, name = "A", color = 1, kind = "loop1", mode = "bus", order = { "n2", "g1", "n1" } } },
+		hub = { kind = "stop", id = "n2" } }
+end
+
+test("plan: a stop added by hand takes the lowest free number and is not the options'", function()
+	local st = state()
+	local ok, id = plan.addStop(st, { x = 900, y = 0, edge = 7, param = 0.25, cap = 11, visit = 3 }, function(k) return "S" .. k end, false)
+	eq(ok, true); eq(id, "n3")
+	local s = plan.stop(st, "n3")
+	eq(s.name, "S3"); eq(s.hand, true); eq(s.edge, 7); eq(s.param, 0.25); eq(s.phys, false); eq(s.cap, 11)
+	eq((plan.addStop(st, {}, nil, false)), false, "no place")
+	-- an option's press leaves it, the options' own goes
+	st.hub = nil
+	plan.changeOption(st, 1, { { x = 1200, y = 0 } }, {}, function(k) return "S" .. k end, false)
+	truthy(plan.stop(st, "n3") and plan.stop(st, "n3").hand)
+	eq(#plan.toPlace(st), 2, "the hand stop and the option's new one")
+end)
+
+test("plan: a stop moved keeps its id, name, group, order and the hub; the place it left is not avoided", function()
+	local st = state()
+	eq(plan.relocateStop(st, "n2", { x = 700, y = 10, edge = 4, param = 0.5, cap = 1 }), true)
+	local s = plan.stop(st, "n2")
+	eq(s.x, 700); eq(s.name, "Two"); eq(s.group, 1); eq(s.hand, true)
+	eq(plan.hubStopId(st), "n2")
+	eq(table.concat(st.groups[1].order, ","), "n2,g1,n1")
+	eq(#plan.avoidPlaces(st), 0)
+	eq(plan.relocateStop(st, "n2", { x = 700, y = 10 }), false, "the same place")
+	eq(plan.relocateStop(st, "nope", { x = 1, y = 1 }), false)
+	plan.exclude(st, "n1")
+	eq(plan.canRelocate(st, "n1"), false, "an excluded one")
+end)
+
+test("plan: a stop deleted: its place is avoided until one is added within 30 m; the hub's stays", function()
+	local st = state()
+	eq(plan.eraseRefused(st, "n2"), "hub"); eq(plan.eraseStop(st, "n2"), false)
+	eq(plan.eraseRefused(st, "nope"), "none")
+	eq(plan.eraseStop(st, "n1"), true)
+	eq(plan.stop(st, "n1"), nil)
+	eq(table.concat(st.groups[1].order, ","), "n2,g1")
+	local a = plan.avoidPlaces(st)
+	eq(#a, 1); eq(a[1].x, 300)
+	plan.addStop(st, { x = 331, y = 0 }, nil, false)
+	eq(#plan.avoidPlaces(st), 1, "31 m off")
+	plan.addStop(st, { x = 300, y = 29 }, nil, false)
+	eq(#plan.avoidPlaces(st), 0)
+	-- an excluded one can be deleted too: its place stays avoided
+	plan.exclude(st, "n1")
+	eq(plan.eraseStop(st, "n1"), true)
+	eq(#plan.avoidPlaces(st), 1)
+end)
+
+test("codec: the hand stops and the deleted places are saved in the same version; a save without them is read", function()
+	local st = state()
+	plan.addStop(st, { x = 900, y = 5, edge = 7, param = 0.25, cap = 1 }, nil, false)
+	plan.eraseStop(st, "n1")
+	local saved = codec.toSaved(st)
+	eq(saved.v, 1)
+	local back = codec.fromSaved(saved)
+	local s = plan.stop(back, "n1") or plan.stop(back, "n3")
+	eq(s.hand, true); eq(s.edge, 7); eq(s.param, 0.25)
+	eq(plan.stop(back, "n2").hand, nil)
+	eq(#back.erased, 1); eq(back.erased[1].x, 300)
+	-- 1.5.0's: no such field
+	for _, x in ipairs(saved.stops) do x.hand, x.edge, x.param = nil, nil, nil end
+	saved.erased = nil
+	back = codec.fromSaved(saved)
+	eq(#back.stops, 3); eq(back.erased, nil); eq(plan.stop(back, "n3").hand, nil)
+	-- broken fields are left out, not raised
+	saved.erased = { 1, { x = "a" }, { x = 1, y = 2 } }
+	saved.stops[1].hand, saved.stops[1].param = "yes", {}
+	back = codec.fromSaved(saved)
+	eq(#back.erased, 1)
+end)
+
+-- the game's stop g1 with its platforms on street 40
+local function withPlaced()
+	local st = state()
+	local s = plan.stop(st, "g1")
+	s.cx, s.cy, s.cap, s.visit, s.excluded = 1, 2, 50, 6, false
+	s.areas = { { x = 1, y = 2, r = 160 } }
+	s.boxes = { { station = 51, x = 1, y = 7, edge = 40 }, { station = 52, x = 1, y = -3, edge = 40 } }
+	return st, s
+end
+local function same(a, b, at)
+	at = at or "state"
+	if type(a) ~= "table" or type(b) ~= "table" then return eq(a, b, at) end
+	for k, v in pairs(a) do same(v, b[k], at .. "." .. tostring(k)) end
+	for k in pairs(b) do if a[k] == nil then error(at .. "." .. tostring(k) .. " is new", 2) end end
+end
+
+test("plan: one in the game marked for deletion: counted nowhere, its place avoided; taken back as it was, in the group and the order", function()
+	local st, s = withPlaced()
+	local was = plan.clone(st)
+	eq(plan.eraseRefused(st, "g1"), nil)
+	eq(plan.eraseStop(st, "g1"), true)
+	truthy(plan.stop(st, "g1"), "it is in the game still")
+	eq(plan.stop(st, "g1").erase.x, 1); eq(plan.stop(st, "g1").erase.y, 2)
+	eq(#plan.toErase(st), 1); eq(#plan.toMove(st), 0)
+	for _, x in ipairs(plan.groupStops(st, 1)) do truthy(x.id ~= "g1", "in the group's stops") end
+	eq(#plan.unsorted(st), 0)
+	eq(#plan.excludedPlaces(st), 1)
+	eq(plan.eraseStop(st, "g1"), false, "twice")
+	-- nothing else takes the mark off
+	eq(plan.restore(st, "g1"), false); eq(plan.exclude(st, "g1"), false); eq(plan.join(st, "g1"), false)
+	eq(plan.newGroupFrom(st, "g1"), false); eq(plan.setHub(st, { kind = "stop", id = "g1" }), false)
+	eq(plan.canRelocate(st, "g1"), false)
+	plan.excludeCargo(st, {}, false)
+	truthy(s.erase)
+	eq(plan.unerase(st, "g1"), true)
+	same(st, was)
+	eq(plan.unerase(st, "g1"), false)
+	-- excluded before: excluded again
+	plan.exclude(st, "g1")
+	was = plan.clone(st)
+	eq(plan.eraseStop(st, "g1"), true)
+	eq(plan.unerase(st, "g1"), true)
+	same(st, was)
+end)
+
+test("plan: why one in the game cannot be deleted or moved: the hub, a building's, platforms on two streets", function()
+	local st, s = withPlaced()
+	eq(plan.relocateRefused(st, "g1"), nil)
+	s.boxes[2].edge = 41
+	eq(plan.eraseRefused(st, "g1"), "split"); eq(plan.eraseStop(st, "g1"), false)
+	eq(plan.relocateRefused(st, "g1"), "split"); eq(plan.canRelocate(st, "g1"), false)
+	s.boxes[2].edge = 40
+	s.terminal = true
+	eq(plan.eraseRefused(st, "g1"), "building"); eq(plan.relocateRefused(st, "g1"), "building")
+	s.terminal = nil
+	st.hub = { kind = "stop", id = "g1" }
+	eq(plan.eraseRefused(st, "g1"), "hub"); eq(plan.relocateRefused(st, "g1"), "hub")
+	st.hub = { kind = "cand", id = 5 }
+	eq(plan.relocateRefused(st, "g1"), "hub", "a station's street stop")
+end)
+
+test("plan: one in the game moved: the same stop, to place there and to delete here; taken back whole; moved again keeps the first place", function()
+	local st = withPlaced()
+	local was = plan.clone(st)
+	eq(plan.relocateStop(st, "g1", { x = 500, y = 9, edge = 44, param = 0.25, cap = 7, visit = 1 }), true)
+	local s = plan.stop(st, "g1")
+	eq(#st.stops, 3, "no stop of its own for the new place")
+	eq(s.x, 500); eq(s.edge, 44); eq(s.param, 0.25); eq(s.cap, 7); eq(s.phys, false); eq(s.entity, nil)
+	eq(s.name, "G"); eq(s.group, 1); eq(s.cx, nil); eq(s.boxes, nil); eq(s.areas, nil)
+	eq(table.concat(st.groups[1].order, ","), "n2,g1,n1")
+	eq(s.from.entity, 5); eq(s.from.x, 0)
+	eq(#plan.toMove(st), 1); eq(#plan.toErase(st), 0); eq(#plan.toPlace(st), 3)
+	eq(#plan.avoidPlaces(st), 0, "the place it left is not avoided")
+	eq(plan.eraseRefused(st, "g1"), "moved"); eq(plan.exclude(st, "g1"), false)
+	eq(plan.setHub(st, { kind = "stop", id = "g1" }), false)
+	eq(plan.relocateStop(st, "g1", { x = 600, y = 9, edge = 45, param = 0.5, cap = 3 }), true)
+	eq(plan.stop(st, "g1").from.x, 0); eq(plan.stop(st, "g1").x, 600)
+	eq(plan.unmove(st, "g1"), true)
+	same(st, was)
+	eq(plan.unmove(st, "g1"), false)
+	-- put back where the game has it: no move
+	plan.relocateStop(st, "g1", { x = 600, y = 9, edge = 45, param = 0.5, cap = 3 })
+	eq(plan.relocateStop(st, "g1", { x = 1.5, y = 2, edge = 40, param = 0.5, cap = 3 }), true)
+	same(st, was)
+	-- an option's press leaves it and does not list the game's twice
+	plan.relocateStop(st, "g1", { x = 600, y = 9, edge = 45, param = 0.5, cap = 3 })
+	st.hub = nil
+	plan.changeOption(st, 1, {}, { { id = "g5", x = 0, y = 0, name = "G", entity = 5 } }, nil, false)
+	eq(#st.stops, 1); truthy(st.stops[1].from)
+end)
+
+test("plan: an excluded stop of the game moved stays excluded and is still to place", function()
+	local st = withPlaced()
+	plan.exclude(st, "g1")
+	eq(plan.relocateStop(st, "g1", { x = 500, y = 9, edge = 44, param = 0.25, cap = 7 }), true)
+	eq(plan.stop(st, "g1").excluded, true)
+	local n = 0
+	for _, s in ipairs(plan.toPlace(st)) do if s.id == "g1" then n = n + 1 end end
+	eq(n, 1)
+	eq(#plan.avoidPlaces(st), 0); eq(plan.restore(st, "g1"), false)
+	eq(plan.canRelocate(st, "g1"), true, "its new place again")
+	eq(plan.unmove(st, "g1"), true); eq(plan.stop(st, "g1").excluded, true)
+end)
+
+test("plan: a mark is not taken back when its street has got another stop; the marks are Undo steps", function()
+	local st = withPlaced()
+	local h = plan.history()
+	local function on(x) return { id = x.phys and 40 or x.edge or x.id } end
+	local states = { plan.clone(st) }
+	plan.commit(h, st, "a", function(s) return plan.eraseStop(s, "g1") end)
+	states[2] = plan.clone(st)
+	plan.commit(h, st, "b", function(s) return plan.unerase(s, "g1", false, on) end)
+	states[3] = plan.clone(st)
+	plan.commit(h, st, "c", function(s) return plan.relocateStop(s, "g1", { x = 500, y = 9, edge = 44, param = 0.25 }) end)
+	states[4] = plan.clone(st)
+	plan.commit(h, st, "d", function(s) return plan.unmove(s, "g1", on) end)
+	states[5] = plan.clone(st)
+	eq(#h.undo, 4)
+	for i = 4, 1, -1 do plan.undo(h, st); same(st, states[i]) end
+	for i = 2, 5 do plan.redo(h, st); same(st, states[i]) end
+	for _, how in ipairs({ "erase", "move" }) do
+		st = withPlaced()
+		if how == "erase" then plan.eraseStop(st, "g1")
+		else plan.relocateStop(st, "g1", { x = 500, y = 9, edge = 44, param = 0.25 }) end
+		plan.addStop(st, { x = 3, y = 0, edge = 40, param = 0.2 }, nil, false)
+		eq(plan.unmarkRefused(st, "g1", on), "taken", how)
+		eq(plan.unerase(st, "g1", false, on), false); eq(plan.unmove(st, "g1", on), false)
+	end
+end)
+
+test("plan: a deletion done takes the stop off and remembers its place; a stop put near it by hand forgets it", function()
+	local st = withPlaced()
+	plan.eraseStop(st, "g1")
+	eq(plan.eraseDone(st, "g1"), true)
+	eq(plan.stop(st, "g1"), nil)
+	eq(table.concat(st.groups[1].order, ","), "n2,n1")
+	local a = plan.avoidPlaces(st)
+	eq(#a, 1); eq(a[1].x, 1, "the middle of its platforms")
+	plan.addStop(st, { x = 10, y = 0 }, nil, false)
+	eq(#plan.avoidPlaces(st), 0)
+end)
+
+test("codec: the marks of deletion and move are saved in the same version, with what they were before", function()
+	local st = withPlaced()
+	plan.stop(st, "g1").kept = true
+	plan.relocateStop(st, "g1", { x = 500, y = 9, edge = 44, param = 0.25, cap = 7 })
+	st.stops[#st.stops + 1] = { id = "g6", x = 80, y = 0, name = "H", phys = true, existing = true, entity = 6, excluded = false }
+	plan.exclude(st, "g6"); plan.eraseStop(st, "g6")
+	local saved = codec.toSaved(st)
+	eq(saved.v, 1)
+	local back = codec.fromSaved(saved)
+	local s = plan.stop(back, "g1")
+	eq(s.from.entity, 5); eq(s.from.existing, true); eq(s.from.x, 0); eq(s.edge, 44); eq(s.kept, true); eq(s.phys, false)
+	eq(#plan.toMove(back), 1); eq(#plan.toErase(back), 1)
+	eq(plan.stop(back, "g6").erase.x, 80); eq(plan.stop(back, "g6").erase.y, 0); eq(s.from.cx, 1); eq(s.from.cy, 2)
+	eq(plan.unerase(back, "g6"), true); eq(plan.stop(back, "g6").excluded, true)
+	eq(plan.unmove(back, "g1"), true); eq(plan.stop(back, "g1").entity, 5); eq(plan.stop(back, "g1").phys, true)
+	-- broken marks are left out, not raised
+	for _, x in ipairs(saved.stops) do if x.from then x.from = { entity = "x" } elseif x.erase then x.erase = 7 end end
+	back = codec.fromSaved(saved)
+	eq(#plan.toMove(back), 0); eq(#plan.toErase(back), 0)
+end)
+
+test("hand.why: a street whose stop goes takes another; one whose stop stays does not", function()
+	local e = street({ id = 40, objects = "stop", free = false })
+	local f = hand.foot(e, 60, 0, hand.END_M)
+	eq(hand.why(e, f, {}, {}), "taken")
+	eq(hand.why(e, f, {}, {}, { [40] = { 5 } }), nil)
+	eq(hand.why(e, f, { [40] = true }, {}, { [40] = { 5 } }), "taken", "another planned there")
+end)
+
+test("hand.people: the stop's own range, and what no other stop reaches", function()
+	-- (the first is out of reach: the numbers are of the buildings reached,
+	-- not of the first ones listed)
+	local b = { { x = 900, y = 0, cap = 10, use = "R", people = 7 }, { x = 0, y = 0, cap = 10, use = "R", people = 6 },
+		{ x = 120, y = 0, cap = 9, use = "C", visitors = 4 }, { x = 100, y = 0, cap = 10, use = "R", people = 5 } }
+	local grid = coverage.grid(b)
+	local all = hand.people(grid, b, nil, { x = 60, y = 0 })
+	eq(all.cap, 11); eq(all.visit, 4); eq(all.newCap, 11); eq(all.newVisit, 4)
+	local hits = coverage.hitSet(b, { { x = -100, y = 0 } })
+	local n = hand.people(grid, b, hits, { x = 60, y = 0 })
+	eq(n.cap, all.cap); eq(n.visit, 4)
+	eq(n.newCap, 5); eq(n.newVisit, 4)
 end)
 end)()
 

@@ -153,7 +153,8 @@ lanes.MADE_INDEX = 1000000
 -- tram; a street's x0 .. y1; group and mouth on a station's entities) and
 -- opts = { streets (as read: { id, con, road }), predict ({ [station
 -- group] = true }: a bus terminal BHP gives tram track at the build, spec
--- 5.6) }. lanes.build's form, each edge also:
+-- 5.6), left (the side the town drives on, track.townLeft: for the one-way
+-- streets) }. lanes.build's form, each edge also:
 --   lay: true on a lane of a street that has no track yet that way (W4
 --     counts it, lanes.costs) and on a turn predicted at such a street
 --   back: true on a U-turn at a dead end: the only place but a terminal a
@@ -165,8 +166,8 @@ lanes.MADE_INDEX = 1000000
 --     junction's U-turn only at a dead end (a street is never turned on)
 --   (b) of a street with no track one way (opts.streets has it, no
 --     construction's, road lanes there): the road lane that way where
---     track.laneWants puts the track (the outermost one with traffic on
---     the right); a street with two tram lanes
+--     track.laneWants puts the track (the one by the kerb, on the side
+--     driven on); a street with two tram lanes
 --     one way is left out (track.tramEnds cannot tell which a tram takes)
 --   (c) at a junction of such a street, what track.tramJoins joins and the
 --     game makes a lane of: from each street's tram lane in to every other
@@ -283,15 +284,25 @@ function lanes.tramGraph(r, opts)
 				ways[ln.startE] = ways[ln.startE] or { tram = 0 }
 				local w = ways[ln.startE]
 				if ln.tram then w.tram = w.tram + 1 end
-				-- the lane track.laneWants writes the track on: the last
-				-- forward one and the first backward one of laneConfigs, which
-				-- run from the left kerb to the right one, so each way the one
-				-- farthest to its own right (the offset is to the left), the
-				-- kerb lane with traffic on the right. With traffic on the left
-				-- it is the innermost [推測: the order of laneConfigs there was
-				-- not read]: the same lane all the same, or the way would be
-				-- told on a lane the build gives no track
-				if ln.road and (w.kerb == nil or ln.offset < w.kerb.offset) then w.kerb = ln end
+				if ln.road or ln.tram then w.right = math.min(w.right or ln.offset, ln.offset) end
+				if ln.road then w.lines = w.lines or {}; w.lines[#w.lines + 1] = ln end
+			end
+			-- the lane track.laneWants writes the track on, or the way would
+			-- be told on a lane the build gives no track: each way the one by
+			-- the kerb, farthest to its own right (the offset is to the left)
+			-- with traffic on the right, to its own left with traffic on the
+			-- left. On the left (track.trafficLeft): all the lanes of a way are
+			-- left of all those of the other, seen along the street, so the two
+			-- ways' rightmost offsets add up to more than 0. A one-way street
+			-- tells nothing: the town's side (opts.left)
+			local onLeft, n, sum = opts.left == true, 0, 0
+			for _, w in pairs(ways) do if w.right then n, sum = n + 1, sum + w.right end end
+			if n > 1 then onLeft = sum > 0 end
+			for _, w in pairs(ways) do
+				for _, ln in ipairs(w.lines or {}) do
+					if w.kerb == nil or (onLeft and ln.offset > w.kerb.offset)
+						or (not onLeft and ln.offset < w.kerb.offset) then w.kerb = ln end
+				end
 			end
 			local double = false
 			for _, w in pairs(ways) do if w.tram > 1 then double = true end end

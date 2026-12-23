@@ -27,7 +27,7 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 
 ## 命令
 
-`*` は必須の引数。かっこの中は取れる値。停留所の id（`stop`・`onto`）は `state` の `stops[].id`（`"n3"`・`"g12345"`。ハブの行は `"hub"`）、`group` は `state` の `groups[].id`、`town`・`vehicle`・`edge`・`candidate` はゲームの entity。`lane` は両回りの右回り（`cw`）・左回り（`ccw`）、`k` は路線の番号（1、両回りの 2 本目は 2）。
+`*` は必須の引数。かっこの中は取れる値。停留所の id（`stop`・`onto`）は `state` の `stops[].id`（`"n3"`・`"g12345"`。ハブの行は `"hub"`）、`group` は `state` の `groups[].id`、`town`・`vehicle`・`edge`・`candidate` はゲームの entity。`lane` は両回りの右回り（`cw`）・左回り（`ccw`）で、停留所の並びから見た実際の向き。`k` は路線の番号（1、両回りの 2 本目は 2）で、手で並べ替えたループでは 1 本目が左回りのこともある。
 
 ### 読むだけ（`--read-only` で送れる）
 
@@ -68,13 +68,21 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `tab` | `tab*`（stops・lines） | タブのクリック |
 | `resize` | `dh`、`dw`、`off` | 開いたときより `dw`・`dh`（UI px）大きいウィンドウとして描く。`off` で戻す |
 | `option` | `option*`（1・2・3） | 停留所タブの目標カバー率（1 = 60%、2 = 80%、3 = 95%） |
-| `place` | なし | 「停留所を設置」 |
+| `place` | なし | 停留所タブの下の大きなボタン（「停留所を設置」「停留所を移動」「停留所を削除」「停留所を反映」）。設置・移動・削除をまとめて送る |
 | `ranges` | `show`（on・off） | 範囲の表示のトグル |
 | `exlocate` | `stop*` | 除外の一覧の「地図で見る」 |
 | `hub` | `candidate`、`index` | ハブを選ぶ（地図の候補の entity か、一覧の何番目か） |
-| `click` | `stop*` | 地図の停留所のクリック |
+| `click` | `stop*` | 地図の停留所のクリック。停留所タブでは、設置予定か、路線の停まらないゲームの停留所を掴む（掴めないときは `hand.note` に理由）。追加モード中と掴んでいる間は、その印の下の地図のクリックと同じ |
 | `double` | `stop*` | 地図の停留所のダブルクリック（路線タブでは新しいグループ） |
-| `menu` | `stop*`、`item`（join・leave・exclude・restore・newgroup・hub・close） | 地図の停留所の右クリック。`item` を付けると、メニューの項目を押す |
+| `menu` | `stop*`、`item`（join・leave・exclude・restore・erase・unerase・unmove・newgroup・hub・close） | 地図の停留所の右クリック。掴んでいる間はキャンセル。`item` を付けると、メニューの項目を押す。押せない項目は、理由の文を付けたエラーになる（restore = 同じ道にほかの停留所がある、erase = ハブ・路線が停まる・乗り場が別々の道、unerase・unmove = 元の道にほかの停留所がある）。削除・移動の印がある停留所の項目は、unerase か unmove と close だけ |
+| `handmode` | `on*`（on・off） | 「停留所を追加」のトグル（追加モードの入り切り） |
+| `handhold` | `stop*` | 停留所を掴む（印のクリックと同じ）。掴めないときは `changed: false` と `hand.note` |
+| `handaim` | `x*`、`y*`（m） | 追加モード中か掴んでいる間に、マウスをその位置へ動かしたのと同じ。計画は変わらない |
+| `handclick` | `x`、`y`（m。両方か、どちらも無し） | 地図の左クリック（決める）。`x`・`y` を付けると、先にそこを指す。設置できるかをゲームに聞くのは、このときの 1 回だけ |
+| `handcancel` | なし | 何も無い所の右クリック。掴んでいればキャンセル、追加モードなら終了 |
+| `erase` | `stop*` | メニューの「この停留所を削除」。設置予定はその場で消え、ゲームにある停留所は削除の印が付く（消えるのは `place`）。できないときは `changed: false` と `why`（`hub`・`line`（`lines` = 本数）・`unread` = 路線を読めない・`split` = 乗り場が別々の道・`building` = 建物の駅・`marked`・`moved` = もう印がある） |
+| `unerase` | `stop*` | メニューの「削除をやめる」。元の道にほかの停留所があれば `changed: false` と `why: taken` |
+| `unmove` | `stop*` | メニューの「移動をやめる」。断る理由は `unerase` と同じ |
 | `pick` | `x*`、`y*` | 地図の停留所でない所のクリック（近い路線のグループを選ぶ） |
 | `hover` | `hub`（on・off）、`stop` | 地図の停留所にマウスを乗せる。`stop` なしは離す |
 | `pan` | `dx`、`dy`、`mode`（shift・axis） | 地図のドラッグ（px） |
@@ -158,6 +166,11 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `groups[].tramOnly` | グループにトラム専用の停留所があるか（`true`。無ければ無い）。手で除外した停留所も、ゲームの路線が停まっていれば数える |
 | `groups[].busBlocked` | トラムのグループの「バス」を押せない理由。`vehicles`（トラムが走っている）・`tramonly`（トラム専用の停留所がある）。両方なら `vehicles`。押せるときは無い |
 | `excluded`・`loose`・`unsorted`・`toPlace` | 除外した停留所、グループに入っていない停留所、まだ置いていない停留所 |
+| `stops[].hand`・`edge`・`param` | 手で追加・移動した設置予定（`true`）と、その道の id・道の上の割合（0〜1、`node0` から）。ほかの停留所では無い。設置すると無くなる |
+| `stops[].erase` | 削除の印がある（`true`） |
+| `stops[].from` | 移動の印がある停留所の、ゲームでの今の場所 `{entity, x, y, cx, cy}`。`stops[]` の `x`・`y` は移動先 |
+| `hand` | 停留所を手で追加・移動する操作の状態。下の「停留所を手で追加・移動・削除する」 |
+| `avoid` | 自動の案が避ける場所 `[{x, y}]`（除外した設置予定と、手で削除した設置予定の場所） |
 | `skipped` | グループにしなかった町の路線と、その理由 |
 | `lines` | 路線ごとの車両・編成・乗車率・色 |
 | `consists` | 買う編成の一覧と、選んでいるもの |
@@ -174,6 +187,37 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `vehMenu` | 車両の一覧の行で受けた右ボタンと、そのメニュー（下の「車両の行の右ボタン」「車両の行の右クリックのメニュー」）。一度も受けていなければ無い |
 | `jump` | 路線・車両・停留所のウィンドウの「プランナーを開く」の最後の押下（プランナーが開いているときだけ出る。閉じているときは `jumpshow` の `last` で読む）。下の「ウィンドウのボタン」 |
 | `mark` | 停留所・車両のウィンドウから開いたときに地を付けた行と、その行へのスクロール。下の「ウィンドウのボタン」の「押した行の印」 |
+
+
+### 停留所を手で追加・移動・削除する
+
+`handmode`・`handhold`・`handaim`・`handclick`・`handcancel`・`erase`・`unerase`・`unmove` の答えと `state` の `hand`。マウスと同じ関数を通る。`tf3ctl` の `pointer` で動かしたときも、ここで読める。
+
+| 欄 | 中身 |
+|---|---|
+| `mode`・`adding`・`held` | `add`（追加モード）・`hold`（掴んでいる）・無し、追加モードか、掴んでいる停留所の id |
+| `canAdd` | 「停留所を追加」を押せるか |
+| `ghost` | 仮の停留所 `{edge, param, x, y, why, msg, cap, visit, newCap, newVisit}`。`why` は決まらない理由（`taken` = この道には停留所がある・`near` = ほかの停留所に近い・`street` = この道には設置できない・`nostreet` = クリックしたときには道が無くなっていた・`game` = ゲームが断った。`msg` はゲームの文）。`cap`・`visit` は範囲内の住人と、店・職場の人数、`newCap`・`newVisit` は新しく届く分。`why` があるときは人数は無い（クリックのときに断られたものは残る）。近くに道が無ければ `ghost` は無い |
+| `last` | 最後のクリックの結果 `{ok, what, stop, edge, param, x, y, msg}`。`what` は `added`・`moved`・`same`（動かさずに決めた）か、決まらなかった理由（`ghost.why` と同じものと、`nostreet` = 近くに道が無い、または無くなった） |
+| `aimMs`・`drawMs`・`draws` | 最後の計算と、仮の停留所の層の描画にかかった ms、その層を描いた回数。`map.draws`（地図の全部）は、マウスが動いても増えない |
+| `drawn` | 最後に描いた仮の停留所 `{px, py, why, disc, rects, text, label}`（地図の px。`disc` は丸の大きさ、`text` は札の字） |
+| `guide`・`toggle` | 地図の上の操作ガイド `{texts, rows, width, room}` と、「停留所を追加」のトグル `{on, enabled}` |
+| `note` | 最後にクリックした停留所を掴めなかった理由 `{stop, why, lines}`（`line`・`unread`・`hub`・`building`・`split`・`marked`・`excluded`）。次の操作で消える |
+| `lost` | 道が無くなって取り消した予定の数 `{n, from}`（次の操作で消える） |
+| `counts` | 「配置の案」の数 `{have, add, move, delete, total}`（`total` = `have` + `add` + `move`）。設置済みの停留所の移動は `move` だけに数え、`add`・`delete` には入れない。`map.toPlaceCount` は `add` と同じ数。下のボタンの字は `state` の `buttons.place` |
+| `marksOff` | 開いたとき、停留所の場所が変わっていて外した削除・移動の印の数（次の操作か開き直しで消える） |
+| `placeResult` | 最後の `place` の結果 `{placed, deleted, moved, left, hubPlaced, reason, failed}`。`failed` はできなかった停留所 `[{id, name, op, why, lines}]`（`op` は `delete`・`move`・`place`）で、残りは続ける。`left` は、別の道へ移動して新しいほうは建ったが、元の停留所が残ったもの `[{id, name, why, entity}]` |
+
+1 回の追加を試す順: `tab stops` → `handmode on` → `handaim x y`（`hand.ghost` を読む）→ `handclick` → `handcancel` → `place`。設置した位置は `state` の `stops[]` の `cx`・`cy` と、`trace` の `stop.place`（`edge`・`param`・`newEdge`）で読める。
+
+削除と移動を試す順: `tab stops` → `erase stop`、または `handhold stop` → `handaim x y` → `handclick` → `state` で `stops[].erase`・`from` を見る → `place` → `hand.placeResult`。`place` は削除・移動・追加の順に送り、削除と移動の直前に、その停留所に停まる路線を読み直す。印を付けたときの場所（乗り場の中心）から 5 m より離れていれば、何も送らず `why: elsewhere` で伝え、印を外して、ゲームの今の場所の停留所として計画に残す（移動なら、新しいほうも建てない）。番号がもうゲームに無いときは、済んだものとして数える。場所を読めないときは `why: unread`。`why: error` は、ゲームの API が例外を出したもの（残りは続く）。
+
+ゲームで確認が要ること（どれも、道の区間を外し、停留所だけを除いて同じ道を敷き直す提案。前後で比べる）:
+
+- 線路のある道・架線のある道・並木のある道・車両が走っている道で、道の種類、車線、線路、架線、並木、交差点のつなぎが同じ。
+- となりの停留所と、ほかの路線の停車・経路の問題が同じ。
+- 同じ道の中の移動で、停留所の名前が残る。別の道への移動で、新しい停留所に元の名前が付き、元の停留所が消える。
+- `place` のあと `option` を送っても、削除した停留所の近く（30 m）に設置予定が出ない。
 
 ### 車両の行の右ボタン
 
@@ -389,6 +433,8 @@ python3 tf3ctl.py mod hummer_bus_hub_planner lmjump
 `building`・`road`・`otherLine`・`route`・`stopRect`・`track`・`range`・`endBar`・`hover`・`stopNumber`・`marker`・`oneway`・`onewayEdge`
 
 `road`・`building` は数が多いので、`kind` で名指ししたときか `points: true` のときだけ `entries` に入る（ほかは `counts` の数だけ）。`limit` の初期設定は 300。
+
+`stopRect` と `marker` の `colourFrom` は色の由来。停留所タブでは `neutral`（既存）・`loose`（路線なし）・`planned`（設置予定。橙）・`delete`（削除の印。赤）・`moveFrom`（移動の元の場所。掴んでいる間の、もとの場所も。白い枠だけで、`stopRect` に `outline: true` が付く）。`marker` に付くのは、乗り場を読めず丸い印で描いたときだけ。移動の元の場所の `marker` は `mark: stopFrom`（まだ動かしていない停留所を掴んでいる間は、その停留所の `marker` のまま）。凡例は `bars.legend` に `delete`（削除の印があるときだけ）と `moveFrom`（移動があるときだけ）。
 
 ### paths
 

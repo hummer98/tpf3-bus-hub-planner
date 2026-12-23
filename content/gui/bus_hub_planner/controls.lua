@@ -6,6 +6,7 @@
 -- a disabled button does nothing, and so does its function here.
 local model = require "hummer_bus_hub_planner::/gui/bus_hub_planner/model.lua"
 local planMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/plan.lua"
+local hand = require "hummer_bus_hub_planner::/gui/bus_hub_planner/handstop.lua"
 local geometry = require "hummer_bus_hub_planner::/gui/bus_hub_planner/geometry.lua"
 local present = require "hummer_bus_hub_planner::/gui/bus_hub_planner/present.lua"
 local trace = require "hummer_bus_hub_planner::/gui/bus_hub_planner/trace.lua"
@@ -283,7 +284,12 @@ end
 -- (plan.cycleGroup). Nothing for a stop in no group, the hub's, one not
 -- placed yet or excluded (the lines tab does not show those). A click
 -- while the menu is open only closes it.
-function controls.clickStop(m, id)
+-- The stops tab: a click takes up a stop still to place, or one in the game
+-- no line stops at (model.holdStop); for another the map says why not.
+-- While adding or with one held it is a click on the map under the mark
+-- (controls.handClick; buildMod: game_build, asked there).
+-- old: the mark where a moved stop is in the game still: nothing to take up.
+function controls.clickStop(m, id, buildMod, old)
 	local s = planMod.stop(m.state, id)
 	if not s then return false end
 	local rec = { via = "stop", stop = id }
@@ -291,6 +297,31 @@ function controls.clickStop(m, id)
 		rec.why = "menu closed"
 		notePick(m, rec)
 		return true
+	end
+	if m.tab == "stops" and model.handMode(m) then
+		rec.why = "stops by hand: " .. model.handMode(m)
+		notePick(m, rec)
+		-- no move of the mouse since (the e2e's click): the mark's place
+		controls.handStep(m)
+		if model.handMode(m) == "add" and not m.hand.at then
+			local p = old and s.from or s
+			controls.handAimAt(m, p.x, p.y)
+		end
+		return controls.handClick(m, buildMod)
+	end
+	if m.tab == "stops" and not old then
+		local noted = model.clearNote(m)
+		if controls.holdStop(m, id) then
+			rec.why = "taken up"
+			notePick(m, rec)
+			return true
+		end
+		local note = m.hand and m.hand.note
+		if note or noted then
+			rec.why = note and "not taken up: " .. note.why or nil
+			notePick(m, rec)
+			return true
+		end
 	end
 	if m.tab == "stops" then
 		rec.why = "the stops tab"
@@ -388,6 +419,8 @@ end
 -- must be drawn again (the menu went).
 function controls.mapPress(m, button, sx, sy, chart, chartWhy)
 	local closed = controls.closeMenu(m)
+	-- (why a stop was not taken up is said till the next press)
+	if model.clearNote(m) then closed = true end
 	local pan = button == controls.BUTTONS[PAN_BUTTON]
 	if button ~= 0 and not pan then
 		m.press, m.dragging = nil, nil
@@ -440,12 +473,16 @@ end
 -- left click on a stop while the right drags) leaves the press going, as
 -- controls.mapPressHandled does. Returns whether the map had the press,
 -- and whether the window must be drawn again (a group was chosen).
-function controls.mapRelease(m, sx, sy, outside, button)
+-- While adding stops or with one held (the stops tab) a left click puts the
+-- stop there (buildMod: game_build, asked once) and a right click, told
+-- from the right drag by the same SLOP_PX, ends it.
+function controls.mapRelease(m, sx, sy, outside, button, buildMod)
 	local p = m.press
 	if p and not outside and button ~= nil and p.button ~= button then return false, false end
 	m.press, m.dragging = nil, nil
 	if not p then return false, false end
-	if outside or p.button ~= 0 then return true, false end
+	local byHand = not outside and model.handMode(m) ~= nil
+	if outside or (p.button ~= 0 and not (byHand and p.button == controls.BUTTONS.right)) then return true, false end
 	if type(sx) == "number" and type(sy) == "number"
 		and math.sqrt((sx - p.sx) ^ 2 + (sy - p.sy) ^ 2) > geometry.PICK.SLOP_PX then
 		p.far = true
@@ -455,7 +492,128 @@ function controls.mapRelease(m, sx, sy, outside, button)
 			why = p.closed and "menu closed" or "moved: a drag, no click" })
 		return true, false
 	end
+	if byHand and p.button ~= 0 then return true, controls.handRight(m) end
+	if byHand then
+		controls.handMouse(m, p.sx, p.sy)
+		controls.handStep(m, p.chart)
+		return true, controls.handClick(m, buildMod)
+	end
 	return true, controls.pickScreen(m, p.sx, p.sy, p.chart, p.chartWhy)
+end
+
+------------------------------------------------------------------------
+-- the stops placed by hand (the stops tab's map)
+------------------------------------------------------------------------
+
+-- The toolbar's "Add stops": on, true / false; nil switches it as the
+-- button does. Returns whether it changed.
+function controls.setAddMode(m, on)
+	if on == nil then on = model.handMode(m) ~= "add" end
+	return model.setAddMode(m, on == true)
+end
+
+function controls.canAdd(m) return m.tab == "stops" and not model.isBusy(m) end
+
+-- Takes up a stop (a click on its mark, model.holdStop). The mouse's place
+-- then is kept: a stop follows it only past SLOP_PX, so a click that shakes
+-- and one put down at once leave the stop where it was.
+function controls.holdStop(m, id)
+	if not model.holdStop(m, id) then return false end
+	local at = m.mouseAt
+	m.hand.from = at and { sx = at.sx, sy = at.sy } or nil
+	m.hand.due = nil
+	return true
+end
+
+-- The mouse is at screen pixel (sx, sy). Only noted, as a drag's moves:
+-- the map's step works it out once a frame (controls.handStep).
+function controls.handMouse(m, sx, sy)
+	if type(sx) ~= "number" or type(sy) ~= "number" then return end
+	m.mouseAt = { sx = sx, sy = sy }
+	if model.handMode(m) then m.hand.due = true end
+end
+
+-- What was noted since the last frame, worked out: where the stop would go
+-- (model.handAim), or none off the map and under an open menu; also with no
+-- move when the map was zoomed or moved under the mouse. chart: the map's
+-- Chart on the screen now, nil as last measured. Returns whether what is
+-- drawn over the map changed.
+function controls.handDue(m)
+	local h = m.hand
+	return model.handMode(m) ~= nil and (h.due == true or (h.moved == true and h.view ~= m.view))
+end
+function controls.handStep(m, chart)
+	if not controls.handDue(m) then return false end
+	local h = m.hand
+	h.due, h.view = nil, m.view
+	local at = m.mouseAt
+	if not at then return false end
+	if h.from then
+		if math.sqrt((at.sx - h.from.sx) ^ 2 + (at.sy - h.from.sy) ^ 2) <= geometry.PICK.SLOP_PX then return false end
+		h.from = nil
+	end
+	if m.menu then return model.handAway(m) end
+	local px, py, k = geometry.screenToMap(type(chart) == "table" and chart or controls.mapChart(m), at.sx, at.sy)
+	if not px or px < 0 or py < 0 or px > geometry.WIDTH or py > geometry.HEIGHT then return model.handAway(m) end
+	local v = m.view
+	local x, y = geometry.unproject(v, px, py)
+	return model.handAim(m, x, y, hand.REACH_PX / k * geometry.scale(v))
+end
+
+-- The e2e's aim: the same at (x, y) in metres.
+function controls.handAimAt(m, x, y)
+	local c = controls.mapChart(m)
+	local k = (c and type(c.w) == "number" and c.w > 0) and c.w / geometry.WIDTH or geometry.CHART_SCALE
+	if m.hand then m.hand.from, m.hand.due, m.hand.view = nil, nil, m.view end
+	return model.handAim(m, x, y, hand.REACH_PX / k * geometry.scale(m.view))
+end
+
+-- A left click on the map while adding or with a stop held. Returns whether
+-- the window must be drawn again.
+function controls.handClick(m, buildMod)
+	return model.handClick(m, buildMod) == true
+end
+
+-- A right click: a stop held is let go where it was (anywhere), adding ends
+-- (off the stops' marks: theirs is the menu).
+function controls.handRight(m)
+	return model.handEnd(m, "right")
+end
+
+-- What the mouse does on the map now, the text keys of the line over it
+-- (the stops tab): while adding, with a stop held, else what the marks
+-- there take. {} for nothing to say (no stop, a run going on).
+function controls.guide(m)
+	if m.tab ~= "stops" or model.isBusy(m) then return {} end
+	local mode = model.handMode(m)
+	if mode == "add" then return { "BHP_HAND_G_ADD", "BHP_HAND_G_END" } end
+	if mode == "hold" then return { "BHP_HAND_G_PUT", "BHP_HAND_G_CANCEL" } end
+	for _, s in ipairs(m.state.stops) do
+		if model.holdRefused(m, s.id) == nil then return { "BHP_HAND_G_MOVE", "BHP_HAND_G_MENU" } end
+	end
+	return #m.state.stops > 0 and { "BHP_HAND_G_MENU" } or {}
+end
+
+function controls.canErase(m, id)
+	return model.eraseRefused(m, id) == nil and not model.isBusy(m)
+end
+
+-- The menu's delete (the e2e's erase).
+function controls.eraseStop(m, id)
+	if not controls.canErase(m, id) then return false end
+	return model.eraseStop(m, id)
+end
+
+-- The menu's "do not delete" and "do not move" (the e2e's unerase, unmove).
+function controls.unerase(m, id)
+	local s = planMod.stop(m.state, id)
+	if not s or not s.erase or model.isBusy(m) or model.unmarkRefused(m, id) then return false end
+	return model.unerase(m, id)
+end
+function controls.unmove(m, id)
+	local s = planMod.stop(m.state, id)
+	if not s or not s.from or model.isBusy(m) or model.unmarkRefused(m, id) then return false end
+	return model.unmove(m, id)
 end
 
 -- The map's Chart on the screen as last measured (e2e_bridge.measureDraw
@@ -598,13 +756,20 @@ end
 -- or one not placed yet (as a click there does nothing), except an
 -- excluded terminal: it may still be made the hub (not a tram-only one,
 -- spec 11.75: its menu would have nothing).
-function controls.openMenu(m, id)
+-- With a stop held it lets that go instead (anywhere on the map does).
+-- old: on the mark where a moved stop is in the game still: the same menu
+-- there (m.menu.from).
+function controls.openMenu(m, id, old)
+	if model.handHeld(m) then return controls.handRight(m) end
 	local s = planMod.stop(m.state, id)
 	if not s then return false end
 	if m.tab ~= "stops" and (s.excluded or not s.phys)
 		and not (s.excluded and s.terminal and s.phys and not s.tramOnly) then return false end
-	m.menu = { id = id }
+	m.menu = { id = id, from = old and s.from ~= nil or nil }
 	m.wpMenu = nil
+	model.clearNote(m)
+	-- (whether it can be deleted: the lines that stop there now)
+	if m.tab == "stops" and s.entity ~= nil then model.readStopLines(m, s.entity) end
 	return true
 end
 
@@ -702,7 +867,7 @@ function controls.pickWpMenu(m, key, gid, sel, buildMod, refresh)
 end
 
 -- The entries of the menu of a stop (by default the open menu's), in the
--- order shown: { key, label, run }.
+-- order shown: { key, label, run, why (it cannot be pressed: the tooltip) }.
 function controls.menuItems(m, stopId)
 	local id = stopId or (m.menu and m.menu.id)
 	local s = id and planMod.stop(m.state, id)
@@ -711,10 +876,28 @@ function controls.menuItems(m, stopId)
 	local function item(key, label, fn) items[#items + 1] = { key = key, label = label, run = fn } end
 	-- the stops tab: in or out of the plan, nothing about groups or the hub
 	if m.tab == "stops" then
+		local refused, lines = model.eraseRefused(m, s.id)
+		-- one the button deletes or moves: only taking that back
+		if s.erase or s.from then
+			local why = model.unmarkRefused(m, s.id) and T("BHP_HAND_TAKEN") or nil
+			if s.erase then item("unerase", T("BHP_MENU_UNERASE"), function() model.unerase(m, s.id) end)
+			else item("unmove", T("BHP_MENU_UNMOVE"), function() model.unmove(m, s.id) end) end
+			items[#items].why = why
+			item("close", T("BHP_MENU_CLOSE"), function() end)
+			return items
+		end
 		if s.excluded then
 			item("restore", T("BHP_MENU_RESTORE"), function() model.restore(m, s.id) end)
-		else
+			items[#items].why = controls.restoreWhy(m, s.id)
+		elseif s.id ~= planMod.hubStopId(m.state) then
 			item("exclude", T("BHP_MENU_EXCLUDE"), function() model.exclude(m, s.id) end)
+		end
+		-- (none on a station building's: it is not this window's to delete)
+		if refused ~= "building" then
+			item("erase", T("BHP_MENU_ERASE"), function() model.eraseStop(m, s.id) end)
+			if refused == "hub" then items[#items].why = T("BHP_MENU_ERASE_HUB")
+			elseif refused == "line" then items[#items].why = T("BHP_MENU_ERASE_LINES", { n = lines })
+			elseif refused then items[#items].why = T("BHP_MENU_ERASE_NO") end
 		end
 		item("close", T("BHP_MENU_CLOSE"), function() end)
 		return items
@@ -756,6 +939,7 @@ end
 function controls.pickMenu(m, key, stopId)
 	for _, it in ipairs(controls.menuItems(m, stopId)) do
 		if it.key == key then
+			if it.why then return false end
 			m.menu = nil
 			it.run()
 			return true
@@ -823,20 +1007,42 @@ function controls.chooseOption(m, i)
 	return model.changeOption(m, i)
 end
 
+-- Why an excluded stop's "back" cannot be pressed (the button's and the
+-- menu's tooltip), or nil.
+function controls.restoreWhy(m, id)
+	return model.restoreRefused(m, id) and T("BHP_HAND_TAKEN") or nil
+end
+
 -- An excluded stop's "back" button in the stops tab's list.
 function controls.restoreStop(m, id)
 	local s = planMod.stop(m.state, id)
-	if not s or not s.excluded then return false end
+	if not s or not s.excluded or s.erase or s.from then return false end
 	return model.restore(m, id)
 end
 
 -- "Place stops (n to add)": only when the plan has stops to place, the
--- hub station's street stop among them (model.toPlaceCount).
+-- hub station's street stop among them (model.toPlaceCount), to move
+-- (model.toMoveCount) or to delete (model.toDeleteCount).
 function controls.canPlace(m)
-	return model.toPlaceCount(m) > 0 and not model.isBusy(m)
+	return model.toPlaceCount(m) + model.toMoveCount(m) + model.toDeleteCount(m) > 0 and not model.isBusy(m)
 end
 
--- Places the stops only: no line, no vehicle (model.placeStops). refresh
+-- Its words and tooltip: what it adds, moves and deletes; one kind has a
+-- sentence of its own, two or three are listed, only the ones there are.
+function controls.placeWords(m)
+	local add, move, del = model.toPlaceCount(m), model.toMoveCount(m), model.toDeleteCount(m)
+	local tip = T((move > 0 and "BHP_TIP_PLACE_MOVE") or (del > 0 and "BHP_TIP_PLACE_DELETE") or "BHP_TIP_PLACE")
+	if move + del == 0 then return T("BHP_PLACE", { n = add }), tip end
+	if add + del == 0 then return T("BHP_PLACE_MOVE", { n = move }), tip end
+	if add + move == 0 then return T("BHP_PLACE_DELETE", { n = del }), tip end
+	local parts = {}
+	if add > 0 then parts[#parts + 1] = T("BHP_PLACE_PART_ADD", { n = add }) end
+	if move > 0 then parts[#parts + 1] = T("BHP_PLACE_PART_MOVE", { n = move }) end
+	if del > 0 then parts[#parts + 1] = T("BHP_PLACE_PART_DELETE", { n = del }) end
+	return T("BHP_PLACE_MIXED", { parts = table.concat(parts, T("BHP_PLACE_SEP")) }), tip
+end
+
+-- Changes the stops only: no line, no vehicle (model.placeStops). refresh
 -- is called as it goes and when it ends.
 function controls.place(m, buildMod, refresh)
 	if not controls.canPlace(m) then return false end
@@ -848,11 +1054,15 @@ end
 -- Undo / Redo (under the map, for both tabs)
 ------------------------------------------------------------------------
 
-function controls.canUndo(m) return planMod.canUndo(m.history) and not model.isBusy(m) end
+-- With a stop held Undo only lets it go: also with no step to undo.
+function controls.canUndo(m)
+	return (planMod.canUndo(m.history) or model.handHeld(m) ~= nil) and not model.isBusy(m)
+end
 function controls.canRedo(m) return planMod.canRedo(m.history) and not model.isBusy(m) end
 
 function controls.undo(m)
 	if not controls.canUndo(m) then return false end
+	if model.handHeld(m) then return model.handEnd(m, "undo") end
 	m.wpMenu, m.wpHover = nil, nil
 	model.undo(m)
 	return true
@@ -1592,7 +1802,7 @@ function controls.terminalPress(m, gid, stop, visit, x, y)
 		return out
 	end
 	local items = {}
-	for i, it in ipairs(terminal.menuItems(m, g, row.visits)) do
+	for i, it in ipairs(terminal.menuItems(m, g, row.visits, model.lineTurn)) do
 		local n = tostring(it.n)
 		local text = it.dir and T("BHP_TERM_PICK", { dir = T(it.dir), n = n }) or T("BHP_TERM_PICK_N", { n = n })
 		items[i] = { text = text, ctx = ctxOf(row.visits[i], i) }
@@ -1932,6 +2142,7 @@ end
 -- something (closeMenu runs on every press on the map).
 controls.TRACED = { "clickStop", "doubleClickStop", "openMenu", "pickMenu",
 	"openWpMenu", "pickWpMenu", "pickHub", "pickHubIndex", "setTab", "setRanges", "chooseOption", "restoreStop",
+	"setAddMode", "holdStop", "eraseStop", "unerase", "unmove",
 	"place", "undo", "redo", "setCurrent", "setKind", "setNoHub", "setColor", "setMode", "setRoute", "vehMinus",
 	"vehPlus", "chooseConsist", "addConsist", "replaceLine", "toggleStops", "moveStop", "dropStop", "autoOrder",
 	"toggleVehicles", "toggleRecord", "openLineManager", "build", "rowLocate", "hubLocate", "exLocate", "zoom" }

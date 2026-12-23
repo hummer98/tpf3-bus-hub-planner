@@ -147,7 +147,7 @@ function KINDS.listn(v)
 end
 KINDS.missedsort = enum({ "centre", "far", "cap", "gap" })
 KINDS.coverset = enum({ "plan", "now" })
-KINDS.item = enum({ "join", "leave", "exclude", "restore", "newgroup", "hub", "close" })
+KINDS.item = enum({ "join", "leave", "exclude", "restore", "erase", "unerase", "unmove", "newgroup", "hub", "close" })
 -- a place on the map in metres (the town's own coordinates)
 function KINDS.metres(v)
 	if type(v) ~= "number" or v ~= v or v < -1e6 or v > 1e6 then return nil, "a number of metres" end
@@ -288,12 +288,29 @@ proto.COMMANDS = {
 	option = { tag = "changes", planner = true, args = { option = { kind = "option", required = true } },
 		description = "pick placement option 1-3 (60/80/95 %), as the stops tab's buttons" },
 	click = { tag = "changes", planner = true, args = { stop = { kind = "stop", required = true } },
-		description = "a click on a stop on the map: on the stops tab nothing but lastPick (spec 11.42: the stop info is taken down; why \"the stops tab\"), on the lines tab it makes the stop's group the current one (a stop of two groups goes round them; no plan change, no Undo step); on either tab with the menu open it only closes it (lastPick why \"menu closed\")" },
+		description = "a click on a stop on the map: on the stops tab it takes up a stop still to place or one in the game no line stops at (handhold; else hand.note says why not), while adding or with one held it is a click on the map under it (handclick), else nothing but lastPick (why \"the stops tab\"), on the lines tab it makes the stop's group the current one (a stop of two groups goes round them; no plan change, no Undo step); on either tab with the menu open it only closes it (lastPick why \"menu closed\")" },
 	double = { tag = "changes", planner = true, args = { stop = { kind = "stop", required = true } },
 		description = "a double click on a stop: its first click (as click), then on the lines tab the double click's new group (one Undo step); on the stops tab nothing (spec 11.42)" },
 	menu = { tag = "changes", planner = true,
 		args = { stop = { kind = "stop", required = true }, item = { kind = "item" } },
-		description = "a right click on a stop (opens its menu), and with item the menu entry: the stops tab has exclude / restore, close; the lines tab join (put it into the current group, shown unless it is in that group alone), leave (take it out of the current group only, shown only for a stop of the current group; excluding is the stops tab's), newgroup, hub, close" },
+		description = "a right click on a stop (opens its menu), and with item the entry. Stops tab: exclude / restore, erase (refused for the hub's and one lines stop at), for a marked stop only unerase or unmove, close. Lines tab: join (into the current group, unless it is in that group alone), leave (out of the current group only), newgroup, hub, close" },
+	handmode = { tag = "changes", planner = true, args = { on = { kind = "onoff", required = true } },
+		description = "the stops tab's Add stops toggle on or off (the mouse's function). Answers changed and hand (state.hand)" },
+	handhold = { tag = "changes", planner = true, args = { stop = { kind = "stop", required = true } },
+		description = "takes up a stop still to place, or one in the game no line stops at, as a click on its mark (stops tab, not while adding); else changed false and hand.note { stop, why (line, unread, hub, building, split, marked, excluded), lines }. Answers changed and hand" },
+	handaim = { tag = "changes", planner = true,
+		args = { x = { kind = "metres", required = true }, y = { kind = "metres", required = true } },
+		description = "while adding or with a stop held: the mouse at x, y (metres), as its move on the map; the stop to be goes to the nearest street within 40 screen px, or none. The plan stays. Answers changed (what is drawn over the map) and hand (its ghost: edge, param, x, y, why, cap, visit, newCap, newVisit)" },
+	handclick = { tag = "changes", planner = true, args = { x = { kind = "metres" }, y = { kind = "metres" } },
+		description = "a left click on the map while adding or with a stop held (x, y both: aimed there first; none: where last aimed): one Undo step, the game asked once whether a stop can go there. Answers changed and hand (last: ok, what = added, moved, same, or why not: taken, near, street, game, nostreet)" },
+	handcancel = { tag = "changes", planner = true, args = {},
+		description = "a right click on nothing: a stop held is let go where it was, adding ends; the plan stays. Answers changed and hand" },
+	erase = { tag = "changes", planner = true, args = { stop = { kind = "stop", required = true } },
+		description = "the stop menu's delete, one Undo step: a stop still to place goes off the plan, one in the game is marked (stops[].erase) till place deletes it; else changed false and why (hub, line with lines, unread, building, split, marked, moved). Answers changed, why, lines and hand" },
+	unerase = { tag = "changes", planner = true, args = { stop = { kind = "stop", required = true } },
+		description = "the menu's \"do not delete\" of a stop marked to delete, one Undo step; why \"taken\" when its street has got another stop since. Answers changed, why and hand" },
+	unmove = { tag = "changes", planner = true, args = { stop = { kind = "stop", required = true } },
+		description = "the menu's \"do not move\" of a stop of the game that was moved, one Undo step; why as unerase's. Answers changed, why and hand" },
 	pick = { tag = "changes", planner = true,
 		args = { x = { kind = "metres", required = true }, y = { kind = "metres", required = true } },
 		description = "a click on the map at x, y (metres) away from the stops: on the lines tab the group of the nearest line within 6 screen px becomes current (lines as near go round), as the mouse's left click; answers changed, current and lastPick (screen px from the map's measure, or 2 per map px before one)" },
@@ -428,7 +445,7 @@ proto.COMMANDS = {
 	series = { tag = "reads", planner = true,
 		args = { kind = { kind = "serieskind" }, group = { kind = "group" }, points = { kind = "flag" },
 			limit = { kind = "positive" } },
-		description = "the open planner's map as drawn, bottom up: kind building, road, otherLine, route (each leg), track, stopRect (a platform: stop, station, x, y, ends, lengthPx, widthPx, planned, colourFrom), stopNumber (the current group's number badge: stop, group, n), hover; ids, colour, width, style, source, points in metres; and the marks (target: no picture; colourFrom: why its colour). kind, group narrow it; points (default: not roads, buildings), limit (300). Also in the player's game" },
+		description = "the open planner's map as drawn, bottom up: kind building, road, otherLine, route (each leg), track, stopRect (a platform: stop, station, x, y, ends, lengthPx, widthPx, planned, colourFrom, outline), stopNumber (the current group's number badge: stop, group, n), hover; ids, colour, width, style, source, points in metres; and the marks (target: no picture; colourFrom: why its colour). kind, group narrow it; points (default: not roads, buildings), limit (300). Also in the player's game" },
 	paths = { tag = "reads", planner = true,
 		args = { group = { kind = "group" }, k = { kind = "positive" }, points = { kind = "flag" } },
 		description = "the open planner's ways of each group's lines: stops in order, each leg's ends, road points, edges, length and whether the streets join them, where the hub and the stops meet the streets, the graph (bus or tram), and per street the track the window read, the track now and whether the tram groups lay it. Also in the player's own game" },
@@ -635,6 +652,9 @@ function proto.answer(rep)
 	}
 	-- ranges': the toggle after it
 	if rep.op == "ranges" then out.showRanges = rep.showRanges == true end
+	-- the commands of the stops placed by hand: state.hand after them
+	if type(rep.hand) == "table" then out.hand = rep.hand end
+	if rep.op == "erase" or rep.op == "unerase" or rep.op == "unmove" then out.why, out.lines = rep.why, rep.lines end
 	-- hover's: the stop under the "mouse" after it (nil: none)
 	if rep.op == "hover" then out.hover, out.hoverHub = rep.hover, rep.hoverHub end
 	-- nohub's: the group's toggle after it
@@ -816,6 +836,11 @@ function proto.state(input)
 	-- the last mark away), scroll (the scroll to it: target, rowWhy, tries,
 	-- ok, reached, why); nil with no planner open
 	if ui and type(ui.mark) == "table" then out.mark = ui.mark end
+	-- the stops placed by hand: what the mouse does with them, the last
+	-- click, the line over the map, the last placing (docs/e2e.md hand)
+	if ui and type(ui.hand) == "table" then out.hand = ui.hand end
+	-- the places the options keep away from: excluded stops' and deleted ones'
+	out.avoid = array(p and plan.avoidPlaces(p) or {})
 	-- the window's buildings: { read, drawn, series, cellPx, inView, covered,
 	-- mode, sample } (BHP-3, BHP-13)
 	if ui and type(ui.buildings) == "table" then
@@ -1037,6 +1062,10 @@ function proto.state(input)
 		end
 		stops[#stops + 1] = { id = s.id, name = s.name, x = s.x, y = s.y, group = s.group, alsoIn = also,
 			excluded = s.excluded == true,
+			-- put there by hand, on which street and where along it
+			hand = s.hand == true or nil, edge = s.hand and s.edge or nil, param = s.hand and s.param or nil,
+			erase = s.erase ~= nil or nil,
+			from = s.from and { entity = s.from.entity, x = s.from.x, y = s.from.y, cx = s.from.cx, cy = s.from.cy } or nil,
 			exists = s.phys == true, existing = s.existing == true, entity = s.entity, hub = s.id == hubStop or nil,
 			lines = si and array(type(si.lines) == "table" and si.lines or {}) or nil,
 			cargo = si and si.cargo == true or nil,
@@ -1719,7 +1748,7 @@ end
 
 -- The stop ids of one line as the game lists them (route.lineStops' form,
 -- with "hub" first) from the order of the out-and-back's way out or the
--- loop's clockwise line; k = 2 is the loop's other way. noHub: a group
+-- loop's first line; k = 2 is the loop's other way. noHub: a group
 -- that does not stop at the hub, from its first stop (no "hub").
 function proto.lineOrder(kind, order, k, noHub)
 	if type(order) ~= "table" then return nil end

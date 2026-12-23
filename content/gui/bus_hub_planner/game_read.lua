@@ -451,7 +451,8 @@ end
 -- 2026-11-26: BUS, CAR, TRUCK on the road lanes, PERSON on the sidewalks);
 -- laneConfig is read when laneConfigs is empty, as the probe does. The fourth
 -- value is the street's track for a tram that runs both ways (track.kindOf:
--- "none", "plain", "electric").
+-- "none", "plain", "electric"), the fifth whether its traffic runs on the
+-- left (track.trafficLeft: nil for a one-way street or one not read).
 local function modeValues()
 	local M = {}
 	local ok = pcall(function()
@@ -469,7 +470,7 @@ end
 read.modeValues = modeValues
 
 local function lanesOf(edge, M)
-	local ok, dir, road, tram, kind = pcall(function()
+	local ok, dir, road, tram, kind, left = pcall(function()
 		local TM = api.type.enum.TransportMode
 		local function has(m, mode) return mode ~= nil and (m[mode] == true or m[mode] == 1) end
 		local fwd, back, known, tram = false, false, false, false
@@ -493,25 +494,46 @@ local function lanesOf(edge, M)
 				plain[#plain + 1] = { forward = lc.forward == true, set = set }
 			end
 		end
-		local kind = tram and trackMod.kindOf(plain, M or modeValues()) or "none"
+		M = M or modeValues()
+		local kind = tram and trackMod.kindOf(plain, M) or "none"
 		-- no lane whose modes read as the enum's: nothing is known
 		if not known then return 0, true, false, "none" end
 		if not fwd and not back then return 0, false, tram, kind end
 		if fwd and not back then return 1, true, tram, kind end
 		if back and not fwd then return -1, true, tram, kind end
-		return 0, true, tram, kind
+		return 0, true, tram, kind, trackMod.trafficLeft(plain, M)
 	end)
 	if not ok then
 		read.log("lanes", "street lanes not read: " .. tostring(dir))
 		return 0, true, false, "none"
 	end
-	return dir, road, tram == true, kind or "none"
+	return dir, road, tram == true, kind or "none", left
 end
 read._lanesOf = lanesOf
 
--- Streets around the town: { {id, node0, node1, x0, y0, x1, y1, free, dir,
--- road, tram, track, con} }; free = a plain street with nothing on it yet (a
--- stop can go there); dir, road, tram and track: lanesOf; con: the street
+-- What a street has on it: "stop", "other" (a waypoint, a signal), nil
+-- nothing. Not told apart (no enum): "stop", what it is nearly always.
+local function objectsOn(objects)
+	if type(objects) ~= "table" or #objects == 0 then return nil end
+	local ok, stop = pcall(function()
+		local T = api.type.enum.EdgeObjectType
+		local left, right = T.STOP_LEFT, T.STOP_RIGHT
+		if left == nil or right == nil then return true end
+		for i = 1, #objects do
+			local kind = objects[i][2]
+			if kind == nil or kind == left or kind == right then return true end
+		end
+		return false
+	end)
+	return (ok and not stop) and "other" or "stop"
+end
+read._objectsOn = objectsOn
+
+-- Streets around the town: { {id, node0, node1, x0, y0, x1, y1, tx0, ty0,
+-- tx1, ty1, free, objects, dir, road, tram, track, left, con} }; tx0 .. ty1 the
+-- tangents at its ends (numbers of their own, not tables: model.sameStreets
+-- compares the fields as they are); objects: objectsOn; free = a plain street with nothing on it yet (a
+-- stop can go there); dir, road, tram, track and left: lanesOf; con: the street
 -- belongs to a construction (a depot's or a station's own piece:
 -- getConstructionEntityForEdge names one, or it is one of the frozenEdges
 -- of a station's or a depot's construction around or of a construction
@@ -540,11 +562,15 @@ function read.streets(shape, extra)
 			local x1, y1 = xy(okE and p1 or nil)
 			if x0 and x1 then
 				local hasObjects = type(objects) == "table" and #objects > 0
-				local dir, road, tram, trackKind = lanesOf(edge, M)
+				local dir, road, tram, trackKind, left = lanesOf(edge, M)
 				local con = frozen[e] == true
+				local okT, t0, t1 = pcall(function() return edge.tangent0, edge.tangent1 end)
+				local tx0, ty0 = xy(okT and t0 or nil)
+				local tx1, ty1 = xy(okT and t1 or nil)
 				out[#out + 1] = { id = e, node0 = n0, node1 = n1, x0 = x0, y0 = y0, x1 = x1, y1 = y1,
+					tx0 = tx0, ty0 = ty0, tx1 = tx1, ty1 = ty1, objects = objectsOn(objects),
 					free = not hasObjects and (normal == nil or kind == normal) and not con,
-					dir = dir, road = road, tram = tram, track = trackKind, con = con }
+					dir = dir, road = road, tram = tram, track = trackKind, left = left, con = con }
 			end
 		end
 	end
@@ -1498,6 +1524,17 @@ function read.placedStop(group)
 	return { cx = cx, cy = cy, areas = #areas > 0 and areas or nil, boxes = read.stopBoxes(group) }
 end
 
+-- Where a station group is: the mean of its catchment areas as read.stations
+-- has a stop's cx, cy, else its first station's place; nil when neither
+-- reads. Raises nothing.
+function read.groupCentre(group)
+	local ok, x, y = pcall(function() return geometry.centroid(read.groupAreas(group)) end)
+	if ok and x and y then return x, y end
+	ok, x, y = pcall(read.groupPosition, group)
+	if ok and x and y then return x, y end
+	return nil
+end
+
 -- Whether buses can stop at the group (the line manager asks
 -- stationGroupSystem.getCarriers the same way, Bus Line Tool notes).
 function read.takesBuses(group)
@@ -1688,6 +1725,58 @@ function read.stopLines(group, loads)
 	end)
 	table.sort(out.names)
 	return out
+end
+
+-- How many lines stop at a station group, for what must not be done with a
+-- stop in use (moved, deleted): the lines the game lists for the group and
+-- for each of its stations (stations: their ids, nil read here), each once.
+-- nil when any of it cannot be read: not known is not none.
+function read.linesAt(group, stations)
+	local set, n = {}, 0
+	local function take(l)
+		if type(l) ~= "number" then error("a line that is no number: " .. tostring(l)) end
+		if not set[l] then set[l], n = true, n + 1 end
+	end
+	local ok = pcall(function()
+		if stations == nil then
+			stations = {}
+			local list = read.comp(group, "STATION_GROUP").stations
+			for i = 1, #list do stations[i] = list[i] end
+		end
+		local lines = api.engine.system.lineSystem.getLinesForStationGroup(group)
+		for i = 1, #lines do take(lines[i]) end
+		for _, st in ipairs(stations) do
+			local stops = api.engine.system.lineSystem.getLineStopsForStation(st)
+			for i = 1, #stops do take(stops[i][1]) end
+		end
+	end)
+	return ok and n or nil
+end
+
+-- The street an edge object (a street stop's side, a STATION) is on, or nil
+-- (a station building's, or not read).
+function read.edgeOfObject(object)
+	-- (not asked of an entity that is no more: an engine call that asserts
+	-- is no error pcall takes)
+	if not read.exists(object) or read.comp(object, "EDGE_OBJECT") == nil then return nil end
+	local ok, e = pcall(function() return tonumber(api.engine.system.streetSystem.getEdgeForEdgeObject(object)) end)
+	return ok and e and e >= 0 and e or nil
+end
+
+-- A node's lane connections and crosswalks (BASE_NODE_CONFIG), nil for a
+-- node without them. Raises when it cannot be read: not read is not none.
+function read.nodeConfig(node)
+	return api.engine.getComponent(node, api.type.ComponentType.BASE_NODE_CONFIG)
+end
+
+-- A new record of the proposal's (SegmentAndEntity,
+-- BaseNodeLaneConnectionAndEntity): both are right under api.type in the
+-- builds 40444 and 40464 (type.d.tl); under api.type.Proposal only should a
+-- later one move them. Raises with neither.
+function read.newRecord(name)
+	local ok, r = pcall(function() return api.type[name].new() end)
+	if ok and r ~= nil then return r end
+	return api.type.Proposal[name].new()
 end
 
 -- How many platforms a station group has: the terminals of its stations

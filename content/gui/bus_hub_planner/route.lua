@@ -658,6 +658,24 @@ function route.clockwise(hub, order)
 	return back
 end
 
+-- The way round a loop runs as its stops are ordered (at: where it starts
+-- and ends, not a stop of it with noHub: route.lineStops): "cw", "ccw", or
+-- nil when they do not tell: fewer than three places, one not read, or
+-- nearly on one line (route.FLAT: the area's sign is then set by the
+-- stops' last metres, as for route.orient).
+function route.turn(at, order, noHub)
+	local pts = {}
+	if not noHub then pts[1] = at or false end
+	for _, s in ipairs(order or {}) do pts[#pts + 1] = s end
+	if #pts < 3 then return nil end
+	for _, p in ipairs(pts) do
+		if type(p) ~= "table" or type(p.x) ~= "number" or type(p.y) ~= "number" then return nil end
+	end
+	local first = table.remove(pts, 1)
+	if route.flatness(first, pts) < route.FLAT then return nil end
+	return route.signedArea(first, pts) < 0 and "cw" or "ccw"
+end
+
 -- The stop orders of a group (stops = the group's stops without the hub).
 -- Returns { order } for p2p and loop1 and { clockwise, anticlockwise } for
 -- a loop both ways; each order lists the stops after the hub. Empty when

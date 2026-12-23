@@ -169,7 +169,8 @@ end
 
 -- Where a vehicle sent to group d goes: { group, line, k, lane, n (its
 -- vehicles now), counts } . A loop both ways: the line with fewer vehicles
--- read now, the clockwise (k 1) when as many; else its first line.
+-- read now, the one that runs clockwise (model.lineTurn) when as many or
+-- not read; else its first line.
 function vehmenu.destOf(m, d)
 	local lines = d.lines or {}
 	local counts = {}
@@ -178,8 +179,12 @@ function vehmenu.destOf(m, d)
 		counts[i] = list and #list or nil
 	end
 	local k = 1
-	if #lines > 1 and counts[1] ~= nil and counts[2] ~= nil and counts[2] < counts[1] then k = 2 end
-	return { group = d.id, line = lines[k], k = k, lane = #lines > 1 and (k == 1 and "cw" or "ccw") or nil,
+	if #lines > 1 then
+		if model.lineTurn(m, d, 1) ~= "cw" and model.lineTurn(m, d, 2) == "cw" then k = 2 end
+		local other = 3 - k
+		if counts[k] ~= nil and counts[other] ~= nil and counts[other] < counts[k] then k = other end
+	end
+	return { group = d.id, line = lines[k], k = k, lane = #lines > 1 and model.lineTurn(m, d, k) or nil,
 		n = counts[k], counts = counts }
 end
 

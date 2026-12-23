@@ -110,16 +110,47 @@ function track.kindOf(lanes, M)
 	return RANK[f] <= RANK[b] and f or b
 end
 
+-- Whether a street's traffic runs on the left, from the order of its lanes
+-- alone (a mod changes the lanes over; the game has no setting to read):
+-- true when every forward lane is left of every backward one, false for any
+-- other two-way street (as with traffic on the right), nil when the lanes
+-- cannot tell (a one-way street, a footpath).
+function track.trafficLeft(lanes, M)
+	M = M or track.MODES
+	local lastFwd, firstBack = nil, nil
+	for i, l in ipairs(lanes or {}) do
+		if driving(l.set or {}, M) then
+			if l.forward == true then lastFwd = i else firstBack = firstBack or i end
+		end
+	end
+	if not lastFwd or not firstBack then return nil end
+	return lastFwd < firstBack
+end
+
+-- The side a town drives on, for its one-way streets, whose own lanes do
+-- not tell: true (left) when most of its two-way streets do (streets as
+-- game_read.streets has them: left, track.trafficLeft's answer), else false.
+function track.townLeft(streets)
+	local n = 0
+	for _, e in ipairs(type(streets) == "table" and streets or {}) do
+		local left = type(e) == "table" and e.left
+		if left == true then n = n + 1 elseif type(e) == "table" and left == false then n = n - 1 end
+	end
+	return n > 0
+end
+
 -- Where track goes on each side of a street. Looking from node0 to node1,
 -- laneConfigs run from the left kerb to the right one; with traffic on
 -- the right the backward lanes are the low indices and the forward ones
--- the high ones. Walking inwards from each kerb, a side notes:
+-- the high ones, with traffic on the left the other way round
+-- (track.trafficLeft; left: the town's side, for a one-way street).
+-- Walking inwards from each kerb, a side notes:
 --   kerb  the first lane cars use (where new track goes)
 --   rail  the first lane with TRAM (track the side has already)
 --   wire  the first lane with TRAM and ELECTRIC_TRAM
 -- A side without a lane cars use is absent (a one-way street has one
 -- side, a footpath none).
-local function sides(lanes, M)
+local function sides(lanes, M, left)
 	lanes = lanes or {}
 	local found = {}
 	local function walk(name, forward, first, last, step)
@@ -138,14 +169,22 @@ local function sides(lanes, M)
 		end
 		found[name] = s
 	end
-	walk("fwd", true, #lanes, 1, -1)
-	walk("back", false, 1, #lanes, 1)
+	local own = track.trafficLeft(lanes, M)
+	if own ~= nil then left = own end
+	if left == true then
+		walk("fwd", true, 1, #lanes, 1)
+		walk("back", false, #lanes, 1, -1)
+	else
+		walk("fwd", true, #lanes, 1, -1)
+		walk("back", false, 1, #lanes, 1)
+	end
 	return found
 end
 
 -- The kerb lane of each side: { fwd = index or nil, back = index or nil }.
-function track.kerbLanes(lanes, M)
-	local s = sides(lanes, M or track.MODES)
+-- left: as sides.
+function track.kerbLanes(lanes, M, left)
+	local s = sides(lanes, M or track.MODES, left)
 	return { fwd = s.fwd and s.fwd.kerb, back = s.back and s.back.kerb }
 end
 
@@ -160,13 +199,14 @@ end
 -- plain track where electric is wanted gets the catenary on that lane;
 -- any other side gets TRAM (and ELECTRIC_TRAM when wanted) on its kerb
 -- lane, so no side ends up with two tram lanes. The lanes read are not
--- changed. Returns one mode set per lane and the number of sides
--- changed, or nil and "nolane" when the street has no lane cars use.
-function track.laneWants(lanes, want, M)
+-- changed. left: the side the town drives on (track.townLeft), asked for a
+-- one-way street only. Returns one mode set per lane and the number of
+-- sides changed, or nil and "nolane" when the street has no lane cars use.
+function track.laneWants(lanes, want, M, left)
 	M = M or track.MODES
 	local out = {}
 	for i, l in ipairs(lanes or {}) do out[i] = copy(l.set) end
-	local s = sides(lanes, M)
+	local s = sides(lanes, M, left)
 	if not s.fwd and not s.back then return nil, "nolane" end
 	local electric = want == "electric"
 	local changed = 0

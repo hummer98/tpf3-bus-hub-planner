@@ -383,8 +383,9 @@ end
 -- (changed) still runs both ways, and a line turned round (rotate) does
 -- not start at its hub.
 -- - Two lines, one the other reversed (turned round or not): the
---   direction of each by its k (1 clockwise, 2 anticlockwise:
---   BHP_SEC_DIR_CW, _CCW), the words the section's line rows use.
+--   direction of each as turnOf(m, g, k) answers it (model.lineTurn's
+--   "cw" / "ccw": BHP_SEC_DIR_CW, _CCW), the words the section's line rows
+--   use; none without turnOf.
 -- - A line that runs out and back (its stops read the same both ways
 --   from two of them, its ends) with one end at the row's group's hub
 --   (stationGroups' "hub"): a stop between the hub and the turn going
@@ -430,7 +431,7 @@ local function ends(seq)
 	end
 	return nil
 end
-function terminal.menuItems(m, g, visits)
+function terminal.menuItems(m, g, visits, turnOf)
 	local out = {}
 	local ls = type(m) == "table" and type(m.live) == "table" and type(m.live.lineStops) == "table"
 		and type(g) == "table" and m.live.lineStops[g.id] or nil
@@ -445,7 +446,8 @@ function terminal.menuItems(m, g, visits)
 	for i, v in ipairs(type(visits) == "table" and visits or {}) do
 		local dir = nil
 		if bothWays then
-			dir = v.k == 1 and "BHP_SEC_DIR_CW" or v.k == 2 and "BHP_SEC_DIR_CCW" or nil
+			local way = turnOf and turnOf(m, g, v.k) or nil
+			dir = way == "cw" and "BHP_SEC_DIR_CW" or way == "ccw" and "BHP_SEC_DIR_CCW" or nil
 		else
 			local seq = seqs[v.k]
 			local e1, e2 = nil, nil

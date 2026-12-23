@@ -15,6 +15,17 @@
 --     (plan.excludeCargo), not by the player; kept: the player put the
 --     stop back (excluded by the planner or by hand), so it is not
 --     excluded for its cargo again
+--     hand: a stop still to place that the player put where it is (added or
+--     moved by hand): the placement options leave it (plan.changeOption).
+--     edge, param: the street and the share along it the player pointed at
+--     (handstop.lua); it is placed there and on no other street
+--     erase: a stop in the game the player deleted, still there till the
+--     stops tab's button: { excluded, kept, cargoOut, lineIn } as they were
+--     before (plan.unerase), x, y where it stood then (plan.markPlace). It is excluded meanwhile, so nothing counts it
+--     from: a stop in the game the player moved: { entity, x, y, ... } what
+--     it is in the game (FROM). The stop itself is then one still to place
+--     (hand) at its new place, with its id, name, group and order
+--     (plan.relocateStop, plan.unmove)
 --     tramOnly: only trams stop there (the base game's Underground Stop;
 --     read.tramOnly): in no bus group the planner makes or changes, and no
 --     hub (spec 11.75). Read from the game at each open, not saved
@@ -39,7 +50,8 @@
 --     in the swatch's colour chooser (plan.setColor); color is then the
 --     palette's nearest
 --     kind: "p2p" out-and-back (one line), "loop1" a loop one way (one
---     line, clockwise), "loop" a loop both ways (two lines); a save from
+--     line, clockwise unless ordered by hand), "loop" a loop both ways (two
+--     lines); a save from
 --     before the one-way loop has "loop" for the loop both ways
 --     kindAuto: its kind follows its stops (plan.autoKind, spec 11.64):
 --     the first group of a town with no lines, till the player chooses a
@@ -49,7 +61,7 @@
 --     the streets they run along, track.lua)
 --     built: the signature (kind, mode and stops) when its lines were made
 --     order: the stop ids in the order the player set by hand (the out-and-
---     back's way out, the loop's clockwise line); nil = the automatic order
+--     back's way out, the loop's first line); nil = the automatic order
 --     (by road distance, model.lua). A hand order never changes by itself:
 --     a stop that comes into the group goes to its end (into the game's order,
 --     plan.inserts: to the place that adds least, plan.tidyOrders), one
@@ -81,10 +93,14 @@
 --     at open or built last; the route set apart from it makes the group
 --     changed (plan.status). nil = the default's (Vanilla)
 --   current: the group the map clicks go to
+--   erased = { {x, y} } the places of the stops the player deleted (one in
+--     the game: once it is gone, plan.eraseDone): the options keep away from them as from an excluded stop's
+--     (plan.avoidPlaces), without a stop left in the plan
 --
 -- Every change goes through plan.commit, which keeps the state before it
 -- for Undo. The window keeps the history next to the plan; it is not saved.
 local weights = require "hummer_bus_hub_planner::/gui/bus_hub_planner/weights.lua"
+local hand = require "hummer_bus_hub_planner::/gui/bus_hub_planner/handstop.lua"
 
 local plan = {}
 
@@ -724,6 +740,7 @@ function plan.mergeTwins(state)
 				a.excluded, a.cargoOut = true, s.cargoOut
 			end
 			a.kept = (a.kept or s.kept) and true or nil
+			a.erase = a.erase or s.erase
 			if a.group == nil then a.group = s.group end
 			to[s.id] = a.id
 			n = n + 1
@@ -837,15 +854,58 @@ function plan.unsorted(state, served)
 	return out
 end
 
--- The stops the stops tab's button places: in the plan, not excluded, not
--- in the game yet (also those of no group).
+-- Whether a stop is still to place: not in the game, and not excluded. One
+-- moved is placed also when excluded: the exclusion is the plan's, the stop
+-- stays in the game.
+function plan.comes(s)
+	return not s.phys and (not s.excluded or s.from ~= nil)
+end
+
+-- The stops the stops tab's button places: in the plan, not in the game yet
+-- (also those of no group), and the new places of the ones moved.
 function plan.toPlace(state)
 	local out = {}
 	for _, s in ipairs(state.stops or {}) do
-		if not s.phys and not s.excluded then out[#out + 1] = s end
+		if plan.comes(s) then out[#out + 1] = s end
 	end
 	return out
 end
+
+-- Which stop of the game a mark is about: { entity, x, y }, the station
+-- group and where the middle of its platforms was when it was marked (nil
+-- without one). The number alone does not say: the game may give it to
+-- another stop once this one is gone.
+function plan.markPlace(s)
+	if s.from then return { entity = s.from.entity, x = s.from.cx or s.from.x, y = s.from.cy or s.from.y } end
+	if s.erase and s.phys then return { entity = s.entity, x = s.erase.x, y = s.erase.y } end
+	return nil
+end
+
+-- How far (m) the stop may be from there and still be the one marked
+plan.MARK_NEAR = 5
+function plan.isMarked(at, x, y)
+	return (x - at.x) ^ 2 + (y - at.y) ^ 2 <= plan.MARK_NEAR * plan.MARK_NEAR
+end
+
+-- The stops in the game the button deletes, and those it moves.
+function plan.toErase(state)
+	local out = {}
+	for _, s in ipairs(state.stops or {}) do
+		if s.erase and s.phys then out[#out + 1] = s end
+	end
+	return out
+end
+function plan.toMove(state)
+	local out = {}
+	for _, s in ipairs(state.stops or {}) do
+		if s.from and not s.phys then out[#out + 1] = s end
+	end
+	return out
+end
+
+-- Whether the button is to delete or move the stop: only taking the mark
+-- back changes it then.
+local function marked(s) return s.erase ~= nil or s.from ~= nil end
 
 -- How many stops of the groups the build button would build are not placed
 -- yet: the build places none (the stops tab does), so it waits for them.
@@ -963,7 +1023,7 @@ end
 -- alone (an excluded one counts as out), with a current group.
 function plan.canJoin(state, id)
 	local s = plan.stop(state, id)
-	if not s or s.id == plan.hubStopId(state) then return false end
+	if not s or marked(s) or s.id == plan.hubStopId(state) then return false end
 	if not s.excluded and s.group == state.current and s.alsoIn == nil then return false end
 	return plan.group(state, state.current) ~= nil
 end
@@ -982,7 +1042,7 @@ end
 -- tram group whatever the town has (spec 11.75).
 function plan.newGroupFrom(state, id, mode)
 	local s = plan.stop(state, id)
-	if not s or s.id == plan.hubStopId(state) then return false end
+	if not s or marked(s) or s.id == plan.hubStopId(state) then return false end
 	local g = plan.newGroupRecord(state, "p2p", nil, s.tramOnly and "tram" or mode)
 	handMoved(state, s, g.id)
 	s.group = g.id
@@ -1037,13 +1097,310 @@ end
 
 function plan.exclude(state, id)
 	local s = plan.stop(state, id)
-	if not s or s.excluded or s.id == plan.hubStopId(state) then return false end
+	if not s or s.excluded or marked(s) or s.id == plan.hubStopId(state) then return false end
 	-- excluded in the window: out of its group's lines too, even when a game
 	-- line read it in (lineIn: only an exclusion made before the open counts
 	-- for the coverage plan alone)
 	s.excluded, s.lineIn = true, nil
 	plan.pruneEmpty(state)
 	return true
+end
+
+------------------------------------------------------------------------
+-- The stops placed by hand
+------------------------------------------------------------------------
+
+-- The player put a stop near a place deleted before: the place is no more
+-- one to keep away from.
+local function forgetErased(state, x, y)
+	if type(state.erased) ~= "table" then return end
+	local keep = {}
+	for _, p in ipairs(state.erased) do
+		if (p.x - x) ^ 2 + (p.y - y) ^ 2 > hand.FORGET_M * hand.FORGET_M then keep[#keep + 1] = p end
+	end
+	state.erased = #keep > 0 and keep or nil
+end
+
+local function placed(at)
+	return type(at) == "table" and type(at.x) == "number" and type(at.y) == "number"
+end
+
+-- The lowest number no stop to place has ("n<k>")
+function plan.freeNumber(state)
+	local k = 1
+	while plan.stop(state, "n" .. k) do k = k + 1 end
+	return k
+end
+
+-- A new stop to place where the player points: at = { x, y, edge, param,
+-- cap, visit }. Its number is the lowest free one, as an option's new stop.
+-- It joins as any stop new to the plan (plan.newStopGroup). Returns
+-- whether it was added, and its id.
+function plan.addStop(state, at, nameFor, hasLines)
+	if not placed(at) then return false end
+	local k = plan.freeNumber(state)
+	local id = "n" .. k
+	-- an order that still keeps a place for a stop of this id long gone
+	-- would give it to the new one
+	for _, g in ipairs(state.groups or {}) do plan.dropFromOrder(g, id) end
+	state.stops[#state.stops + 1] = { id = id, x = at.x, y = at.y, name = nameFor and nameFor(k) or id,
+		group = plan.newStopGroup(state, hasLines), excluded = false, phys = false, existing = false,
+		cap = at.cap or 0, visit = at.visit, hand = true, edge = at.edge, param = at.param }
+	state.nextStop = math.max(state.nextStop or 1, k + 1)
+	forgetErased(state, at.x, at.y)
+	plan.tidyOrders(state)
+	return true, id
+end
+
+-- Why a stop in the game can be neither moved nor deleted as it stands
+-- there: "building" (a station building's; a tram-only stop, which this
+-- planner cannot lay again), "split" (its platforms are on two streets: it
+-- goes with one street laid again); nil when it can.
+local function fixedWhy(s)
+	if s.terminal or s.tramOnly then return "building" end
+	local edge = nil
+	for _, b in ipairs(type(s.boxes) == "table" and s.boxes or {}) do
+		if b.edge ~= nil then
+			if edge ~= nil and b.edge ~= edge then return "split" end
+			edge = b.edge
+		end
+	end
+	return nil
+end
+
+-- Why a stop cannot be taken up with the mouse, or nil: "none" (no such
+-- stop), "marked" (to delete), "excluded" (one still to place: it only
+-- marks a place), for one in the game "hub", "building", "split". The hub
+-- still to place can. Not here: a line that stops there (the window reads
+-- the game's, model.holdRefused).
+function plan.relocateRefused(state, id)
+	local s = plan.stop(state, id)
+	if not s then return "none" end
+	if s.erase then return "marked" end
+	if s.phys then return s.id == plan.hubStopId(state) and "hub" or fixedWhy(s) end
+	if s.existing then return "none" end
+	if s.excluded and not s.from then return "excluded" end
+	return nil
+end
+function plan.canRelocate(state, id) return plan.relocateRefused(state, id) == nil end
+
+-- What a moved stop is in the game (s.from), and the rest of it that goes
+-- with the place
+local FROM = { "entity", "x", "y", "cx", "cy", "areas", "boxes", "existing", "cap", "visit", "edge" }
+
+-- A stop put elsewhere: the same stop (id, name, group, order, hub). The
+-- place it leaves is not one to keep away from: the player wanted this
+-- stop there, not none here. false for the place it has. One in the game
+-- stays there till the stops tab's button; put back within SAME_PLACE of it
+-- it is not moved any more.
+function plan.relocateStop(state, id, at)
+	if not plan.canRelocate(state, id) or not placed(at) then return false end
+	local s = plan.stop(state, id)
+	if s.x == at.x and s.y == at.y then return false end
+	local f = s.from
+	if f and ((f.cx or f.x) - at.x) ^ 2 + ((f.cy or f.y) - at.y) ^ 2 <= plan.SAME_PLACE * plan.SAME_PLACE then
+		return plan.unmove(state, id)
+	end
+	if s.phys then
+		s.from = {}
+		for _, k in ipairs(FROM) do s.from[k] = s[k] end
+		s.phys, s.existing, s.entity = false, false, nil
+		s.cx, s.cy, s.areas, s.boxes = nil, nil, nil, nil
+	end
+	s.x, s.y, s.edge, s.param, s.hand = at.x, at.y, at.edge, at.param, true
+	s.cap, s.visit = at.cap or s.cap, at.visit
+	forgetErased(state, at.x, at.y)
+	plan.tidyOrders(state)
+	return true
+end
+
+-- Why a stop has no delete: "hub", "none" (no such stop), "marked" (it is
+-- to be deleted), "moved" (its menu takes the move back), "building",
+-- "split" (fixedWhy); nil when it can go. Not here: a line that stops there
+-- (model.eraseRefused).
+function plan.eraseRefused(state, id)
+	local s = plan.stop(state, id)
+	if not s then return "none" end
+	if s.erase then return "marked" end
+	if s.from then return "moved" end
+	if s.phys and s.terminal then return "building" end
+	if s.id == plan.hubStopId(state) then return "hub" end
+	return s.phys and fixedWhy(s) or nil
+end
+
+-- A stop's id out of a group's hand order
+function plan.dropFromOrder(g, id)
+	for _, k in ipairs({ "order", "put" }) do
+		if type(g[k]) == "table" then
+			local keep = {}
+			for _, x in ipairs(g[k]) do
+				if x ~= id then keep[#keep + 1] = x end
+			end
+			g[k] = #keep > 0 and keep or nil
+		end
+	end
+end
+
+local function takeOut(state, id)
+	for i, s in ipairs(state.stops) do
+		if s.id == id then
+			table.remove(state.stops, i)
+			break
+		end
+	end
+	for _, g in ipairs(state.groups or {}) do plan.dropFromOrder(g, id) end
+end
+
+local function takeOff(state, s)
+	state.erased = type(state.erased) == "table" and state.erased or {}
+	state.erased[#state.erased + 1] = { x = s.cx or s.x, y = s.cy or s.y }
+	takeOut(state, s.id)
+	plan.pruneEmpty(state)
+	return true
+end
+
+-- A stop to place taken off the plan (excluded ones too). Its place is
+-- remembered, so an option's press puts no stop back there. One in the
+-- game is only marked: the stops tab's button deletes it.
+function plan.eraseStop(state, id)
+	if plan.eraseRefused(state, id) then return false end
+	local s = plan.stop(state, id)
+	if not s.phys then return takeOff(state, s) end
+	s.erase = { excluded = s.excluded == true, kept = s.kept, cargoOut = s.cargoOut, lineIn = s.lineIn,
+		x = s.cx or s.x, y = s.cy or s.y }
+	s.excluded, s.cargoOut, s.lineIn = true, nil, nil
+	plan.pruneEmpty(state)
+	return true
+end
+
+-- The game has deleted it.
+function plan.eraseDone(state, id)
+	local s = plan.stop(state, id)
+	if not s or not s.erase then return false end
+	return takeOff(state, s)
+end
+
+-- Why the mark of a stop to delete or to move cannot be taken back: "taken"
+-- when its street in the game has got another stop to place since (as
+-- plan.restoreRefused; streetOf as there, given the stop as the game has it).
+function plan.unmarkRefused(state, id, streetOf)
+	local s = plan.stop(state, id)
+	if not s or not marked(s) then return nil end
+	streetOf = streetOf or function(x) return x.edge ~= nil and { id = x.edge } or nil end
+	local e = streetOf(s.from and plan.inGame(s) or s)
+	if not e or e.id == nil then return nil end
+	for _, o in ipairs(state.stops) do
+		if o ~= s and plan.comes(o) then
+			local oe = streetOf(o)
+			if oe and oe.id == e.id then return "taken" end
+		end
+	end
+	return nil
+end
+
+-- A moved stop as the game has it now, a table of its own.
+function plan.inGame(s)
+	local out = { id = s.id, name = s.name, phys = true }
+	for _, k in ipairs(FROM) do out[k] = s.from[k] end
+	return out
+end
+
+-- The deletion taken back: the stop as it was, in its group at its place in
+-- the order (as plan.restore).
+-- Also with its street taken when force.
+function plan.unerase(state, id, hasLines, streetOf, force)
+	local s = plan.stop(state, id)
+	if not s or not s.erase or (not force and plan.unmarkRefused(state, id, streetOf)) then return false end
+	local was = s.erase
+	s.erase = nil
+	s.excluded, s.kept, s.cargoOut, s.lineIn = was.excluded == true, was.kept, was.cargoOut, was.lineIn
+	if s.group ~= nil and not plan.group(state, s.group) then s.group = plan.newStopGroup(state, hasLines) end
+	plan.settleTramOnly(state, s)
+	plan.pruneEmpty(state)
+	return true
+end
+
+-- The move taken back whole. Also with its street taken when force (the
+-- street it was to go to is gone, model.dropLostHand).
+function plan.unmove(state, id, streetOf, force)
+	local s = plan.stop(state, id)
+	if not s or not s.from or (not force and plan.unmarkRefused(state, id, streetOf)) then return false end
+	local f = s.from
+	s.from, s.hand, s.param = nil, nil, nil
+	for _, k in ipairs(FROM) do s[k] = f[k] end
+	s.phys, s.existing = true, f.existing == true
+	plan.tidyOrders(state)
+	return true
+end
+
+-- The mark taken off a stop that is not where it was marked any more, so
+-- the mark is about nothing: the stop stays in the plan (the caller gives it
+-- the place it has now).
+function plan.dropMark(state, id, hasLines)
+	local s = plan.stop(state, id)
+	if not s then return false end
+	if s.from then return plan.unmove(state, id, nil, true) end
+	return plan.unerase(state, id, hasLines, nil, true)
+end
+
+-- A move whose new stop went in while the old one stayed: the old one back
+-- in the plan as a stop of the town (f: the moved stop's from), in no group.
+-- Returns its id.
+function plan.leftBehind(state, f, name)
+	local id = "g" .. tostring(f.entity)
+	while plan.stop(state, id) do id = id .. "b" end
+	local s = { id = id, name = name or id, excluded = false, phys = true }
+	for _, k in ipairs(FROM) do s[k] = f[k] end
+	s.existing = true
+	state.stops[#state.stops + 1] = s
+	return id
+end
+
+-- Hand stops whose street is gone, off the plan (ids: { [stop id] = true }):
+-- the player chose that street, so none other stands for it, and the place
+-- is not one to keep away from. One moved from its place in the game is
+-- back there. The hub goes with its stop (the window
+-- chooses one anew). Not an Undo step: it is how the plan is read. Returns
+-- how many went.
+function plan.dropLost(state, ids)
+	local n = 0
+	local hubId = plan.hubStopId(state)
+	for i = #state.stops, 1, -1 do
+		local s = state.stops[i]
+		if ids[s.id] and s.from then
+			-- (one in the game is there still: not moved any more)
+			if plan.unmove(state, s.id, nil, true) then n = n + 1 end
+		elseif ids[s.id] and s.hand and not s.phys then
+			if s.id == hubId then state.hub = nil end
+			takeOut(state, s.id)
+			n = n + 1
+		end
+	end
+	if n > 0 then plan.pruneEmpty(state) end
+	return n
+end
+
+-- Why an excluded stop cannot come back into the plan: "taken" when its
+-- street has got another stop since, in the game or to place (a street takes
+-- one, so one of the two could never be placed); nil when it can.
+-- streetOf: fn(stop) -> the street it is on ({ id, objects }) or nil, as the
+-- window reads them; without it only the stops placed by hand are known to
+-- share one (their edge).
+function plan.restoreRefused(state, id, streetOf)
+	local s = plan.stop(state, id)
+	if not s or not s.excluded or marked(s) then return nil end
+	streetOf = streetOf or function(x) return x.edge ~= nil and { id = x.edge } or nil end
+	local e = streetOf(s)
+	if not e or e.id == nil then return nil end
+	-- (what is on the street of a stop in the game is that stop)
+	if not s.phys and e.objects == "stop" then return "taken" end
+	for _, o in ipairs(state.stops) do
+		if o ~= s and plan.comes(o) then
+			local oe = streetOf(o)
+			if oe and oe.id == e.id then return "taken" end
+		end
+	end
+	return nil
 end
 
 -- Back into the plan (the stop's menu, the excluded list's button; not a
@@ -1053,10 +1410,11 @@ end
 -- built), as any stop that comes in (plan.tidyOrders). Else it joins as a
 -- stop new to the plan (plan.newStopGroup). The stops tab has no current
 -- group to put it in. A tram-only stop comes back into tram groups only
--- (plan.settleTramOnly).
-function plan.restore(state, id, hasLines)
+-- (plan.settleTramOnly). Refused with another stop on its street
+-- (plan.restoreRefused; streetOf as there).
+function plan.restore(state, id, hasLines, streetOf)
 	local s = plan.stop(state, id)
-	if not s or not s.excluded then return false end
+	if not s or not s.excluded or marked(s) or plan.restoreRefused(state, id, streetOf) then return false end
 	backIn(s)
 	if s.group == nil or not plan.group(state, s.group) then s.group = plan.newStopGroup(state, hasLines) end
 	plan.settleTramOnly(state, s)
@@ -1080,7 +1438,9 @@ function plan.excludeCargo(state, cargo, hasLines)
 	local n = 0
 	for _, s in ipairs(state.stops) do
 		local only = s.entity ~= nil and cargo[s.entity] == true
-		if only and not s.excluded and not s.kept and s.id ~= hubId then
+		if marked(s) then
+			-- (the mark says what becomes of it)
+		elseif only and not s.excluded and not s.kept and s.id ~= hubId then
 			s.excluded, s.cargoOut = true, true
 			n = n + 1
 		elseif not only and s.cargoOut then
@@ -1123,7 +1483,7 @@ function plan.setHub(state, hub)
 	if state.hub and state.hub.kind == hub.kind and state.hub.id == hub.id then return false end
 	if hub.kind == "stop" then
 		local s = plan.stop(state, hub.id)
-		if not s or s.excluded then return false end
+		if not s or s.excluded or marked(s) then return false end
 	end
 	for _, s in ipairs(state.stops or {}) do
 		if s.tramOnly and ((hub.kind == "stop" and s.id == hub.id) or (hub.kind == "cand" and s.entity == hub.id)) then
@@ -1504,12 +1864,14 @@ end
 -- before they were placed, { {x, y} }. The placement options keep away from
 -- them (coverage.options' avoid); they are kept with the plan (an excluded
 -- stop stays in it, and in the save), so the options avoid them after
--- loading too.
+-- loading too. And the places of the stops the player deleted
+-- (state.erased, saved too).
 function plan.avoidPlaces(state)
 	local out = {}
 	for _, s in ipairs(state.stops or {}) do
-		if s.excluded and not s.existing and not s.phys then out[#out + 1] = { x = s.x, y = s.y } end
+		if s.excluded and not s.existing and not plan.comes(s) and not s.phys then out[#out + 1] = { x = s.x, y = s.y } end
 	end
+	for _, p in ipairs(type(state.erased) == "table" and state.erased or {}) do out[#out + 1] = { x = p.x, y = p.y } end
 	return out
 end
 
@@ -1542,6 +1904,7 @@ plan.SAME_PLACE = 1
 --   the town's stops (existing) and the stops already in the game (phys)
 --   keep their group and their excluded mark: they are there in every
 --   option;
+--   a stop to place the player added or moved by hand (hand) stays;
 --   an excluded new stop stays, excluded: it marks a place the options
 --   avoid (plan.avoidPlaces) and can be put back;
 --   a new stop of the option at the place of one in the plan is that stop,
@@ -1562,7 +1925,7 @@ function plan.changeOption(state, option, placed, existing, nameFor, hasLines)
 	local kept, loose, used = {}, {}, {}
 	for _, s in ipairs(state.stops) do
 		used[s.id] = true
-		if s.existing or s.phys or s.excluded then kept[#kept + 1] = s else loose[#loose + 1] = s end
+		if s.existing or s.phys or s.excluded or s.hand then kept[#kept + 1] = s else loose[#loose + 1] = s end
 	end
 	local function near(a, p)
 		local dx, dy = a.x - p.x, a.y - p.y
@@ -1607,6 +1970,7 @@ function plan.changeOption(state, option, placed, existing, nameFor, hasLines)
 	local haveEntity = {}
 	for _, s in ipairs(state.stops) do
 		if s.entity ~= nil then haveEntity[s.entity] = true end
+		if s.from then haveEntity[s.from.entity] = true end
 	end
 	local missing = {}
 	for _, e in ipairs(existing or {}) do
