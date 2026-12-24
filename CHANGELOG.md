@@ -7,6 +7,8 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-24
+
 ### Added
 - Groups can be renamed: press the pencil beside the group's name at the top left of
   the map on the Lines tab. The name shows everywhere in the planner and, once the group
