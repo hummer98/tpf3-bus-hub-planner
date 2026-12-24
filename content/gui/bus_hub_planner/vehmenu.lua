@@ -268,8 +268,9 @@ function vehmenu.items(m, gid, k, entity, protected)
 	local function send(key, d, shown)
 		if not shown then return item(key, false) end
 		local dest = vehmenu.destOf(m, d)
-		dest.name = d.name
-		return item(key, true, sendWhy(d, dest), dest, { group = d.name })
+		dest.name = planMod.groupName(d)
+		-- (a long name cut: the menu is as wide as its widest line)
+		return item(key, true, sendWhy(d, dest), dest, { group = model.menuName(m, d) })
 	end
 	local curShown = cur ~= nil and cur.id ~= gid and model.hasLineRows(cur)
 	local lastShown = last ~= nil and last.id ~= gid and not (cur ~= nil and last.id == cur.id) and model.hasLineRows(last)
@@ -489,9 +490,9 @@ function vehmenu.pick(m, key, ctx)
 		s.lastSent = sent
 		record({ what = "send", item = key, vehicle = entity, group = gid, line = line })
 		local okS, errS = env("sell", entity, function(ok, why)
-			answered(ok, why, T("BHP_VMENU_SELL_FAILED", { group = g.name }))
+			answered(ok, why, T("BHP_VMENU_SELL_FAILED", { group = planMod.groupName(g) }))
 		end, line)
-		if not okS then answered(false, "error:" .. tostring(errS), T("BHP_VMENU_SELL_FAILED", { group = g.name })) end
+		if not okS then answered(false, "error:" .. tostring(errS), T("BHP_VMENU_SELL_FAILED", { group = planMod.groupName(g) })) end
 		out.ran = true
 		return out
 	end
@@ -517,7 +518,7 @@ function vehmenu.pick(m, key, ctx)
 	record({ what = "send", item = key, vehicle = entity, group = gid, line = line, to = dest.line, toGroup = dest.group,
 		toK = dest.k })
 	local function failText()
-		local text = T("BHP_VMENU_SEND_FAILED", { group = d and d.name or "?" })
+		local text = T("BHP_VMENU_SEND_FAILED", { group = planMod.groupName(d) or "?" })
 		-- the game's reason when it gives one (base's words)
 		local okF, reason = env("failReason", entity, dest.line)
 		if okF and type(reason) == "string" and reason ~= "" then

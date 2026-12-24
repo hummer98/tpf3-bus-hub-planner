@@ -101,6 +101,8 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `rowhover` | `group*`、`stop` | 停留所の行にマウスを乗せる |
 | `rowlocate` | `group*`、`stop*`、`row` | 停留所の行の「地図で見る」。`row` は一覧の中の行の位置（`groups[].rows` の番号）。無ければ、その停留所の最初の行 |
 | `setcolor` | `b*`、`g*`、`group*`、`r*` | グループの色。作成済みの路線の色は、その場で変わる |
+| `groupname` | `group*`、`name*` | グループの名前（帯の入力欄に打って Enter と同じ）。空、または「グループ n」と同じ字で番号の名前に戻る。Undo の段にも「変更あり」にもならない。作成済みの路線の名前は変わらず、名前はセーブに路線ごとに残る。答えに `name`（画面の名前）と `customName` |
+| `groupedit` | `on*`（on・off） | 帯の鉛筆（on: 選んでいるグループの入力欄を開く。路線タブだけ）と、入力欄の Esc（off: 名前は変えない）。答えに `nameEdit` |
 | `route` | `group*`、`homes`（0・1・2・3）、`hub`（0・1・2・3）、`mode`（vanilla・bhp）、`track`（0・1・2・3）、`turn`（0・1・2・3） | 経路の「標準」（`vanilla`）・「カスタム」（`bhp`）と、重みの段（0〜3） |
 | `veh` | `delta*`（1・-1）、`group*` | まだ路線の無いグループの台数 |
 | `undo` | なし | もとに戻す |
@@ -158,7 +160,10 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `coverage` | タブの右の数 `{pct, hit, n, people, total, by}`。`by` は住人の数え方（`residents`・`capacity`） |
 | `groups` | グループごとの形・種類・状態（`status`: new・built・changed）・停留所の順（`orderKind`）・路線・色・経路（`routeValue`）・警告（`lineNotes`・`buildBlock`） |
 | `groups[].orderNo` | グループの並びの番号（セーブに残す、路線ごとの番号のうち、いちばん小さいもの）。グループはこの順に並ぶ。番号がまだ無いときは無い |
+| `groups[].customName` | プレイヤーが付けた名前。画面と、新しく作る路線の名前に使う。付けていないときは無い（`groups[].name` はいつも番号の名前） |
 | `orderStore` | セーブに残した並び（キー `hummer_bus_hub_planner.order`）を、ウィンドウが持っている形で `{lines, next, read}`。`lines` は路線の id（文字列）ごとの番号、`next` は次に振る番号、`read: false` はウィンドウを開いたときに読めなかった（そのときは id の順に並び、書かない）。開いたときに無くなった路線の行は掃除してある。番号の無いグループに振った番号は、開いたときに書く。`write` は最後の書き込み `{what, ok, put, why}`（`what` は `open`（開いたとき）か `build`（作ったあと）、`put` は開いたときに番号を振った路線の数、`why` は作ったあとに書かなかった理由 `unread`・`write failed`）。開いたときの書き込みが失敗すると（`ok: false`）、その回に振った番号はウィンドウからも外し（`lines` に無く、`groups[].orderNo` も無い）、次に開いたときにもう一度振る。開いたときに書くものが無かったときは、作るまで `write` が無い |
+| `nameStore` | セーブに残した名前（キー `hummer_bus_hub_planner.names`）を、ウィンドウが持っている形で `{lines, read}`。`lines` は路線の id（文字列）ごとの名前。`read: false` はウィンドウを開いたときに読めなかった（そのときは、作成しても、名前の無いグループの行を消さない）。`write` は最後の書き込み `{what, ok, why}`（`what` は `name`・`build`） |
+| `nameEdit` | 名前の入力欄を開いている間だけ `{group, text}`（`text` は打ってある字） |
 | `groups[].rows` | 停留所の一覧を開いているとき、最後に描いた行（`kind`: stop・hub・turn・order・waypoint） |
 | `groups[].lineRows` | 路線の行（台数・間隔・乗車率と、ボタンを押せるか）。乗車率の欄は下の「lineRows の乗車率」 |
 | `stops` | 停留所ごとの位置・範囲・グループ・除外・ゲームにあるか |
@@ -452,7 +457,7 @@ MOD の設定「操作と作成の記録をログに出力」をオンにする�
 
 ### layoutrect
 
-`rects`（画面の px）と `ui`（UI の px）に部品ごとの四角、`gaps` に隙間。`gaps.sideBottom` は右の列の下の端 − 左の列の下の端で、0 なら高さがそろっている。グループが 3 つ以上あるときに読む。`gaps.scrollRoom` は一覧をスクロールできる量、`row1` はグループの 1 行目の部品の幅と見積もり（部品の間の固定の分は 329 UI px）。
+`rects`（画面の px）と `ui`（UI の px）に部品ごとの四角、`gaps` に隙間。`gaps.sideBottom` は右の列の下の端 − 左の列の下の端で、0 なら高さがそろっている。グループが 3 つ以上あるときに読む。`gaps.scrollRoom` は一覧をスクロールできる量、`row1` はグループの 1 行目の部品の幅と見積もり（部品の並びは、色・名前・空き・HUB・バス／トラム・種類・停留所の数。固定の分は、字の大きさが小のとき 329 UI px。部品の間は、小 8・中 6・大 4）。`rename` は帯の鉛筆、`nameinput` は名前の入力欄で、描かれているほうだけが入る。
 
 ## ウィンドウが開かないとき（`errors` と `parts`）
 

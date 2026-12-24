@@ -22,6 +22,7 @@ local present = require "hummer_bus_hub_planner::/gui/bus_hub_planner/present.lu
 local model = require "hummer_bus_hub_planner::/gui/bus_hub_planner/model.lua"
 local routestore = require "hummer_bus_hub_planner::/gui/bus_hub_planner/routestore.lua"
 local orderstore = require "hummer_bus_hub_planner::/gui/bus_hub_planner/orderstore.lua"
+local namestore = require "hummer_bus_hub_planner::/gui/bus_hub_planner/namestore.lua"
 local weights = require "hummer_bus_hub_planner::/gui/bus_hub_planner/weights.lua"
 local consistMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/consist.lua"
 local planMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/plan.lua"
@@ -787,6 +788,12 @@ snapshotOf = function()
 		orderStore = orderstore.view(m.orderStore), orderRead = m.orderRead == true,
 		-- the last write of it: { what ("open", "build"), ok, put, why }
 		orderWrite = m.orderWrite,
+		-- the names the player gave the groups, kept in the save per line
+		-- (state.nameStore), whether the open could read them, the last write
+		-- { what ("name", "build"), ok, why }, and the bar's field while a
+		-- name is typed (state.nameEdit: model.startNameEdit's)
+		nameStore = namestore.view(m.nameStore), nameRead = m.nameRead == true, nameWrite = m.nameWrite,
+		nameEdit = type(m.nameEdit) == "table" and { group = m.nameEdit.group, text = m.nameEdit.text } or nil,
 		-- how the lines' platforms are picked now (spec 5.8, 11.49: round or
 		-- greedy; the e2e's platformchoice)
 		platformChoice = platformsMod.choice(),
@@ -1350,6 +1357,31 @@ RUN.setcolor = withPlanner(function(m, a)
 	local changed, sent = controls.setColor(m, bridge.env.buildMod(), a.group, { a.r, a.g, a.b })
 	local g = planMod.group(m.state, a.group)
 	return { changed = changed == true, rgb = model.groupRGB(g), sent = sent or 0, disabled = not can or nil }
+end)
+
+-- A group's name as the bar's field gives it on Enter (model.setGroupName,
+-- after a field left open is taken, as any press takes it). Refused while a
+-- build runs, as the pencil is.
+RUN.groupname = withPlanner(function(m, a)
+	local ok, err = needGroup(m, a.group)
+	if not ok then return nil, err end
+	if model.isBusy(m) then return { changed = false, disabled = true } end
+	model.settleName(m)
+	local changed = model.setGroupName(m, a.group, a.name)
+	local g = planMod.group(m.state, a.group)
+	-- (name: what the window shows now; customName nil: its number's)
+	return { changed = changed, name = planMod.groupName(g), customName = g.customName }
+end)
+
+-- The pencil of the bar over the map (on, the lines tab's current group),
+-- and Esc in its field (off: the name stays).
+RUN.groupedit = withPlanner(function(m, a)
+	if a.on == "off" then
+		return { changed = m.nameEdit ~= nil and controls.renameCancelled(m, m.nameEdit.seq) }
+	end
+	local can = controls.canRename(m)
+	return { changed = controls.openRename(m), disabled = not can or nil,
+		nameEdit = m.nameEdit and { group = m.nameEdit.group, text = m.nameEdit.text } or nil }
 end)
 
 -- - and + of a group with no lines (spec 3.6, 11.11): the planned number
@@ -2401,26 +2433,29 @@ end
 -- the two: gaps, diff (a part's UI width less its estimate), fixed,
 -- innerRight, pastInner, lastPastInner, width. The name's estimate is its
 -- text as drawn (section.fit to nameRoom, at section.textWidth); the
--- spacer's what nameRoom leaves of it; the gap after the swatch is GAP and
+-- spacer's what nameRoom leaves of it; the gap after the swatch is row1Gap and
 -- the swatch's right margin (the node's rectangle is read without its
 -- margin [推測]). m: the open planner's model, nodes: ui.nodes().
 function bridge.row1Read(m, nodes, unit, viewport, scale)
 	local out = { group = m.row1Group, tab = m.tab }
-	local p = section.row1Parts()
+	local p = section.row1Parts(m.fontScale)
+	-- the name's text as drawn, at the size it is drawn, and its room
+	local nameRoom = section.nameRoom(m.fontScale)
 	-- the name's width alone guarded: the rectangles below are read without it
 	local nameText
 	for _, g in ipairs(type(m.state) == "table" and m.state.groups or {}) do
 		if g.id == m.row1Group then
 			local okN, w = pcall(function()
-				return section.textWidth(section.fit(g.name, section.FONT.headline, section.nameRoom()), section.FONT.headline)
+				return section.textWidth(section.cardName(planMod.groupName(g), g.customName ~= nil, m.fontScale),
+					section.fonts(m.fontScale).headline)
 			end)
 			if okN then nameText = w else out.nameError = tostring(w) end
 		end
 	end
 	local G = p.gap
-	out.estimate = { inner = section.INNER, nameRoom = section.nameRoom(), fixed = p.fixed, swatchMargin = p.swatchMargin,
+	out.estimate = { inner = section.INNER, nameRoom = nameRoom, fixed = p.fixed, swatchMargin = p.swatchMargin,
 		parts = { swatch = p.swatch, name = nameText, hub = p.hub, mode = p.mode, kind = p.kind, stops = p.stops,
-			spacer = nameText and math.max(0, section.nameRoom() - nameText) or nil },
+			spacer = nameText and math.max(0, nameRoom - nameText) or nil },
 		gaps = { G + p.swatchMargin, G, G, G, G, G } }
 	local refs = nodes and nodes.row1M == m and type(nodes.row1) == "table" and nodes.row1 or nil
 	if not refs then
@@ -2611,6 +2646,10 @@ function bridge.layoutRect()
 	local refs = nodes and nodes.layM == m and nodes.lay or nil
 	if not refs then errors.refs = nodes and "the columns were not drawn for the open planner" or "the window module has no nodes" end
 	local raw, all = {}, {}
+	-- (the bar's pencil and the name's field are there only while they are
+	-- drawn: their absence is no error)
+	local bar = type(m.routeBarDrawn) == "table" and m.routeBarDrawn or {}
+	local absent = { rename = bar.shown ~= true or bar.field ~= nil, nameinput = bar.shown ~= true or bar.field == nil }
 	for _, k in ipairs(bridge.LAYOUT_NAMES) do
 		local r, why = nil, "not read"
 		if k == "window" then
@@ -2627,7 +2666,7 @@ function bridge.layoutRect()
 			-- a tab's part: the shown tab's own ref (ui.lua LAYOUT_REFS)
 			local key = bridge.LAYOUT_TAB_PARTS[k] and (k .. "_" .. tostring(m.tab)) or k
 			if refs then r, why = nodeRect(refs[key]) end
-			if not r and refs then errors[k] = why end
+			if not r and refs and not absent[k] then errors[k] = why end
 		end
 		raw[k] = r
 		if r then all[k] = r end
@@ -2752,7 +2791,9 @@ end
 
 -- the parts layoutrect reads, in ui.lua's LAYOUT_REFS' names, and the window
 bridge.LAYOUT_NAMES = { "window", "body", "left", "topbar", "legend", "bottombar", "side", "tabs", "tab", "scroll", "content",
-	"foot", "head", "cover", "indStops", "indLines" }
+	"foot", "head", "cover", "indStops", "indLines",
+	-- the bar's pencil, and the field while a name is typed: one of the two
+	"rename", "nameinput" }
 -- those with a ref per tab (ui.lua: <name>_stops, <name>_lines)
 bridge.LAYOUT_TAB_PARTS = { tab = true, scroll = true, content = true, foot = true, head = true }
 

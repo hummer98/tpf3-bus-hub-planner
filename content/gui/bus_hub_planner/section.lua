@@ -96,6 +96,10 @@ end
 -- a heading's name is cut to this, so base's heading line beside it (a
 -- 300 wide texture whose shrinking is not known [推測]) keeps some room
 section.HEADING_TEXT = section.INNER - 120
+-- what the build button has for its sentence: as narrow as it gets (CARD
+-- wide, when the whole side scrolls) less its icon, their gap and its
+-- padding, about 48 [推測]
+section.BUILD_LABEL = section.CARD - 48
 -- the space between the parts of a row: 8 between a row's groups (base's
 -- IconAndLabelWidget innerSpacing, the kit's tf3-gap-icon), 4 inside a
 -- button and between the buttons of row 3 (Button::Layout innerSpacing,
@@ -176,6 +180,9 @@ section.ICON = {
 	-- row's own (manager_window.tl rowSelectTerminals, 6501 in 40444, 6527
 	-- in 40460 [ソース])
 	terminal = { "::/gui/line_vehicle_mgmt/icons/indicator_terminal_20.tga", 20 },
+	-- the pencil after the group's name in the bar over the map: base's
+	-- line manager's rowRename (manager_window.tl 6523)
+	rename = { "::/gui/line_vehicle_mgmt/icons/symbol_pencil_20.tga", 20 },
 	-- a stop row's grip (spec 11.26 11a): base's regDragGrip
 	-- (manager_window.tl 6525; drag_vertical_20@2x.tga, 40 px, in
 	-- base/_content.json [ソース])
@@ -532,6 +539,23 @@ function section.fit(s, px, maxPx)
 	return ""
 end
 
+-- name cut with "..." so that the sentence with(name) has it within room
+-- at font size px, or within the sentence with least in the name's place
+-- when that is wider (a sentence too long for the room still shows as much
+-- of the name as least has). A name that fits is whole.
+function section.fitIn(name, px, room, with, least)
+	name = tostring(name or "")
+	local max = math.max(room, section.textWidth(with(least), px))
+	if section.textWidth(with(name), px) <= max then return name end
+	local chars = {}
+	for ch in name:gmatch(UTF8) do chars[#chars + 1] = ch end
+	for n = #chars - 1, 1, -1 do
+		local t = table.concat(chars, "", 1, n) .. "..."
+		if section.textWidth(with(t), px) <= max then return t end
+	end
+	return "..."
+end
+
 -- s broken into lines of at most maxPx at font size px, not cut (cut
 -- names are to be avoided; spec 3.6). A line
 -- breaks at its last space or after its last hyphen when it has one (Latin
@@ -805,7 +829,7 @@ end
 
 -- The fixed parts of a group's first row (spec 11.15): the colour square,
 -- the HUB button, bus / tram, the kinds and the stops button (two-digit
--- count), and the GAP between the row's seven parts (the name and the
+-- count), and the gap between the row's seven parts (the name and the
 -- spacer among them). The name gets what is left (nameRoom).
 -- the most seconds a line's frequency is written with (spec 11.39 6,
 -- BHP_SEC_FREQ "{n} 秒"): math.floor(1 / f) with f from 0.0001 up, so at
@@ -814,31 +838,65 @@ section.FREQ_MAX = "10000"
 
 -- The first row's parts in their order (ui.lua groupCard), by the names
 -- the e2e's layoutrect reads them under (row1, BHP-46)
-section.ROW1_PARTS = { "swatch", "name", "hub", "mode", "kind", "spacer", "stops" }
+-- (the free room right after the name, so the buttons stand at one place in
+-- every section whatever the names' lengths)
+section.ROW1_PARTS = { "swatch", "name", "spacer", "hub", "mode", "kind", "stops" }
 
--- What row1Fixed counts, part by part (UI px): swatch, swatchMargin (the
--- swatch's right margin), hub, mode (two buttons), kind (three), stops
--- (two-digit count), gap (one GAP), gaps (the six), fixed (their sum). The
--- e2e's layoutrect puts them beside the parts it reads (BHP-46).
-function section.row1Parts()
-	local p = { swatch = section.SWATCH, swatchMargin = section.SWATCH_MARGIN, hub = section.HUB_BUTTON[1],
-		mode = 2 * section.segWidth("mode"), kind = 3 * section.segWidth("kind"),
-		stops = buttonWidth({ section.iconWidth("stops"), section.textWidth("99", section.FONT.body),
-			section.iconWidth("open") }),
-		gap = section.GAP, gaps = 6 * section.GAP }
-	p.fixed = p.swatch + p.swatchMargin + p.hub + p.mode + p.kind + p.stops + p.gaps
-	return p
+-- The width of the stops button's number: two digits', also for one digit
+-- (bhp.css.lua's bhp-count-<w>), so the buttons before it stand at one
+-- place in every section. scale: the font setting's name, nil "small".
+function section.countWidth(scale)
+	return section.textWidth("99", section.fonts(scale).body)
+end
+function section.countClass(scale)
+	return "bhp-count, bhp-count-" .. string.format("%d", section.countWidth(scale))
 end
 
-local function row1Fixed()
-	return section.row1Parts().fixed
+-- The gap between the first row's parts: GAP at the small font, less where
+-- the name and the count are drawn larger, so that a number's name of two
+-- digits fits the card whole in every language with the count's two digits
+-- held free. row1Class: the row's class with it (bhp.css.lua); the small
+-- font's is every row's.
+section.ROW1_GAP = { small = section.GAP, medium = 6, large = 4 }
+function section.row1Gap(scale)
+	return section.ROW1_GAP[scale] or section.ROW1_GAP.small
+end
+function section.row1Class(scale)
+	local gap = section.row1Gap(scale)
+	if gap == section.GAP then return "bhp-srow" end
+	return "bhp-srow, bhp-srow-gap-" .. string.format("%d", gap)
+end
+
+-- What the first row's fixed parts take, one by one (UI px): swatch, swatchMargin (the
+-- swatch's right margin), hub, mode (two buttons), kind (three), stops
+-- (two-digit count), gap (row1Gap), gaps (the six), fixed (their sum). The
+-- e2e's layoutrect puts them beside the parts it reads (BHP-46). scale:
+-- the font setting's name (the count and the gaps follow it), nil "small".
+function section.row1Parts(scale)
+	local p = { swatch = section.SWATCH, swatchMargin = section.SWATCH_MARGIN, hub = section.HUB_BUTTON[1],
+		mode = 2 * section.segWidth("mode"), kind = 3 * section.segWidth("kind"),
+		stops = buttonWidth({ section.iconWidth("stops"), section.countWidth(scale),
+			section.iconWidth("open") }),
+		gap = section.row1Gap(scale), gaps = 6 * section.row1Gap(scale) }
+	p.fixed = p.swatch + p.swatchMargin + p.hub + p.mode + p.kind + p.stops + p.gaps
+	return p
 end
 
 -- What a group's name may take in its first row (headline font): it is
 -- cut to this with "..." (section.fit), so the row stays one line
 -- (spec 11.15 (3), (6)).
-function section.nameRoom()
-	return math.max(0, section.INNER - row1Fixed())
+function section.nameRoom(scale)
+	return math.max(0, section.INNER - section.row1Parts(scale).fixed)
+end
+
+-- A group's name as its first row shows it. given: one the player gave,
+-- cut to the row's room at the size it is drawn (scale). A number's name
+-- is measured at the small font whatever the setting, as before there were
+-- others: of one or two digits it fits at every setting (row1Gap); one of
+-- three digits is whole too, a few px past the card at the larger fonts.
+function section.cardName(s, given, scale)
+	if given then return section.fit(s, section.fonts(scale).headline, section.nameRoom(scale)) end
+	return section.fit(s, section.FONT.headline, section.nameRoom())
 end
 
 -- A vehicle row's age (the same value as the Line
@@ -920,7 +978,7 @@ function section.rowWidths(str, scale, ages, opts)
 	local A, B = F.annotation, F.body
 	local tw = section.textWidth
 	local spacer = 0
-	local row1 = row1Fixed() + section.nameRoom()
+	local row1 = section.row1Parts(scale).fixed + section.nameRoom(scale)
 	local vehBtn = buttonWidth({ section.iconWidth("tram"), tw("99×2", B), section.iconWidth("open") })
 	local freq = tw((s("BHP_SEC_FREQ"):gsub("{n}", section.FREQ_MAX)), B)
 	local headway = rowWidth({ section.iconWidth("headway"), freq }, section.GAP_TIGHT)
@@ -1648,7 +1706,8 @@ function section.barWClass(w) return "bhp-barw-" .. string.format("%d", w) end
 section.ROUTE_NAME_GAP = 8
 -- What the name may take: the bar's width barW less the square and its
 -- margin, the gaps, "経路" (routeW, its width at the font drawn), the switch
--- (switchW, both buttons) and the zoom's three small buttons at the right.
+-- (switchW, both buttons), the zoom's three small buttons at the right and
+-- the pencil right after the name.
 -- switchW nil: no "経路" and no switch (routeW too; since spec 11.51 every
 -- group's bar has them, a tram group's too).
 function section.routeNameRoom(barW, routeW, switchW)
@@ -1657,8 +1716,22 @@ function section.routeNameRoom(barW, routeW, switchW)
 	if switchW then w = w - (routeW or 0) - switchW - 2 * gap end
 	-- the spacer and the zoom: three small buttons, a gap before each
 	w = w - 3 * (section.SMALL + gap) - gap
+	-- the pencil after the name
+	w = w - gap - section.SMALL
 	return math.max(0, w)
 end
+-- The field that takes the place of the name and its pencil while the name
+-- is typed: as wide as NAME_FIELD, or what the two may take (room:
+-- routeNameRoom's) when that is less, down to a whole NAME_FIELD_STEP (the
+-- CSS has a class per step).
+section.NAME_FIELD = 220
+section.NAME_FIELD_STEP = 4
+function section.nameFieldWidth(room)
+	local step = section.NAME_FIELD_STEP
+	local w = math.min(section.NAME_FIELD, (room or 0) + section.GAP_TIGHT + section.SMALL)
+	return math.floor(w / step) * step
+end
+function section.nameFieldClass(w) return "bhp-namefield-" .. string.format("%d", w) end
 -- The width of the switch's two buttons at a font of px with the words
 -- given (the drawn language's): each the wider of its least (segWordStyle's
 -- minSize for the language drawn, T, and its padding: what the button's

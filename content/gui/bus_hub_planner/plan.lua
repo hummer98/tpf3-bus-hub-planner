@@ -135,6 +135,15 @@ function plan.group(state, id)
 	return nil
 end
 
+-- The name of a group as the player sees it and as its new lines get it:
+-- the one the player gave it (customName, namestore.lua), else its number's
+-- (name: "Group n", or "#n" till the window names it). The one place that
+-- chooses, so no text shows the number of a named group.
+function plan.groupName(g)
+	if type(g) ~= "table" then return nil end
+	return g.customName or g.name
+end
+
 -- The stop of the plan that is the hub: the stop chosen as the hub, or
 -- the plan's stop at a station hub's station group (a terminal is a stop
 -- of the plan since 2026-11-30: all alike but the hub,
@@ -1562,6 +1571,16 @@ function plan.setColor(state, gid, rgb, index, ingame)
 	g.gameColor = { rgb[1], rgb[2], rgb[3] }
 	if index ~= nil then g.color = index end
 	if ingame and type(g.origin) == "table" then g.origin.color = { rgb[1], rgb[2], rgb[3] } end
+	return true
+end
+
+-- Gives group gid the player's name (nil: its number's again). No part of
+-- the signature, as its colour: the status stays as it was. Returns
+-- whether the group is there.
+function plan.setGroupName(state, gid, name)
+	local g = plan.group(state, gid)
+	if not g then return false end
+	g.customName = name
 	return true
 end
 

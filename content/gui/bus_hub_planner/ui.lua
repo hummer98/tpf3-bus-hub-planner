@@ -83,6 +83,8 @@ local function build()
 	local proto = require "hummer_bus_hub_planner::/gui/bus_hub_planner/e2e_proto.lua"
 	-- the measures and icons of a group's section
 	local section = require "hummer_bus_hub_planner::/gui/bus_hub_planner/section.lua"
+	-- the longest name a group's field takes
+	local namestore = require "hummer_bus_hub_planner::/gui/bus_hub_planner/namestore.lua"
 	local replaceDialog = require "hummer_bus_hub_planner::/gui/bus_hub_planner/replace_dialog.lua"
 	-- base's "Select Terminals" from a built group's stop row (spec 11.47
 	-- stage 2)
@@ -506,7 +508,10 @@ local function build()
 	-- not on record [推測]. bridge.layoutRect picks the shown tab's.
 	-- cover: the coverage row over the tabs' row and the two tab indicators
 	-- it must not overlap (spec 11.14)
-	local LAYOUT_REFS = { "body", "left", "topbar", "legend", "bottombar", "side", "tabs", "cover", "indStops", "indLines" }
+	local LAYOUT_REFS = { "body", "left", "topbar", "legend", "bottombar", "side", "tabs", "cover", "indStops", "indLines",
+		-- the pencil after the group's name in the bar over the map and the
+		-- field that takes their place (one of the two is drawn)
+		"rename", "nameinput" }
 	for _, t in ipairs({ "stops", "lines" }) do
 		for _, k in ipairs({ "tab", "scroll", "content", "foot", "head" }) do LAYOUT_REFS[#LAYOUT_REFS + 1] = k .. "_" .. t end
 	end
@@ -4875,10 +4880,12 @@ local function build()
 		if rowRefs then m.row1Group = g.id end
 		local function R(k) return rowRefs and rowRefs[k] or nil end
 
-		-- 1. colour, name, HUB, bus or tram, the kind, and the stops at the
-		-- right end (spec 11.15, the mock's plan B: no heading row; the
-		-- state is the frame's colour, its sentence the name's tooltip)
-		local stopsButton = partsButton("stops", { icon("stops"), text(tostring(n), "bhp-text, " .. B .. ORANGE("stops")),
+		-- 1. colour, name, then at the right end HUB, bus or tram, the kind
+		-- and the stops, at one place in every section (spec 11.15, the
+		-- mock's plan B: no heading row; the state is the frame's colour, its
+		-- sentence the name's tooltip)
+		local stopsButton = partsButton("stops", { icon("stops"),
+			text(tostring(n), "bhp-text, " .. section.countClass(m.fontScale) .. ", " .. B .. ORANGE("stops")),
 			icon(m.openStops[g.id] and "close" or "open") }, function()
 			if controls.toggleStops(m, g.id) then refresh() end
 		end, { tooltip = T(m.openStops[g.id] and "BHP_SEC_TIP_STOPS_CLOSE" or "BHP_SEC_TIP_STOPS_OPEN"), ref = R("stops") })
@@ -4915,10 +4922,11 @@ local function build()
 		end
 		local r1 = {
 			swatch(),
-			tipText(section.fit(g.name, section.FONT.headline, section.nameRoom()), "bhp-text, bhp-name, " .. HEAD,
-				-- a new or changed group's state, then its lines' names in the
-				-- game; a built group's names alone (spec 11.39 9, 2026-12-12)
+			tipText(section.cardName(planMod.groupName(g), g.customName ~= nil, m.fontScale), "bhp-text, bhp-name, " .. HEAD,
+				-- a cut name whole, a new or changed group's state, then its
+				-- lines' names in the game; a built group's names alone (spec 11.39 9, 2026-12-12)
 				model.nameTip(m, g), R("name")),
+			spacer(R("spacer")),
 			-- stops at the hub or not:
 			-- the map's HUB tag as a small Button,
 			-- bright while the lines stop at the hub, in base's disabled grey while
@@ -4944,10 +4952,9 @@ local function build()
 			segment("kind", g.kind, function(v) if controls.setKind(m, g.id, v) then refresh() end end,
 				nil, nil, orange.kind, R("kind"), model.kindRefused(m, g),
 				blockedOut, pressOut, { value = "loop", fn = kindHoverFn }),
-			spacer(R("spacer")),
 			stopsButton,
 		}
-		children[#children + 1] = srow(r1, nil, nil, nil, R("row1"))
+		children[#children + 1] = srow(r1, section.row1Class(m.fontScale), nil, nil, R("row1"))
 		-- 2. the vehicles (spec 3.6, 11.11: the information right, the
 		-- buttons left). A group with no lines: the planned number with
 		-- - and + (no frequency: spec 11.39, no preview of it is needed).
@@ -5195,7 +5202,7 @@ local function build()
 		m.frameDrawn[g.id] = frame
 		local ref = lay and lay.cards and lay.cards[i] or nil
 		if ref then m.cardRefIndex[g.id] = i end
-		return sectionOf(g.name, children, { current = current, group = g.id, frame = frame, onPick = function()
+		return sectionOf(planMod.groupName(g), children, { current = current, group = g.id, frame = frame, onPick = function()
 			if controls.setCurrent(m, g.id) then refresh() end
 		end }, nil, ref)
 	end
@@ -5526,10 +5533,10 @@ local function build()
 		m.relayDrawn = relay
 		-- the loops left out for want of stops (spec 11.38 2, BHP-81): the
 		-- first one's name and reason instead of "変更はありません", every
-		-- one's in the tooltip. The name is not cut (cut names are to be
-		-- avoided, spec 3.4 4): the sentence is short so that 「グループ 12」 fits
-		-- at the large font, also CARD wide (bhp-wide-in; tests/run_game.lua checks
-		-- the sum)
+		-- one's in the tooltip. A number's name is not cut (cut names are to
+		-- be avoided, spec 3.4 4; one the player gave is, model.groupSentence):
+		-- the sentence is short so that 「グループ 12」 fits at the large font,
+		-- also CARD wide (bhp-wide-in; tests/run_game.lua checks the sum)
 		local inScroll = sideScrolls(m, #rows, 2)
 		local needLabel, needTip = model.needStops(m)
 		-- the tram groups on 標準 left out (spec 4.5, 6.2, 11.51: a leg
@@ -5659,6 +5666,47 @@ local function build()
 	local function barWidth(m)
 		return type(m.resize) == "table" and m.resize.layout and m.resize.layout.underW or geometry.BASE_WIDTH
 	end
+	-- The field a group's name is typed in (model.startNameEdit): base's
+	-- TextInputField as its FocusTextInputField sets it up (gui_react_util
+	-- .tl 407-430, marked deprecated, so not called): focused when it
+	-- appears, the text taken on Enter and when the focus goes, no clear
+	-- button. A recipe of its own, so it has its node and its focus()
+	-- once. q.edit: the opening (m.nameEdit's): its value stays the text it
+	-- opened with, so a draw while the player types gives the field nothing
+	-- new to show. The calls name the opening by its seq: one that comes
+	-- after it ended does nothing but draw the bar again.
+	local NameField = react.RegisterRecipe("BhpNameField", function(q)
+		local ref = canRef and react.useNodeRef() or nil
+		if react.onMount then
+			react.onMount(guard.wrap("mount BhpNameField", function()
+				local node = ref and ref:get() or nil
+				if node then node:focus() end
+			end))
+		end
+		local ok, out = guard.call("render BhpNameField", function()
+			local m, seq = q.m, q.edit.seq
+			-- (in a layout: a recipe's root must be one, BHP-1)
+			return hbox({ withRef(ref, builtin.TextInputField, {
+				meta = { class = B .. ", no-clear-button, " .. section.nameFieldClass(q.width) },
+				value = q.edit.start,
+				onTyping = guard.wrap("type group name", function(s) controls.renameTyped(m, seq, s) end),
+				onValueChange = guard.wrap("name group", function(s)
+					controls.renameDone(m, seq, s)
+					q.refresh()
+				end),
+				onCancel = guard.wrap("cancel group name", function()
+					controls.renameCancelled(m, seq)
+					q.refresh()
+				end),
+				acceptOnFocusLoss = true,
+				deselectOnFocusLost = false,
+				maxLength = namestore.MAX,
+			}) })
+		end)
+		if not ok then return errorView(out) end
+		return out
+	end)
+
 	-- the lines tab's route bar (spec 3.9, 11.36): where the stops tab has
 	-- the ranges, the current group's colour square and name, then "経路"
 	-- and the switch "標準｜カスタム" (a tram group's too, spec 3.9 11.51: its
@@ -5666,8 +5714,9 @@ local function build()
 	-- BHP-61's grey button that does nothing). The square
 	-- is a value, not the card's chooser (no border or
 	-- ground). The name is never cut: past what the bar leaves it, it
-	-- wraps (section.routeNameRoom). While a build runs the switch is
-	-- greyed and does nothing (spec 3.9; model.setRoute refuses it too).
+	-- wraps (section.routeNameRoom). Right after it a pencil, whose press
+	-- puts a field in the two's place (rb.nameEdit, NameField). While a
+	-- build runs the switch is greyed and does nothing (spec 3.9; model.setRoute refuses it too).
 	-- rb: controls.routeBar(m). nil when nothing is shown.
 	local function routeBar(m, rb, refresh)
 		if not rb.shown then return nil end
@@ -5678,17 +5727,28 @@ local function build()
 		local switchW = rb.switch and section.routeSwitchWidth({ T("BHP_ROUTE_VANILLA"), T("BHP_ROUTE_BHP") }, F.body, T)
 			or nil
 		local room = section.routeNameRoom(barWidth(m), section.textWidth(routeWord, F.annotation), switchW)
-		local lines = section.wrapLines(tostring(g.name or ""), F.annotation, room)
+		local whole = tostring(planMod.groupName(g) or "")
+		local lines = section.wrapLines(whole, F.annotation, room)
 		local nameNode
-		if #lines > 1 then
+		if rb.nameEdit then
+			local width = section.nameFieldWidth(room)
+			-- (keyed by the opening: another group's field is another node,
+			-- with its own text and focus)
+			nameNode = withRef(layRef("nameinput"), builtin.Component, { meta = { class = "bhp-route-name",
+				localKey = "bhpName_" .. tostring(rb.nameEdit.seq) },
+				layout = hbox({ NameField{ m = m, edit = rb.nameEdit, width = width, refresh = refresh } }) })
+			m.routeBarDrawn.field = { width = width }
+		else
 			local views = {}
 			for i, l in ipairs(lines) do views[i] = text(l, "bhp-text, bhp-route-text, " .. A) end
-			nameNode = col(views, "bhp-route-name")
-		else
-			nameNode = builtin.Component{ meta = { class = "bhp-route-name" },
-				layout = hbox({ text(lines[1], "bhp-text, bhp-route-text, " .. A) }) }
+			nameNode = builtin.Component{ meta = { class = "bhp-route-name" }, layout = hbox({
+				col(views, "bhp-route-words"),
+				smallButton("rename group", "rename", "...", function()
+					if controls.openRename(m) then refresh() end
+				end, { tooltip = T("Rename"), enabled = controls.canRename(m), ref = layRef("rename") }),
+			}) }
 		end
-		m.routeBarDrawn.name = { text = tostring(g.name or ""), lines = #lines, room = room, fontPx = F.annotation }
+		m.routeBarDrawn.name = { text = whole, lines = #lines, room = room, fontPx = F.annotation }
 		-- the colour square in the section swatch's colour (spec 3.9 "操作中
 		-- のグループの色見本" = the section's, 11.18; BHP-74): while the
 		-- section draws base's chooser in the group's own colour, the
@@ -6052,6 +6112,13 @@ local function build()
 		bridge.host(react, function() return p.gameCtx end)
 		react.onUnmount(guard.wrap("unmount BhpPlanner", function()
 			bridge.clearPlanner(cur:get() and cur:get().serial)
+			-- a name being typed is taken when the window goes by another way
+			-- than its close button (in a join: it is written to the save)
+			local gone = cur:get() and cur:get().m
+			if gone and gone.nameEdit then
+				pcall(react.enqueueJoin, guard.wrap("name BhpPlanner closed", function() model.settleName(gone) end),
+					"BhpPlanner:name")
+			end
 			-- a last poll, past the once-per-frame check: answers a close and
 			-- writes that the window is gone (no host may be left to do it)
 			pcall(react.enqueueJoin, guard.wrap("poll bridge closed", function() bridge.poll(nil, true) end),
@@ -6285,6 +6352,10 @@ local function build()
 		local ok, err = xpcall(function()
 			local windows = gameCtx.windowContainer:get():getApi()
 			diag.mark("open: window api")
+			-- a name being typed in the window this one replaces is taken,
+			-- before this open reads the names
+			local old = current and type(current.opened) == "table" and current.opened.m or nil
+			if old then guard.call("open: name of before", model.settleName, old) end
 			-- a window replaced by this open is not closed through its
 			-- onClose: the e2e's BHP-33 switches end with it here too
 			controls.resetFillProbe()
@@ -6298,6 +6369,10 @@ local function build()
 			local entry
 			local function onClose()
 				pcall(trace.add, "window.close", { town = town })
+				-- the name being typed is taken, as when the focus goes
+				if entry and type(entry.opened) == "table" and entry.opened.m then
+					guard.call("close: name", model.settleName, entry.opened.m)
+				end
 				-- the row a window's button marked goes with the planner
 				if entry and type(entry.opened) == "table" then controls.clearMark(entry.opened.m, "close") end
 				clearZone()

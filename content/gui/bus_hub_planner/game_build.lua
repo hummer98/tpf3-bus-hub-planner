@@ -3360,7 +3360,7 @@ function build.run(ctx, done)
 						return n
 					end
 					if old and read.exists(old) and read.comp(old, "LINE") then
-						ctx.progress("BHP_PROGRESS_LINE", { name = g.name })
+						ctx.progress("BHP_PROGRESS_LINE", { name = planMod.groupName(g) }, g)
 						-- (keepPlatforms: a cut group's rewrite keeps every
 						-- stop's platform, spec 4.5, 11.50)
 						local data, placedWp, wpInfo = build.makeLine(seq, old, planMod.mode(g), read.comp(old, "LINE"), nil,
@@ -3400,7 +3400,7 @@ function build.run(ctx, done)
 							nextSub()
 						end, { what = "lineUpdate", line = old, group = g.id, k = k })
 					else
-						ctx.progress("BHP_PROGRESS_LINE", { name = g.name })
+						ctx.progress("BHP_PROGRESS_LINE", { name = planMod.groupName(g) }, g)
 						-- the second line of a loop both ways: the first line's
 						-- waypoints on the lanes the other way (spec 11.28; a
 						-- Vanilla group's only: makeLine takes no mirror for a
@@ -3601,13 +3601,13 @@ function build.run(ctx, done)
 							result.noWire = result.noWire or {}
 							if not result.noWire[g.id] then
 								result.noWire[g.id] = true
-								result.noWire[#result.noWire + 1] = g.name
+								result.noWire[#result.noWire + 1] = planMod.groupName(g)
 							end
 							-- told by its own sentence (BHP_WHY_NOWIRE), not counted with
 							-- the trams a missing depot left unbought
 							return nextSub()
 						end
-						ctx.progress(kind == "tram" and "BHP_PROGRESS_TRAM" or "BHP_PROGRESS_BUS", { name = g.name })
+						ctx.progress(kind == "tram" and "BHP_PROGRESS_TRAM" or "BHP_PROGRESS_BUS", { name = planMod.groupName(g) }, g)
 						-- spread the vehicles over the line
 						local startStop = math.floor(n * seqLen / math.max(want, 1))
 						-- a group that does not stop at the hub: at its first stop

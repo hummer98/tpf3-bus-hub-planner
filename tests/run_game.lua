@@ -4440,6 +4440,10 @@ local function newReact()
 	react.onStepTimer = function(fn) hooks.steps[#hooks.steps + 1] = fn end
 	react.enqueueJoin = function(fn) joins[#joins + 1] = fn end
 	react.onUnmount = function(fn) hooks.unmount[#hooks.unmount + 1] = fn end
+	react.onMount = function(fn)
+		hooks.mount = hooks.mount or {}
+		hooks.mount[#hooks.mount + 1] = fn
+	end
 	react.setClipContent = function() end
 	react.setMouseTransparent = function() end
 	react.setStyleClasses = function(c) if hooks then hooks.styleClasses = c end end
@@ -4461,6 +4465,7 @@ local fakeRect = function() return nil end
 local ensured = {}
 local function fakeNode(widget, params)
 	local node = { widget = widget, params = params }
+	function node.focus(self) self.focused = (self.focused or 0) + 1 end
 	function node.ensureVisible(self) ensured[#ensured + 1] = self end
 	function node.getPosition(_, gx, gy)
 		local r = fakeRect(widget, params)
@@ -9298,10 +9303,10 @@ test("section: the rows are built of the parts section.rowWidths counts", functi
 		end
 		return table.concat(out, ",")
 	end
-	-- spec 11.15 (plan B): swatch, name, the HUB button (stops at the
-	-- hub or not), bus / tram, the kinds, spacer, the stops button at the
+	-- spec 11.15 (plan B), 11.79: swatch, name, spacer, the HUB button (stops
+	-- at the hub or not), bus / tram, the kinds, the stops button at the
 	-- right end; no heading row and no state word
-	eq(shape(rows[1]), "bhp-swatch,TextView,Button,ToggleButtonGroup,ToggleButtonGroup,bhp-spacer,Button")
+	eq(shape(rows[1]), "bhp-swatch,TextView,bhp-spacer,Button,ToggleButtonGroup,ToggleButtonGroup,Button")
 	-- a row per line (both ways: two, each led by its direction's icon,
 	-- spec 11.39): the direction, vehicles, 1 編成増やす, 入れ替え, the Line
 	-- Manager, spacer, then the values: the frequency and occupancy when
@@ -10518,6 +10523,27 @@ test("spec 11.72 U2: grey lines and their reasons (busy, protected, bus and tram
 		-- an enabled send says where it goes: the line and its vehicles now
 		eq(by.sendLast.tip, "BHP_VMENU_TIP_SEND")
 	end)
+end)
+
+test("spec 11.79 U7: the vehicle menu's 送る has a long name cut to 240, its tooltip whole", function()
+	local keep = _
+	_ = function(k)
+		if k == "BHP_VMENU_SEND_CURRENT" or k == "BHP_VMENU_SEND_LAST" then return "S:{group}" end
+		return k == "BHP_VMENU_TIP_SEND" and "{line}" or k
+	end
+	local ok, err = pcall(inScene, {}, function(s, m)
+		local long = string.rep("あ", 50)
+		s.B.customName, s.C.customName = long, "Bay"
+		s.press(82)
+		local by = s.items()
+		local name = by.sendCurrent.text:match("^S:(.*)$")
+		truthy(name:find("^あ.*%.%.%.$"), by.sendCurrent.text)
+		truthy(section.textWidth(name, section.fonts(m.fontScale).body) <= 240, by.sendCurrent.text)
+		eq(by.sendCurrent.tip, long)
+		eq(by.sendLast.text, "S:Bay")
+	end)
+	_ = keep
+	if not ok then error(err, 0) end
 end)
 
 test("spec 11.72 U2: the catenary: a tram that needs it is greyed for a line model.noWireOf counts streets on; a changed group's drawn way is read, a built marked one's game way", function()
@@ -12066,7 +12092,7 @@ test("section: bus / tram and the three kinds are Segmented Controls of the grou
 		if k.widget == "ToggleButtonGroup" then row2[#row2 + 1] = k end
 	end
 	eq(#row2, 2)
-	eq(rowKids(cardRows(sec)[1])[4], row2[1], "bus / tram right of the HUB button")
+	eq(rowKids(cardRows(sec)[1])[5], row2[1], "bus / tram right of the HUB button")
 	eq(row2[1].widget, "ToggleButtonGroup")
 	eq(row2[2].widget, "ToggleButtonGroup")
 	truthy(row2[1].params.meta.class:find("bhp-seg-mode", 1, true))
@@ -13388,6 +13414,9 @@ test("spec 11.15: a group's section has no heading; its frame class by its state
 	reset()
 	local ui = require(P .. "ui.lua").get()
 	local m, opened, ids = threeStates(ui)
+	-- (a name as short as the game's: the key in its place would be cut,
+	-- and a cut name is in the tooltip whole, spec 11.79)
+	for _, g in ipairs(m.state.groups) do g.name = "Group " .. (g.id + 1) end
 	for _, cur in ipairs({ "built", "changed", "new" }) do
 		-- the current group on each in turn: the ground and the frame together
 		m.state.current = ids[cur]
@@ -21015,6 +21044,14 @@ do
 			eq(m.lastBuy.items[1].why, "nowire")
 			eq(m.lastBuy.wire.failed, 1)
 			truthy(m.message:find("BHP_WHY_NOWIRE", 1, true), m.message)
+			-- the sentence has the name the player gave (spec 11.79)
+			choose(true)
+			g.customName = "Named"
+			_ = function(k) return k == "BHP_WHY_NOWIRE" and "W:{group}" or k end
+			truthy(model.addConsist(m, fake, 0, 1, function() end))
+			_ = function(k) return k end
+			g.customName = nil
+			truthy(m.message:find("W:Named", 1, true), m.message)
 			truthy(m.trackRun.failedBy[require(P .. "track.lua").pairKey(1, 2)], "kept for the red and the row")
 			eq(model.running, false)
 			-- a leg of the line with no TRAM way found (its streets not
@@ -39250,7 +39287,7 @@ test("section.row1Parts: the first row's reckoning part by part; nameRoom is INN
 	eq(p.kind, 3 * section.segWidth("kind"))
 	eq(section.nameRoom(), section.INNER - p.fixed)
 	eq(section.rowWidths({}).row1, section.INNER)
-	eq(table.concat(section.ROW1_PARTS, ","), "swatch,name,hub,mode,kind,spacer,stops")
+	eq(table.concat(section.ROW1_PARTS, ","), "swatch,name,spacer,hub,mode,kind,stops")
 	-- the number docs/e2e.md names (BHP-46: the e2e read some 36 more)
 	eq(p.fixed, 329)
 end)
@@ -39512,11 +39549,14 @@ test("layoutrect: the columns measured on the shown tab, read with no request (t
 		-- laid out: the row 6 UI px past the row under it, the switch and
 		-- the kinds wider than reckoned
 		local rowRects = { row1 = { 1440, 400, 2352, 440 }, row2 = { 1440, 444, 2340, 480 },
-			swatch = { 1440, 408, 1468, 436 }, name = { 1496, 404, 1700, 436 }, hub = { 1716, 404, 1776, 440 },
-			mode = { 1792, 400, 1936, 440 }, kind = { 1952, 400, 2168, 440 }, spacer = { 2184, 400, 2184, 440 },
+			swatch = { 1440, 408, 1468, 436 }, name = { 1496, 404, 1700, 436 }, hub = { 1732, 404, 1792, 440 },
+			spacer = { 1716, 400, 1716, 440 }, mode = { 1808, 400, 1952, 440 }, kind = { 1968, 400, 2184, 440 },
 			stops = { 2200, 400, 2352, 440 } }
 		local byParams = {}
 		for k, rc in pairs(rowRects) do byParams[rowNodes[k]:get().params] = rc end
+		-- the pencil of the bar over the map (spec 11.79), and the name's
+		-- field not drawn: no error of it
+		byParams[ui.nodes().lay.rename:get().params] = { 200, 160, 248, 208 }
 		local keepRect = fakeRect
 		fakeRect = function(widget, params)
 			if byParams[params] then return byParams[params] end
@@ -39526,7 +39566,7 @@ test("layoutrect: the columns measured on the shown tab, read with no request (t
 			r = assert(call(ext, "layoutrect", {}))
 			local q = r.row1
 			eq(q.errors, nil)
-			eq(q.rects.mode.x0, 1792)
+			eq(q.rects.mode.x0, 1808)
 			eq(q.ui.mode.w, 72)
 			eq(q.ui.swatch.w, 14)
 			eq(q.diff.mode, 72 - est.mode)
@@ -39537,7 +39577,7 @@ test("layoutrect: the columns measured on the shown tab, read with no request (t
 			eq(q.gaps[1].to, "name")
 			eq(q.gaps[1].ui, 14)
 			eq(q.gaps[1].diff, 14 - section.GAP - section.SWATCH_MARGIN)
-			eq(q.gaps[5].from, "kind")
+			eq(q.gaps[5].from, "mode")
 			eq(q.gaps[5].px, 16)
 			eq(q.fixed.px, 912 - 204)
 			eq(q.fixed.ui, 354)
@@ -39549,6 +39589,8 @@ test("layoutrect: the columns measured on the shown tab, read with no request (t
 			eq(q.width.inner.ui, 450)
 			eq(q.width.innerEst, section.INNER)
 			eq(r.errors, nil)
+			eq(r.ui.rename.w, 24)
+			eq(r.rects.nameinput, nil)
 			-- a failure in the row's read leaves the rest of layoutrect
 			local keepRead = bridge.row1Read
 			bridge.row1Read = function() error("boom", 0) end
@@ -39617,7 +39659,8 @@ test("layoutrect: the columns measured on the shown tab, read with no request (t
 			-- row and five a leg (2026-12-12: every row measured); and the
 			-- one ref of the row a window's button marked
 			eq(section.REC_REF_ROWS, 6)
-			eq(n1, 17 + 3 + 40 + 9 + 4 + 4 * section.REC_REF_LEGS + section.REC_REF_LEGS
+			-- (19: with the bar's pencil and the name's field, spec 11.79)
+			eq(n1, 19 + 3 + 40 + 9 + 4 + 4 * section.REC_REF_LEGS + section.REC_REF_LEGS
 				+ (section.REC_REF_ROWS - 1) * (1 + 5 * section.REC_REF_LEGS) + 1,
 				"the columns' refs (a tab's five parts per tab), the sections', row1's and the field's")
 			m.tab = "lines"
@@ -40812,6 +40855,7 @@ end)
 		g.veh = 1
 		m.consists.tram = { list = { { key = "90", models = { 90 }, label = "Elec", needsWire = true } }, chosen = "90", why = "user" }
 		buys = {}
+		g.customName = "Named"
 		local result
 		build.run({ state = m.state, hubPos = model.hub(m), consistFor = function(kind) return model.chosen(m, kind) end,
 			wireBlock = function() return true end,
@@ -40820,7 +40864,7 @@ end)
 		result = assert(result)
 		eq(#buys, 0)
 		eq(result.missingTrams, 0, "not counted with the trams a missing depot left")
-		eq(result.noWire[1], g.name)
+		eq(result.noWire[1], "Named", "the name the player gave (spec 11.79)")
 		eq(result.noWire[g.id], true)
 		truthy(#g.lines > 0, "the lines are made")
 		-- model.wireBlock: a consist that needs it and a year without catenary,
@@ -48666,6 +48710,8 @@ test("spec 11.51 ui: the route bar: Vanilla hides the weight rows, BHP shows thr
 		local opened = ui.prepare(42)
 		local m = assert(opened.m)
 		local g = assert(planMod.group(m.state, m.state.current), "no current group")
+		-- (a name as short as the game's: the key in its place would wrap)
+		g.name = "Group 1"
 		eq(planMod.mode(g), "bus", "the town's first group is a bus one: the test does not test it")
 		-- the stops tab: the ranges, no route bar
 		local tree, top, over = draw(ui, opened)
@@ -48966,6 +49012,7 @@ test("spec 11.36 ui: state.routeBar reads shown, rowsShown, group, enabled and t
 		local opened = ui.prepare(42)
 		local m = assert(opened.m)
 		local g = planMod.group(m.state, m.state.current)
+		g.name = "Group 1"
 		m.tab = "lines"
 		truthy(controls.setRoute(m, g.id, "mode", "bhp"))
 		truthy(controls.setRoute(m, g.id, "hub", 0))
@@ -49103,6 +49150,7 @@ test("spec 11.36 ui: the route bar's name is never cut: it wraps past the bar's 
 		local opened = ui.prepare(42)
 		local m = assert(opened.m)
 		local g = planMod.group(m.state, m.state.current)
+		g.name = "Group 1"
 		m.tab = "lines"
 		draw(ui, opened)
 		eq(m.routeBarDrawn.name.lines, 1, "a short name on one line")
@@ -71131,6 +71179,995 @@ test("stops in the game: the button, the legend's row and the labels fit in ever
 	end
 	table.sort(bad)
 	eq(table.concat(bad, "; "), "")
+end)
+end)()
+
+------------------------------------------------------------------------
+-- spec 11.79: the names the player gives to groups
+------------------------------------------------------------------------
+;(function()
+local okN, namestore = pcall(require, P .. "namestore.lua")
+if not okN then namestore = { KEY = "hummer_bus_hub_planner.names" } end
+local NKEY = namestore.KEY
+local OKEY = require(P .. "orderstore.lua").KEY
+local EXTRA = {
+	{ entity = 310, x = 480, y = 500 }, { entity = 311, x = 700, y = 500 }, { entity = 312, x = 700, y = 700 },
+	{ entity = 330, x = 300, y = 300 }, { entity = 331, x = 300, y = 600 },
+	{ entity = 332, x = 600, y = 300 }, { entity = 333, x = 600, y = 600 },
+}
+local BUS = { bus = 1, tram = 0, other = 0 }
+local W51 = string.rep("あ", 51)
+local W50 = string.rep("あ", 50)
+
+-- fn run in English with the lines named by the commands as the game does;
+-- fn gets the names set by makeEntitySetNameCmd ({ entity, name }) and the
+-- warns ({ key })
+local function game(fn, lang)
+	reset()
+	local keepSend, keepCmd, keepLog = api.cmd.sendCommand, api.cmd.makeEntitySetNameCmd, fakeRead.log
+	local renamed, warned = {}, {}
+	fakeRead.log = function(key, msg, level) if level == "warn" then warned[#warned + 1] = key end end
+	api.cmd.makeEntitySetNameCmd = function(entity, name) return { kind = "name", entity = entity, name = name } end
+	api.cmd.sendCommand = function(cmd, cb)
+		return keepSend(cmd, function(res, ok, entities)
+			if cmd.kind == "create" then
+				fakeLineNames[nextEntity] = cmd.name
+				alive[nextEntity] = true
+			elseif cmd.kind == "name" then
+				fakeLineNames[cmd.entity] = cmd.name
+				renamed[#renamed + 1] = cmd
+			end
+			return cb(res, ok, entities)
+		end)
+	end
+	local ok, err = pcall(langStrings, lang or "en", function() fn(renamed, warned) end)
+	api.cmd.sendCommand, api.cmd.makeEntitySetNameCmd, fakeRead.log = keepSend, keepCmd, keepLog
+	fakeLineNames = {}
+	if not ok then error(err, 0) end
+end
+local function count(list, key)
+	local n = 0
+	for _, k in ipairs(list) do if k == key then n = n + 1 end end
+	return n
+end
+local function openWith(lines)
+	local m
+	for l in pairs(lines) do alive[l] = true end
+	withLines(lines, function() m = assert(model.open(42)) end, EXTRA)
+	m.tab = "lines"
+	return m
+end
+local function groupOf(m, line)
+	for _, g in ipairs(m.state.groups) do
+		for _, l in ipairs(g.lines or {}) do if l == line then return g end end
+	end
+	return nil
+end
+local function shown(g) return planMod.groupName(g) end
+local function rows() return saveData[NKEY] and saveData[NKEY].lines or {} end
+local function build1(m) model.build(m, build, function() end); eq(m.busy, false) end
+local function classOf(n)
+	return type(n) == "table" and type(n.params) == "table" and type(n.params.meta) == "table"
+		and tostring(n.params.meta.class or "") or ""
+end
+local function byClass(tree, cls)
+	return find(tree, function(n) return (" " .. classOf(n):gsub(",", " ") .. " "):find(" " .. cls .. " ", 1, true) ~= nil end)
+end
+-- an open planner on the lines tab, drawn; draw() draws it again
+local function drawn(fn)
+	bridge.reset()
+	withMounted(function()
+		local ui = require(P .. "ui.lua").get()
+		local opened = ui.prepare(42)
+		local m = inGame(assert(opened.m))
+		m.tab = "lines"
+		local function draw() return react.render(ui.Planner{ town = 42, opened = opened }) end
+		fn(m, draw, ui, opened)
+	end)
+end
+local function field(tree) return recipes(tree, "BhpNameField")[1] end
+local function input(tree) return widgets(tree, "TextInputField")[1] end
+local function pencil(tree)
+	return find(tree, function(n)
+		return n.widget == "Button" and n.params and type(n.params.meta) == "table" and n.params.meta.tooltip == "Rename"
+	end)[1]
+end
+
+test("spec 11.79 U1: namestore: what is written is read back; another v, nil, empty, junk, a part read, unread and unwritten; the lines gone swept", function()
+	game(function(_, warned)
+		alive[701], alive[702], alive[703], alive[704], alive[705] = true, true, true, true, true
+		local names = { [701] = "中央環状線", [702] = "50% off %d", [703] = "{n} {group}", [704] = 'a "b" \\ c', [705] = W50 }
+		for id, name in pairs(names) do assert(namestore.write({ { lines = { id }, name = name } }, "name")) end
+		eq(saveData[NKEY].v, "1")
+		local nst, ok = namestore.load()
+		eq(ok, true)
+		for id, name in pairs(names) do
+			eq(rows()[tostring(id)], name)
+			eq(namestore.nameFor(nst, { id }), name)
+		end
+		eq(namestore.nameFor(nst, { 9, 702, 701 }), names[702], "the first found, in the order given")
+		eq(namestore.nameFor(nst, nil), nil)
+		eq(namestore.nameFor(nil, { 701 }), nil)
+		eq(#warned, 0)
+		-- the line gone: its row goes at the open, and from the save at the next write
+		alive[701] = nil
+		nst = namestore.load()
+		eq(nst.lines["701"], nil)
+		assert(namestore.write({}, "build"))
+		eq(rows()["701"], nil)
+		-- nothing changed: nothing written
+		local before = saveData[NKEY]
+		assert(namestore.write({ { lines = { 702 }, name = names[702] } }, "name"))
+		truthy(saveData[NKEY] == before)
+		-- what is no store
+		local st, why, dropped = namestore.fromSave(nil)
+		eq(next(st.lines), nil); eq(why, nil); eq(dropped, 0)
+		st, why = namestore.fromSave({})
+		eq(why, nil, "never written")
+		st, why = namestore.fromSave("x")
+		truthy(why:find("not a table", 1, true))
+		st, why = namestore.fromSave({ v = "2", lines = { ["7"] = "a" } })
+		eq(why, "version 2"); eq(next(st.lines), nil)
+		st, why = namestore.fromSave(newproxy(true))
+		truthy(why ~= nil)
+		local cyc = { ["7"] = "a", x = "b", [9] = "c", ["10"] = "  ", ["11"] = io.stdout }
+		cyc.self = cyc
+		st, why, dropped = namestore.fromSave({ v = "1", lines = cyc })
+		eq(why, nil); eq(st.lines["7"], "a"); eq(dropped, 5)
+		for _, junk in ipairs({ {}, { lines = cyc }, "x" }) do namestore.toSave(junk) end
+		namestore.toSave(nil)
+		-- another v is replaced by the next name
+		saveData[NKEY] = { v = "2", lines = { ["702"] = "old" } }
+		eq(select(2, namestore.load()), true)
+		eq(count(warned, "name:form"), 1)
+		assert(namestore.write({ { lines = { 703 }, name = "n" } }, "name"))
+		eq(rows()["702"], nil); eq(rows()["703"], "n")
+		-- read in part, or not at all: not written over
+		local keepGet, keepSet = namestore.env.get, namestore.env.set
+		namestore.env.get = function() return true, setmetatable({}, { __index = function(_, k)
+			if k == "v" then return "1" end
+			if k == "lines" then error("gone") end
+		end }) end
+		eq(select(2, namestore.load()), false)
+		local r, w = namestore.write({ { lines = { 703 }, name = "x" } }, "name")
+		eq(r, nil); eq(w, "unread")
+		namestore.env.get = function() return false, "no save data" end
+		eq(select(2, namestore.load()), false)
+		truthy(count(warned, "name:read") > 0)
+		eq(namestore.write({ { lines = { 703 }, name = "x" } }, "name"), nil)
+		namestore.env.get = keepGet
+		eq(rows()["703"], "n")
+		namestore.env.set = function() return false, "full" end
+		r, w = namestore.write({ { lines = { 703 }, name = "x" } }, "name")
+		namestore.env.set = keepSet
+		eq(r, nil); eq(w, "write failed")
+		eq(count(warned, "name:write"), 1)
+		for id = 701, 705 do alive[id] = nil end
+	end)
+end)
+
+test("spec 11.79 U1: a name that cannot be written stays in the window with a warn; a build after an unread open erases no name", function()
+	game(function(_, warned)
+		local lines = { [790] = { groups = { 310, 311 }, veh = BUS } }
+		local m = openWith(lines)
+		local g = groupOf(m, 790)
+		local keepSet, keepGet = namestore.env.set, namestore.env.get
+		namestore.env.set = function() return false, "full" end
+		eq(model.setGroupName(m, g.id, "Harbour"), true)
+		namestore.env.set = keepSet
+		eq(shown(g), "Harbour")
+		eq(m.nameWrite.ok, false)
+		eq(count(warned, "name:write"), 1)
+		-- saved, then an open that cannot read it: "Group n", the row kept
+		saveData[NKEY] = { v = "1", lines = { ["790"] = "Harbour" } }
+		namestore.env.get = function() return false, "no" end
+		local m2 = openWith(lines)
+		namestore.env.get = keepGet
+		eq(m2.nameRead, false)
+		local g2 = groupOf(m2, 790)
+		eq(shown(g2), "Group " .. (g2.id + 1))
+		model.storeNames(m2, { { group = g2.id, lines = { 790 } } })
+		eq(rows()["790"], "Harbour", "a name the window does not know was erased")
+		-- one the open read, and a group with none: the row goes
+		local m3 = openWith(lines)
+		local g3 = groupOf(m3, 790)
+		eq(shown(g3), "Harbour")
+		g3.customName = nil
+		model.storeNames(m3, { { group = g3.id, lines = { 790 } } })
+		eq(rows()["790"], nil)
+		model.storeNames(m3, nil); model.storeNames(m3, {}); model.storeNames(m3, { "x", {} })
+		alive[790] = nil
+	end)
+end)
+
+test("spec 11.79 U2: the typed text put right: empty, blanks, the group's own number, 51 characters, new lines, % and {group}; no part of a sentence or a line name breaks", function()
+	game(function()
+		local m = inGame(assert(model.open(42)))
+		m.tab = "lines"
+		local g = m.state.groups[1]
+		local function set(s) model.setGroupName(m, g.id, s); return g.customName end
+		for _, s in ipairs({ "", "   ", "\t\n", "　", "\194\160", g.name, "  " .. g.name .. " " }) do
+			set("X")
+			eq(set(s), nil, "a name from " .. string.format("%q", s))
+			eq(shown(g), "Group 1")
+		end
+		eq(set(nil), nil)
+		eq(set("  a b　"), "a b")
+		eq(set("a\nb\tc\194\133d"), "a b c d")
+		eq(set(W51), W50)
+		eq(set(string.rep("x", 49) .. " y"), string.rep("x", 49), "no blank left at the cut")
+		eq(set("Group 12"), "Group 12", "another number is a name")
+		for _, s in ipairs({ "50% %d %1", "{group} {n}", "{town}" }) do
+			eq(set(s), s)
+			truthy(select(1, model.groupSentence(m, "BHP_BUILD_NEED_STOPS", g, { n = 2 })):find(s, 1, true))
+			m.state.stops[1].group = nil
+			g.veh = 0
+			g.lines, g.built = nil, nil
+			build1(m)
+			eq(fakeLineNames[g.lines[1]]:sub(1, #m.snap.name + 1 + #s), m.snap.name .. " " .. s)
+		end
+	end)
+end)
+
+test("spec 11.79 U2: a group named #5 stays #5 when another is made, the option changes and the stops are placed again", function()
+	game(function()
+		local m = assert(model.open(42))
+		local g = m.state.groups[1]
+		eq(model.setGroupName(m, g.id, "#5"), true)
+		local free = nil
+		for _, s in ipairs(m.state.stops) do if not s.excluded then free = s end end
+		truthy(model.doubleClick(m, free.id))
+		eq(#m.state.groups, 2)
+		eq(shown(m.state.groups[2]), "Group 2")
+		eq(shown(planMod.group(m.state, g.id)), "#5")
+		model.changeOption(m, 1)
+		eq(shown(planMod.group(m.state, g.id)), "#5")
+		model.changeOption(m, 3)
+		eq(shown(planMod.group(m.state, g.id)), "#5")
+	end)
+end)
+
+test("spec 11.79 U3: a group with lines is written at once: not changed, the plan's key as it was, no Undo step; the name outlives Undo and Redo", function()
+	game(function()
+		local lines = { [790] = { groups = { 310, 311 }, veh = BUS }, [791] = { groups = { 330, 331 }, veh = BUS } }
+		local m = openWith(lines)
+		local g = groupOf(m, 790)
+		local others = {}
+		for k, v in pairs(saveData) do if k ~= NKEY then others[k] = v end end
+		local st, undo = planMod.status(m.state, g), #m.history.undo
+		eq(model.setGroupName(m, g.id, "Harbour"), true)
+		eq(rows()["790"], "Harbour"); eq(rows()["791"], nil)
+		eq(planMod.status(m.state, g), st)
+		eq(#m.history.undo, undo)
+		for k, v in pairs(others) do truthy(saveData[k] == v, "written: " .. k) end
+		eq(model.setGroupName(m, g.id, "Harbour"), false, "the same again")
+		-- another step, a new name, Undo, Redo
+		truthy(model.setNoHub(m, g.id, true))
+		model.setGroupName(m, g.id, "Docks")
+		model.undo(m)
+		eq(shown(planMod.group(m.state, g.id)), "Docks")
+		model.redo(m)
+		eq(shown(planMod.group(m.state, g.id)), "Docks")
+		eq(rows()["790"], "Docks")
+		-- a new group taken away by an Undo has its name after the Redo
+		local a = planMod.group(m.state, groupOf(m, 791).id)
+		local s = planMod.groupStops(m.state, a.id)[1]
+		truthy(model.doubleClick(m, s.id))
+		local new = m.state.groups[#m.state.groups]
+		local id = new.id
+		eq(new.lines and #new.lines or 0, 0)
+		model.setGroupName(m, id, "New one")
+		model.undo(m)
+		eq(planMod.group(m.state, id), nil)
+		model.redo(m)
+		eq(shown(planMod.group(m.state, id)), "New one")
+		-- emptied: the row goes
+		model.setGroupName(m, g.id, "")
+		eq(rows()["790"], nil)
+		eq(model.setGroupName(m, 999, "x"), false)
+		alive[790], alive[791] = nil, nil
+	end)
+end)
+
+test("spec 11.79 U4: a new group's build names its lines and keeps the name on each: both ways, one more line later, a build stopped half way", function()
+	game(function()
+		local m, g = uTown({ A, B, { x = 900, y = 0, name = "D" } }, "p2p")
+		g.veh = 0
+		model.setGroupName(m, g.id, "Harbour")
+		eq(next(rows()), nil, "no line yet: in the window only")
+		build1(m)
+		g = planMod.group(m.state, 0)
+		eq(#g.lines, 1)
+		eq(fakeLineNames[g.lines[1]], m.snap.name .. " Harbour")
+		eq(rows()[tostring(g.lines[1])], "Harbour")
+		-- made both ways: the second line too
+		planMod.setKind(m.state, 0, "loop")
+		build1(m)
+		g = planMod.group(m.state, 0)
+		eq(#g.lines, 2)
+		eq(rows()[tostring(g.lines[2])], "Harbour")
+		truthy(fakeLineNames[g.lines[2]]:find("Harbour", 1, true))
+		-- stopped after its first line
+		reset()
+		m, g = uTown({ A, B, { x = 900, y = 0, name = "D" } }, "loop")
+		g.veh = 0
+		model.setGroupName(m, g.id, "Docks")
+		local keep, creates = api.cmd.sendCommand, 0
+		api.cmd.sendCommand = function(cmd, cb)
+			if cmd.kind == "create" then
+				creates = creates + 1
+				if creates == 2 then return cb({}, false, {}) end
+			end
+			return keep(cmd, cb)
+		end
+		local ok, err = pcall(model.build, m, build, function() end)
+		api.cmd.sendCommand = keep
+		truthy(ok, tostring(err))
+		local first = planMod.group(m.state, 0).lines[1]
+		truthy(first)
+		eq(rows()[tostring(first)], "Docks")
+	end)
+end)
+
+test("spec 11.79 U4: a line id the game gives again to a group with no name does not bring the old name", function()
+	game(function()
+		local lines = { [790] = { groups = { 310, 311 }, veh = BUS } }
+		saveData[NKEY] = { v = "1", lines = { ["790"] = "Harbour" } }
+		-- the named group's line went and its id is the new line's of a group with none
+		local m = openWith(lines)
+		local g = groupOf(m, 790)
+		g.customName = nil
+		model.storeNames(m, { { group = g.id, lines = { 790 } } })
+		local m2 = openWith(lines)
+		local g2 = groupOf(m2, 790)
+		eq(g2.customName, nil)
+		eq(shown(g2), "Group " .. (g2.id + 1))
+		alive[790] = nil
+	end)
+end)
+
+test("spec 11.79 U4: a named loop both ways made there and back, its second line's id taken in the same build by a group with no name: that group is its number at the next open", function()
+	game(function()
+		local m, g = uTown({ A, B, { x = 900, y = 0, name = "D" }, { x = 900, y = 300, name = "E" } }, "loop")
+		g.veh = 0
+		model.setGroupName(m, 0, "Harbour")
+		build1(m)
+		local second = planMod.group(m.state, 0).lines[2]
+		eq(rows()[tostring(second)], "Harbour")
+		planMod.setKind(m.state, 0, "p2p")
+		truthy(model.doubleClick(m, m.state.stops[4].id))
+		local new = m.state.groups[2]
+		new.veh = 0
+		-- the game gives the next line made the id of the one removed
+		local keep, taken = api.cmd.sendCommand, false
+		api.cmd.sendCommand = function(cmd, cb)
+			if cmd.kind == "create" then nextEntity, taken = second - 1, true end
+			return keep(cmd, cb)
+		end
+		local ok, err = pcall(build1, m)
+		api.cmd.sendCommand = keep
+		truthy(ok, tostring(err))
+		truthy(taken, "no line made")
+		eq(#planMod.group(m.state, 0).lines, 1)
+		eq(planMod.group(m.state, new.id).lines[1], second)
+		eq(rows()[tostring(second)], nil, "the old name on the new group's line")
+		eq(rows()[tostring(planMod.group(m.state, 0).lines[1])], "Harbour")
+		local nst = namestore.load()
+		eq(namestore.nameFor(nst, planMod.group(m.state, new.id).lines), nil)
+	end)
+end)
+
+test("spec 11.79 U5: no line in the game is renamed by a name or a rebuild; only the way's word of the name it has now changes", function()
+	game(function(renamed)
+		local m = inGame(assert(model.open(42)))
+		m.tab = "lines"
+		local g = m.state.groups[1]
+		planMod.setKind(m.state, g.id, "loop1")
+		g.veh = 0
+		model.setGroupName(m, g.id, "Ring")
+		local town = m.snap.name
+		build1(m)
+		local line = g.lines[1]
+		local first = fakeLineNames[line]
+		truthy(first:find("^" .. town .. " Ring .") ~= nil, first)
+		local function turned()
+			local ids, back = model.orderIds(m, g), {}
+			for i = #ids, 1, -1 do back[#back + 1] = ids[i] end
+			g.order, m.routes = back, {}
+		end
+		eq(#renamed, 0)
+		turned(); build1(m)
+		eq(#renamed, 1)
+		truthy(fakeLineNames[line] ~= first and fakeLineNames[line]:find("^" .. town .. " Ring .") ~= nil, fakeLineNames[line])
+		-- a new name: the line keeps the earlier one, also turned round
+		local was = fakeLineNames[line]
+		model.setGroupName(m, g.id, "Circle")
+		eq(#renamed, 1)
+		turned(); build1(m)
+		eq(#renamed, 1)
+		eq(fakeLineNames[line], was)
+		-- another mod's or the player's
+		fakeLineNames[line] = "My line 1"
+		turned(); build1(m)
+		eq(#renamed, 1)
+	end)
+end)
+
+test("spec 11.79 U5: a name that is the town's or starts with it and a space gets no second town; Yarmouthport does; the way's word is told of both", function()
+	for _, lang in ipairs(testLangs()) do
+		game(function()
+			local m = inGame(assert(model.open(42)))
+			m.tab = "lines"
+			m.snap.name = "Yarmouth"
+			local L = langStrings(lang)
+			local function form(key, town, group)
+				return (L[key]:gsub("{(%w+)}", { town = town, group = group }):gsub("^ +", ""))
+			end
+			for _, c in ipairs({ { "Yarmouth", "" }, { "Yarmouth ring", "" }, { "Yarmouthport line", "Yarmouth" }, { "Ring", "Yarmouth" } }) do
+				local cw, ccw = form("BHP_LINE_NAME_CW", c[2], c[1]), form("BHP_LINE_NAME_CCW", c[2], c[1])
+				eq(model.turnedName(m, cw, "BHP_LINE_NAME_CCW", c[1]), ccw, lang)
+				eq(model.turnedName(m, ccw, "BHP_LINE_NAME_CW", c[1]), cw, lang)
+				eq(model.turnedName(m, cw, "BHP_LINE_NAME_CCW", "Other"), nil, lang .. ": an earlier name")
+				eq(model.turnedName(m, cw, "BHP_LINE_NAME_CCW", nil), nil, lang)
+			end
+			-- (a number's name is told whatever the group's name is now)
+			local n = L.BHP_GROUP_NAME:gsub("{n}", "7")
+			eq(model.turnedName(m, form("BHP_LINE_NAME_CW", "Yarmouth", n), "BHP_LINE_NAME_CCW", "Ring"),
+				form("BHP_LINE_NAME_CCW", "Yarmouth", n), lang)
+		end, lang)
+	end
+	game(function()
+		for name, want in pairs({ ["Yarmouth"] = "Yarmouth", ["Yarmouth ring"] = "Yarmouth ring",
+			["Yarmouthport line"] = "Yarmouth Yarmouthport line" }) do
+			local m, g = uTown({ A, B }, "p2p")
+			m.snap.name = "Yarmouth"
+			g.veh = 0
+			model.setGroupName(m, g.id, name)
+			build1(m)
+			eq(fakeLineNames[planMod.group(m.state, 0).lines[1]], want)
+		end
+	end)
+end)
+
+test("spec 11.79 U6: the names come back at an open, by their lines: numbers closed up, a group split, two joined", function()
+	game(function()
+		local lines = { [790] = { groups = { 310, 311 }, veh = BUS }, [791] = { groups = { 330, 331 }, veh = BUS } }
+		local m = openWith(lines)
+		model.setGroupName(m, groupOf(m, 791).id, "Hills")
+		local before = groupOf(m, 791).name
+		-- the group before it is gone: another number, the same name
+		alive[790] = nil
+		local m2 = openWith({ [791] = lines[791] })
+		eq(shown(groupOf(m2, 791)), "Hills")
+		truthy(groupOf(m2, 791).name ~= before, "the number did not close up")
+		-- one group of two lines (there and back): the first line's name,
+		-- also when only the second has one; split: each its own
+		local both = { [795] = { groups = { 310, 311, 312 }, veh = BUS }, [796] = { groups = { 312, 311, 310 }, veh = BUS } }
+		saveData[NKEY] = { v = "1", lines = { ["796"] = "Two" } }
+		local m3 = openWith(both)
+		local g = groupOf(m3, 795)
+		eq(groupOf(m3, 796), g, "the lines are not one group: the test does not test it")
+		eq(shown(g), "Two")
+		saveData[NKEY] = { v = "1", lines = { ["795"] = "One", ["796"] = "Two" } }
+		m3 = openWith(both)
+		g = groupOf(m3, 795)
+		eq(shown(g), g.lines[1] == 795 and "One" or "Two", "the group's first line's")
+		local split = { [795] = { groups = { 310, 311 }, veh = BUS }, [796] = { groups = { 330, 333 }, veh = BUS } }
+		m3 = openWith(split)
+		eq(shown(groupOf(m3, 795)), "One")
+		eq(shown(groupOf(m3, 796)), "Two")
+		for _, l in ipairs({ 791, 795, 796 }) do alive[l] = nil end
+	end)
+end)
+
+test("spec 11.79 U7: the first row: a long name keeps the row in the card, the count is two digits wide, a cut name is whole in the tooltip", function()
+	eq(table.concat(section.ROW1_PARTS, ","), "swatch,name,spacer,hub,mode,kind,stops")
+	local css = cssRules()
+	for _, scale in ipairs({ "small", "medium", "large" }) do
+		local p = section.row1Parts(scale)
+		local cut = section.cardName(W50, true, scale)
+		truthy(cut ~= W50 and cut:find("%.%.%.$") ~= nil)
+		truthy(p.fixed + section.textWidth(cut, section.fonts(scale).headline) <= section.INNER, scale .. ": past the card")
+		local rule = css["TextView!bhp-count!" .. section.countClass(scale):match("bhp%-count%-%d+")]
+		truthy(rule and rule.minSize[1] >= section.textWidth("99", section.fonts(scale).body), scale .. ": the count's width")
+	end
+	for _, lang in ipairs(testLangs()) do
+		langStrings(lang, function(L)
+			-- the segments are as wide as reckoned in every language (their
+			-- own tests): the name's room is the same
+			eq(section.cardName((L.BHP_GROUP_NAME:gsub("{n}", "1")), false, "large"), (L.BHP_GROUP_NAME:gsub("{n}", "1")), lang)
+		end)
+	end
+	game(function()
+		drawn(function(m, draw)
+			local g = m.state.groups[1]
+			local function name(tree)
+				return find(tree, function(n) return n.widget == "TextView" and classOf(n):find("bhp-name", 1, true) end)[1]
+			end
+			m.fontScale = "large"
+			model.setGroupName(m, g.id, W50)
+			local n = name(draw())
+			truthy(n.params.text:find("%.%.%.$"))
+			truthy(tostring(n.params.meta.tooltip):find(W50, 1, true) == 1, "not whole on the tooltip's first line")
+			model.setGroupName(m, g.id, "Bay")
+			n = name(draw())
+			eq(n.params.text, "Bay")
+			truthy(not tostring(n.params.meta.tooltip):find("Bay", 1, true))
+		end)
+	end)
+end)
+
+test("spec 11.79 U7: the bar over the map: name, pencil or field, the switch and the zoom fit its width at every font and language", function()
+	local css = cssRules()
+	local barW = require(P .. "geometry.lua").BASE_WIDTH
+	local G, S = section.GAP_TIGHT, section.SMALL
+	for _, scale in ipairs({ "small", "medium", "large" }) do
+		local F = section.fonts(scale)
+		for _, lang in ipairs(testLangs()) do
+			local L = langStrings(lang)
+			local sw = section.routeSwitchWidth({ L.BHP_ROUTE_VANILLA, L.BHP_ROUTE_BHP }, F.body, function(k) return L[k] or k end)
+			local word = section.textWidth(L.BHP_ROUTE, F.annotation)
+			local room = section.routeNameRoom(barW, word, sw)
+			local widest = 0
+			for _, l in ipairs(section.wrapLines(W50, F.annotation, room)) do
+				widest = math.max(widest, section.textWidth(l, F.annotation))
+			end
+			truthy(widest <= room, lang .. " " .. scale)
+			local w = section.nameFieldWidth(room)
+			truthy(w <= section.NAME_FIELD and w <= room + G + S, lang .. " " .. scale .. ": field " .. w)
+			truthy(w >= 100, lang .. " " .. scale .. ": a field too narrow to type in: " .. w)
+			truthy(css["TextInputField!" .. section.nameFieldClass(w)], "no class for " .. w)
+			-- all of it beside each other: the name's place, 経路, the switch
+			-- and three buttons
+			truthy(room + G + S + word + sw + 3 * S < barW, lang .. " " .. scale)
+		end
+	end
+	eq(section.nameFieldWidth(0) % section.NAME_FIELD_STEP, 0)
+	truthy(css["TextInputField!" .. section.nameFieldClass(section.nameFieldWidth(0))])
+	truthy(section.nameFieldWidth(nil) >= 0)
+end)
+
+test("spec 11.79 U7: the build button's reason has a name the player gave cut to the button, a number's whole; the tooltip whole; the menus 240 at most", function()
+	for _, lang in ipairs(testLangs()) do
+		game(function()
+			local m = inGame(assert(model.open(42)))
+			m.tab = "lines"
+			local g = m.state.groups[1]
+			local number = g.name
+			for _, scale in ipairs({ "small", "medium", "large" }) do
+				m.fontScale = scale
+				local px = section.fonts(scale).body
+				for _, k in ipairs({ "BHP_BUILD_NEED_STOPS", "BHP_BUILD_NOTRACK", "BHP_BUILD_WAIT", "BHP_BUILD_NOSEARCH" }) do
+					local L = langStrings(lang)
+					local function with(name) return (L[k]:gsub("{(%w+)}", function(w) return w == "group" and name or "2" end)) end
+					g.customName = W50
+					local label = model.groupSentence(m, k, g, { n = 2 }, true)
+					local most = math.max(section.BUILD_LABEL, section.textWidth(with((L.BHP_GROUP_NAME:gsub("{n}", "12"))), px))
+					truthy(section.textWidth(label, px) <= most, table.concat({ lang, scale, k, label }, " "))
+					truthy(label:find("あ...", 1, true), "nothing of the name: " .. label)
+					eq(model.groupSentence(m, k, g, { n = 2 }), with(W50))
+					g.customName = nil
+					eq(model.groupSentence(m, k, g, { n = 2 }, true), with(number), "a number's name cut")
+				end
+				g.customName = W50
+				truthy(section.textWidth(model.menuName(m, g), px) <= 240)
+				g.customName = "Bay"
+				eq(model.menuName(m, g), "Bay")
+			end
+		end, lang)
+	end
+	-- the button and its tooltip, as the window asks for them
+	game(function()
+		local m, g = uTown({ A, B, { x = 900, y = 0, name = "D" } }, "p2p")
+		for i = 2, #m.state.stops do m.state.stops[i].group = nil end
+		planMod.setKind(m.state, 0, "loop")
+		model.setGroupName(m, 0, W50)
+		local label, tip = model.needStops(m)
+		truthy(label and label:find("あ...", 1, true), tostring(label))
+		truthy(tip:find(W50, 1, true))
+	end)
+end)
+
+test("spec 11.79 U7: the first row fits the card with a number's name whole: 1 and 2 digits, 1 and 2 digits of stops, every font and language, by the class the row is drawn with", function()
+	local css = cssRules()
+	local gaps = {}
+	game(function()
+		drawn(function(m, draw)
+			for _, scale in ipairs({ "small", "medium", "large" }) do
+				m.fontScale = scale
+				local name = find(draw(), function(n) return n.widget == "TextView" and classOf(n):find("bhp-name", 1, true) end)[1]
+				local row = find(draw(), function(n)
+					return n.widget == "Component" and classOf(n):find("^bhp%-srow") and n.params.layout
+						and n.params.layout.params.children[2] and n.params.layout.params.children[2].params
+						and classOf(n.params.layout.params.children[2]):find("bhp-name", 1, true)
+				end)[1]
+				truthy(name and row, "no first row")
+				-- the class's own rule (a later one over bhp-srow's)
+				for cls in classOf(row):gmatch("[^,%s]+") do
+					local rule = css["R::Component!" .. cls .. " > BoxLayout"]
+					if rule and rule.innerSpacing then gaps[scale] = rule.innerSpacing[1] end
+				end
+				-- the count's width class is on the number drawn
+				local cls = section.countClass(scale):match("bhp%-count%-%d+")
+				local count = find(row, function(n) return n.widget == "TextView" and classOf(n):find("bhp-count", 1, true) end)
+				eq(#count, 1, scale)
+				truthy(classOf(count[1]):find(cls, 1, true), scale .. ": " .. classOf(count[1]))
+				truthy(css["TextView!bhp-count!" .. cls].minSize[1] >= section.textWidth("99", section.fonts(scale).body))
+			end
+		end)
+	end)
+	local over = {}
+	for _, scale in ipairs({ "small", "medium", "large" }) do
+		local F, p = section.fonts(scale), section.row1Parts(scale)
+		for _, lang in ipairs(testLangs()) do
+			local form = langStrings(lang).BHP_GROUP_NAME
+			for _, n in ipairs({ "1", "8", "12", "88" }) do
+				local name = form:gsub("{n}", n)
+				eq(section.cardName(name, false, scale), name, lang .. " " .. scale .. ": cut")
+				for _, stops in ipairs({ "1", "88" }) do
+					local more = math.max(0, section.textWidth(stops, F.body) - section.countWidth(scale))
+					local w = p.swatch + p.swatchMargin + section.textWidth(name, F.headline) + p.hub + p.mode + p.kind
+						+ p.stops + more + 6 * gaps[scale]
+					if w > section.INNER then
+						over[#over + 1] = table.concat({ lang, scale, name, stops, "+" .. (w - section.INNER) }, " ")
+					end
+				end
+			end
+		end
+	end
+	eq(table.concat(over, "; "), "")
+	for scale, gap in pairs({ small = 8, medium = 6, large = 4 }) do
+		eq(gaps[scale], gap, scale .. ": drawn")
+		eq(section.row1Parts(scale).gap, gap, scale)
+		eq(section.nameRoom(scale), section.INNER - section.row1Parts(scale).fixed, scale)
+	end
+end)
+
+test("spec 11.79 U7: layoutrect's reckoning of the first row is the drawn one's at every font", function()
+	game(function()
+		drawn(function(m, draw)
+			local ui = require(P .. "ui.lua").get()
+			for _, scale in ipairs({ "small", "large" }) do
+				m.fontScale = scale
+				draw()
+				local e = bridge.row1Read(m, ui.nodes(), "px", nil, nil).estimate
+				local p = section.row1Parts(scale)
+				eq(e.fixed, p.fixed); eq(e.nameRoom, section.nameRoom(scale))
+				eq(e.gaps[2], p.gap)
+				eq(e.parts.name, section.textWidth("Group 1", section.fonts(scale).headline))
+				eq(e.parts.name + e.parts.spacer + e.fixed, section.INNER)
+			end
+		end)
+	end)
+end)
+
+test("spec 11.79 U7: a build's step on its button has the name the player gave cut, a number's whole", function()
+	game(function()
+		local steps = {}
+		for _, name in ipairs({ W50, "" }) do
+			local m, g = uTown({ A, B }, "p2p")
+			g.veh = 0
+			model.setGroupName(m, 0, name)
+			local shownStep, said = nil, nil
+			model.build(m, { run = function(ctx, done)
+				ctx.progress("BHP_PROGRESS_LINE", { name = planMod.groupName(g) }, g)
+				shownStep, said = m.progress.text, m.message
+				done({ new = 0, rebuilt = 0, bought = 0, boughtTrams = 0, missingBuses = 0, missingTrams = 0 })
+			end }, function() end)
+			steps[#steps + 1] = { shownStep, said, g.name }
+		end
+		local L = langStrings("en").BHP_PROGRESS_LINE
+		local function with(n) return (L:gsub("{name}", n)) end
+		truthy(steps[1][1]:find("あ...", 1, true), steps[1][1])
+		truthy(section.textWidth(steps[1][1], section.FONT.body)
+			<= math.max(section.BUILD_LABEL, section.textWidth(with("Group 12"), section.FONT.body)))
+		eq(steps[1][2], with(W50), "the sentence said is whole")
+		eq(steps[2][1], with(steps[2][3]))
+	end)
+end)
+
+-- fn with the planner of town 42 open in its window (ui.open, base's
+-- window container caught): fn(m, added, gc, ui), added the windows'
+-- params; the field open on the first group with "Harbour" typed
+local function inWindow(fn)
+	game(function()
+		bridge.reset()
+		local ui = require(P .. "ui.lua").get()
+		local added = {}
+		local api_ = { removeAllWindows = function() end, moveSingletonWindowToFront = function() end,
+			addSingletonWindow = function(_, p) added[#added + 1] = p end, addWindow = function() end, removeWindow = function() end }
+		local gc = { windowContainer = { get = function() return { getApi = function() return api_ end } end } }
+		ui.open(gc, 42)
+		local m = inGame(ui.current().opened.m)
+		m.tab = "lines"
+		local g = m.state.groups[1]
+		g.lines = { 790 }
+		alive[790] = true
+		truthy(model.startNameEdit(m))
+		model.typeName(m, m.nameEdit.seq, "Harbour")
+		local ok, err = pcall(fn, m, added, gc, ui)
+		alive[790] = nil
+		if ui.current() then ui.close() end
+		if not ok then error(err, 0) end
+	end)
+end
+
+test("spec 11.79 U8: the planner's window closed by its button: the text typed is the name, in the save too", function()
+	inWindow(function(m, added, _, ui)
+		truthy(ui.current().onClose, "no onClose")
+		ui.current().onClose()
+		eq(ui.current(), nil)
+		eq(m.nameEdit, nil)
+		eq(shown(m.state.groups[1]), "Harbour")
+		eq(rows()["790"], "Harbour")
+	end)
+end)
+
+test("spec 11.79 U8: another town opened while a name is typed: the text typed is the name of the first town's group, in the save before the new window reads it", function()
+	inWindow(function(m, _, gc, ui)
+		ui.open(gc, 43)
+		local m2 = ui.current().opened.m
+		truthy(m2 ~= m and m2.town == 43, "the other town not open")
+		eq(m.nameEdit, nil)
+		eq(shown(m.state.groups[1]), "Harbour")
+		eq(rows()["790"], "Harbour")
+		eq(m2.nameStore.lines["790"], "Harbour", "the open read the names before the typed one was kept")
+		for _, g in ipairs(m2.state.groups) do eq(g.customName, nil) end
+	end)
+end)
+
+-- the bar's field, open on a group whose build makes a line
+local function typing(fn)
+	game(function(renamed)
+		drawn(function(m, draw, ui, opened)
+			m.state.groups[1].veh = 0
+			local tree = draw()
+			truthy(pencil(tree), "no pencil")
+			eq(input(tree), nil)
+			pencil(tree).params.onClick()
+			tree = draw()
+			truthy(input(tree), "no field")
+			eq(pencil(tree), nil)
+			fn(m, draw, tree, ui, opened, renamed)
+		end)
+	end)
+end
+
+test("spec 11.79 U8: the field: base's settings, focused once when it appears; Enter and the focus gone take the text once; Esc leaves it, also when the focus goes after", function()
+	typing(function(m, draw, tree)
+		local q = input(tree).params
+		eq(q.value, "Group 1")
+		eq(q.acceptOnFocusLoss, true); eq(q.deselectOnFocusLost, false); eq(q.maxLength, 50)
+		eq(q.useUnicodeCompatibilityFont, nil)
+		truthy(classOf(input(tree)):find("no-clear-button", 1, true))
+		local f = field(tree)
+		eq(#f.hooks.mount, 1)
+		f.hooks.mount[1]()
+		-- drawn again while typing: the value it opened with, the same node
+		q.onTyping("Har")
+		local again = input(draw())
+		eq(again.params.value, "Group 1")
+		eq(m.nameEdit.text, "Har")
+		-- Enter, then the focus's word of the same: once
+		again.params.onValueChange("Harbour")
+		eq(shown(m.state.groups[1]), "Harbour")
+		model.setGroupName(m, 0, "Later")
+		again.params.onValueChange("Harbour")
+		eq(shown(m.state.groups[1]), "Later", "a second call of a field gone")
+		truthy(pencil(draw()))
+		-- Esc
+		pencil(draw()).params.onClick()
+		q = input(draw()).params
+		q.onTyping("No")
+		q.onCancel()
+		q.onValueChange("No")
+		eq(shown(m.state.groups[1]), "Later")
+		eq(m.nameEdit, nil)
+		eq(input(draw()), nil)
+		-- left as it opened: no name of it
+		model.setGroupName(m, 0, "")
+		pencil(draw()).params.onClick()
+		input(draw()).params.onValueChange("Group 1")
+		eq(m.state.groups[1].customName, nil)
+	end)
+end)
+
+test("spec 11.79 U8: a word late from a field of before does nothing to the next one; the field is focused once at its mount, another opening another node", function()
+	game(function()
+		drawn(function(m, draw)
+			local function fieldKey(tree)
+				local c = byClass(tree, "bhp-route-name")
+				eq(#c, 1)
+				return c[1].params.meta.localKey
+			end
+			-- (the nodes the field's own refs get)
+			local keepUse, nodes = react.useNodeRef, {}
+			react.useNodeRef = function()
+				local ref = keepUse()
+				local set = ref.set
+				ref.set = function(self, x)
+					if type(x) == "table" and x.widget == "TextInputField" then nodes[#nodes + 1] = x end
+					return set(self, x)
+				end
+				return ref
+			end
+			local ok, err = pcall(function()
+				pencil(draw()).params.onClick()
+				local tree = draw()
+				local one, key1 = input(tree).params, fieldKey(tree)
+				truthy(key1 ~= nil, "no key")
+				eq(#field(tree).hooks.mount, 1)
+				eq(nodes[#nodes].focused, nil, "focused in the draw")
+				field(tree).hooks.mount[1]()
+				eq(nodes[#nodes].focused, 1)
+				eq(fieldKey(draw()), key1, "drawn again: the same node")
+				one.onTyping("First")
+				one.onValueChange("First")
+				eq(shown(m.state.groups[1]), "First")
+				-- the second opening, half typed: the first's words come late
+				pencil(draw()).params.onClick()
+				tree = draw()
+				truthy(fieldKey(tree) ~= key1, "the same node for another opening")
+				local two = input(tree).params
+				two.onTyping("Sec")
+				one.onTyping("Late")
+				one.onValueChange("Late")
+				one.onCancel()
+				truthy(m.nameEdit, "closed by the first field's word")
+				eq(m.nameEdit.text, "Sec")
+				eq(shown(m.state.groups[1]), "First")
+				two.onValueChange("Second")
+				eq(shown(m.state.groups[1]), "Second")
+			end)
+			react.useNodeRef = keepUse
+			if not ok then error(err, 0) end
+		end)
+	end)
+end)
+
+test("spec 11.79 U8: 1 編成増やす, 入れ替え of a line and of one vehicle take the text typed before they do anything", function()
+	for name, press in pairs({
+		add = function(m, g) return model.addConsist(m, build, g.id, 1, function() end) end,
+		replace = function(m, g) return model.replaceLine(m, build, g.id, 1, function() end, nil) end,
+		one = function(m, g) return model.replaceOne(m, build, g.id, 1, 651, function() end, nil) end,
+	}) do
+		game(function()
+			local m = openWith({ [790] = { groups = { 310, 311 }, veh = BUS } })
+			local g = groupOf(m, 790)
+			m.state.current = g.id
+			truthy(model.startNameEdit(m))
+			model.typeName(m, m.nameEdit.seq, "Harbour")
+			press(m, g)
+			eq(m.nameEdit, nil, name)
+			eq(shown(g), "Harbour", name)
+			alive[790] = nil
+		end)
+	end
+end)
+
+test("spec 11.79 U8: typed, then 路線を作る: the focus's word first or the press first, the line has the name", function()
+	for _, order in ipairs({ "focus first", "press first", "press only" }) do
+		typing(function(m, _, tree)
+			local q = input(tree).params
+			q.onTyping("Harbour")
+			if order == "focus first" then q.onValueChange("Harbour") end
+			eq(controls.build(m, build, function() end), true, order)
+			if order == "press first" then q.onValueChange("Harbour") end
+			local g = m.state.groups[1]
+			eq(shown(g), "Harbour", order)
+			truthy(fakeLineNames[g.lines[1]]:find("Harbour", 1, true), order .. ": " .. tostring(fakeLineNames[g.lines[1]]))
+			eq(rows()[tostring(g.lines[1])], "Harbour", order)
+		end)
+	end
+end)
+
+test("spec 11.79 U8: another tab, group, edit, Undo, the window closed: the text typed so far is the name of the group it was opened for", function()
+	local ways = {
+		tab = function(m) controls.setTab(m, "stops") end,
+		group = function(m) controls.setCurrent(m, 1) end,
+		edit = function(m) controls.setKind(m, 0, "loop1") end,
+		undo = function(m) controls.undo(m) end,
+		redo = function(m) controls.redo(m) end,
+		unmount = function(m, tree)
+			for _, f in ipairs(recipes(tree, "BhpPlanner")[1].hooks.unmount) do f() end
+			for i = 1, #joins do joins[i]() end
+			joins = {}
+		end,
+	}
+	for name, go in pairs(ways) do
+		typing(function(m, draw, tree)
+			local last
+			for _, s in ipairs(m.state.stops) do if not s.excluded and s.group == 0 then last = s end end
+			truthy(model.doubleClick(m, last.id))
+			model.setCurrent(m, 0)
+			if name == "redo" then
+				-- (a step to do again)
+				truthy(model.setNoHub(m, 0, true))
+				model.undo(m)
+			end
+			truthy(model.startNameEdit(m))
+			tree = draw()
+			joins = {}
+			local q = input(tree).params
+			q.onTyping("Harbour")
+			go(m, tree)
+			eq(m.nameEdit, nil, name)
+			eq(shown(planMod.group(m.state, 0)), "Harbour", name)
+			local other = planMod.group(m.state, 1)
+			if other then eq(shown(other), "Group 2", name) end
+			-- the focus's word after it: nothing more
+			q.onValueChange("Harbour 2")
+			eq(shown(planMod.group(m.state, 0)), "Harbour", name)
+		end)
+	end
+end)
+
+test("spec 11.79 U8: a group an Undo takes away while its name is typed: the field goes, no other group is named; a busy window has no pencil to press", function()
+	typing(function(m, draw)
+		local last
+		for _, s in ipairs(m.state.stops) do if not s.excluded and s.group == 0 then last = s end end
+		truthy(model.doubleClick(m, last.id))
+		eq(m.state.current, 1)
+		truthy(model.startNameEdit(m))
+		local q = input(draw()).params
+		q.onTyping("Gone")
+		model.undo(m)
+		eq(planMod.group(m.state, 1), nil)
+		eq(m.nameEdit, nil)
+		q.onValueChange("Gone")
+		eq(shown(planMod.group(m.state, 0)), "Group 1")
+		eq(input(draw()), nil)
+		m.busy = true
+		eq(controls.openRename(m), false)
+		eq(pencil(draw()).params.meta.enabled, false)
+		m.busy = false
+		m.tab = "stops"
+		eq(controls.openRename(m), false, "no bar on the stops tab")
+	end)
+end)
+
+test("spec 11.79 e2e: groupname and groupedit go through the window's own; state has customName, nameStore and nameEdit", function()
+	game(function()
+		drawn(function(m, draw)
+			local ext = loadExt()
+			draw()
+			eq(proto.check("groupname", { group = 0 }), nil)
+			eq(proto.check("groupname", { group = 0, name = 5 }), nil)
+			truthy(proto.check("groupname", { group = 0, name = "" }))
+			local function run(op, args) return assert(proto.answer(assert(bridge.run({ seq = 1, op = op, args = args })))) end
+			local a = run("groupname", { group = 0, name = " Bay " })
+			eq(a.changed, true); eq(a.name, "Bay"); eq(a.customName, "Bay")
+			a = run("groupedit", { on = "on" })
+			eq(a.changed, true); eq(a.nameEdit.group, 0); eq(a.nameEdit.text, "Bay")
+			model.typeName(m, m.nameEdit.seq, "Ba")
+			draw()
+			local function state() return proto.state({ town = 42, plan = m.state, ui = bridge.snapshot() }) end
+			local s = state()
+			eq(s.nameEdit.text, "Ba")
+			eq(s.groups[1].customName, "Bay"); eq(s.groups[1].name, "Group 1")
+			eq(s.nameStore.read, true)
+			a = run("groupedit", { on = "off" })
+			eq(a.changed, true)
+			eq(state().nameEdit, nil)
+			eq(shown(m.state.groups[1]), "Bay")
+			build1(m)
+			s = state()
+			eq(s.nameStore.lines[tostring(m.state.groups[1].lines[1])], "Bay")
+			eq(s.nameStore.write.what, "build"); eq(s.nameStore.write.ok, true)
+			a = run("groupname", { group = 0, name = "" })
+			eq(a.changed, true); eq(a.name, "Group 1"); eq(a.customName, nil)
+			m.busy = true
+			eq(run("groupname", { group = 0, name = "x" }).disabled, true)
+			eq(run("groupedit", { on = "on" }).disabled, true)
+			m.busy = false
+			truthy(bridge.run({ seq = 2, op = "groupname", args = { group = 99, name = "x" } }).error)
+			truthy(ext.commands.groupname and ext.commands.groupedit)
+			-- the plan as the window hands it to the e2e keeps the name
+			local codec = require(P .. "codec.lua")
+			model.setGroupName(m, 0, "50% {n}")
+			eq(codec.planFromText(codec.planToText(m.state, { window = true })).groups[1].customName, "50% {n}")
+		end)
+	end)
 end)
 end)()
 

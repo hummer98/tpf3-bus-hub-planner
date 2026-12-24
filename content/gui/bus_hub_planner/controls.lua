@@ -916,7 +916,7 @@ function controls.menuItems(m, stopId)
 	-- ("入れる" moves it). "Work on its
 	-- group" is gone: a click on the stop does that
 	if planMod.canJoin(m.state, s.id) then
-		item("join", T("BHP_MENU_JOIN", { group = planMod.group(m.state, m.state.current).name }),
+		item("join", T("BHP_MENU_JOIN", { group = model.menuName(m, planMod.group(m.state, m.state.current)) }),
 			function() model.join(m, s.id) end)
 	end
 	-- excluding is the stops tab's (it is for the coverage plan); here the
@@ -1109,6 +1109,28 @@ function controls.setColor(m, buildMod, gid, rgb)
 	return model.setColor(m, buildMod, gid, rgb)
 end
 
+-- The pencil after the group's name in the bar over the map: the name's
+-- place becomes a field (model.startNameEdit). Not while a build or a
+-- purchase runs.
+function controls.canRename(m) return model.canNameEdit(m) end
+
+function controls.openRename(m)
+	return model.startNameEdit(m)
+end
+
+-- What the field does: each key (typed), Enter or the focus gone (done:
+-- the text is the group's name), Esc (cancelled: the name stays). seq: the
+-- opening the field was drawn for.
+function controls.renameTyped(m, seq, text) model.typeName(m, seq, text) end
+
+function controls.renameDone(m, seq, text)
+	return model.commitName(m, seq, text)
+end
+
+function controls.renameCancelled(m, seq)
+	return model.cancelName(m, seq)
+end
+
 -- Bus or tram (plan.setMode): an Undo step; a built group becomes changed.
 function controls.setMode(m, gid, mode)
 	return model.setMode(m, gid, mode)
@@ -1132,7 +1154,8 @@ end
 -- made by, plan.routeUsed: a tram group's 標準｜カスタム), vanillaBlocked (a
 -- tram group's grey 標準: model.vanillaBlocked's { why, legs } and tip, its
 -- reason's line; nil when it can be pressed), enabled (the switch and rows
--- can be pressed: no build or purchase runs, model.isBusy). No group, the
+-- can be pressed: no build or purchase runs, model.isBusy), nameEdit (the
+-- name's field open: model's m.nameEdit, nil when not). No group, the
 -- stops tab, no plan: nothing shown.
 function controls.routeBar(m)
 	local out = { shown = false, switch = false, rowsShown = false, enabled = false }
@@ -1141,6 +1164,8 @@ function controls.routeBar(m)
 	if not g then return out end
 	out.shown, out.group = true, g.id
 	out.enabled = not model.isBusy(m)
+	-- the name's field in place of the name (model.startNameEdit)
+	if m.nameEdit and m.nameEdit.group == g.id then out.nameEdit = m.nameEdit end
 	local r = planMod.routeUsed(g)
 	out.switch, out.mode = true, r.mode
 	out.rowsShown = r.mode == "bhp"
@@ -2143,7 +2168,7 @@ end
 controls.TRACED = { "clickStop", "doubleClickStop", "openMenu", "pickMenu",
 	"openWpMenu", "pickWpMenu", "pickHub", "pickHubIndex", "setTab", "setRanges", "chooseOption", "restoreStop",
 	"setAddMode", "holdStop", "eraseStop", "unerase", "unmove",
-	"place", "undo", "redo", "setCurrent", "setKind", "setNoHub", "setColor", "setMode", "setRoute", "vehMinus",
+	"place", "undo", "redo", "setCurrent", "setKind", "setNoHub", "setColor", "openRename", "renameDone", "renameCancelled", "setMode", "setRoute", "vehMinus",
 	"vehPlus", "chooseConsist", "addConsist", "replaceLine", "toggleStops", "moveStop", "dropStop", "autoOrder",
 	"toggleVehicles", "toggleRecord", "openLineManager", "build", "rowLocate", "hubLocate", "exLocate", "zoom" }
 local ONLY_DONE = { closeMenu = true }

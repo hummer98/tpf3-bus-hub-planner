@@ -684,6 +684,15 @@ function data()
 	add("R::Component!bhp-section!bhp-section-group", { margin = { 0, 0, 4, 0 } })
 	-- a group's name in its first row, the heading's font, on one line
 	add("TextView!bhp-name", { textAutoWrap = false })
+	-- the stops button's number, two digits wide also for one, against the
+	-- open arrow: a class per font setting (section.countWidth)
+	add("TextView!bhp-count", { textAutoWrap = false, textAlignment = { 1, 0.5 } })
+	if okS then
+		for scale in pairs(section.FONT_SCALES) do
+			local w = section.countWidth(scale)
+			add("TextView!bhp-count!bhp-count-" .. string.format("%d", w), { minSize = { w, -1 } })
+		end
+	end
 	add("R::Component!bhp-heading", { minSize = { CARD, -1 }, maxSize = { CARD, -1 } })
 	add("TextView!bhp-heading-text", { textAutoWrap = false, padding = { 0, 0, 0, 0 }, margin = { 4, 4, 4, 4 } })
 	add("ImageView!bhp-heading-decor", { margin = { 0, 3, 0, 1 }, gravity = { -1, 0.5 } })
@@ -738,6 +747,10 @@ function data()
 	-- icon and its number, TIGHT apart
 	add("R::Component!bhp-srow", { margin = { 2, 0, 2, 0 }, gravity = { -1, 0 } })
 	add("R::Component!bhp-srow > BoxLayout", { innerSpacing = { GAP, 0 } })
+	-- a group's first row at the medium and large fonts (section.row1Class)
+	for _, g in pairs(okS and section.ROW1_GAP or {}) do
+		if g ~= GAP then add("R::Component!bhp-srow-gap-" .. string.format("%d", g) .. " > BoxLayout", { innerSpacing = { g, 0 } }) end
+	end
 	add("R::Component!bhp-srow-tight > BoxLayout", { innerSpacing = { TIGHT, 0 } })
 	add("R::Component!bhp-value > BoxLayout", { innerSpacing = { TIGHT, 0 } })
 	add("R::Component!bhp-spacer", { gravity = { -1, 0 } })
@@ -975,7 +988,20 @@ function data()
 	add("R::Component!bhp-route-swatch", { size = { 14, 14 }, minSize = { 14, 14 }, maxSize = { 14, 14 },
 		margin = { 0, 0, 0, 0 } })
 	add("R::Component!bhp-route-name", { margin = { 0, RNG, 0, 0 }, padding = { 0, 0, 0, 0 } })
-	add("R::Component!bhp-route-name > BoxLayout", { innerSpacing = { 0, 0 } })
+	-- (the name, on one line or more, and its pencil GAP_TIGHT after it)
+	add("R::Component!bhp-route-name > BoxLayout", { innerSpacing = { TIGHT, 0 } })
+	add("R::Component!bhp-route-words", { margin = { 0, 0, 0, 0 }, padding = { 0, 0, 0, 0 } })
+	add("R::Component!bhp-route-words > BoxLayout", { innerSpacing = { 0, 0 } })
+	-- the field in their place while the name is typed: a class per width
+	-- (section.nameFieldWidth), as high as the small buttons beside it.
+	-- Its look is base's TextInputField's
+	if okS then
+		local step = section.NAME_FIELD_STEP
+		for w = math.floor((SMALL + TIGHT) / step) * step, section.NAME_FIELD, step do
+			add("TextInputField!" .. section.nameFieldClass(w), { minSize = { w, SMALL }, maxSize = { w, -1 },
+				margin = { 0, 0, 0, 0 }, gravity = { 0, 0.5 } })
+		end
+	end
 	-- the weight rows over the map's top left: the ground of base's window
 	-- over the map (the kit's window-surface-onmap, measured on the screen
 	-- as base's window ground BaseDarkMedium at 0.9 over the map),

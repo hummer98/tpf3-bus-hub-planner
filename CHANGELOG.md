@@ -7,6 +7,21 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+### Added
+- Groups can be renamed: press the pencil beside the group's name at the top left of
+  the map on the Lines tab. The name shows everywhere in the planner and, once the group
+  has a line in the game, is saved with your game. Clear it to go back to "Group 1" and
+  so on.
+- New lines you build from a group you have named get that name, such as "Springfield
+  Harbour Line" instead of "Springfield Group 2". Lines already in the game keep their
+  names; only "CW" and "CCW" in a name the planner gave are still corrected when you
+  build a loop the other way round (not if you have renamed the group again since).
+- Undo does not take back a group's name.
+
+### Changed
+- In a group's card, the buttons of the first row now line up at the right. A long group
+  name is cut there; point at it to see all of it.
+
 ## [1.6.0] - 2026-12-24
 
 ### Added

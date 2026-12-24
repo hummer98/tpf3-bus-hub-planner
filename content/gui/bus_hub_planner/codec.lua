@@ -383,6 +383,9 @@ function codec.toSaved(plan, opts)
 			end
 			groups[#groups + 1] = {
 				id = g.id, name = str(g.name, 200), color = int(g.color),
+				-- the player's name (namestore.lua: 50 characters at most, so
+				-- 200 bytes), nil none
+				customName = str(g.customName, 200),
 				kind = (g.kind == "p2p" or g.kind == "loop1" or g.kind == "loop") and g.kind or "loop",
 				mode = g.mode == "tram" and "tram" or nil,
 				veh = int(g.veh), built = str(g.built), lines = #lines > 0 and lines or nil,
@@ -497,6 +500,7 @@ function codec.fromSaved(t)
 			end
 			plan.groups[#plan.groups + 1] = {
 				id = g.id, name = str(g.name) or ("#" .. g.id), color = int(g.color) or 1,
+				customName = str(g.customName),
 				-- "loop" (also from a save before the one-way loop) runs both ways
 				kind = (g.kind == "p2p" or g.kind == "loop1") and g.kind or "loop", mode = g.mode == "tram" and "tram" or nil,
 				veh = math.max(0, int(g.veh) or 0),

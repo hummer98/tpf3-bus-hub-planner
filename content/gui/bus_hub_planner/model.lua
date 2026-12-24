@@ -18,7 +18,9 @@ local trace = require "hummer_bus_hub_planner::/gui/bus_hub_planner/trace.lua"
 local platformsMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/platforms.lua"
 local weights = require "hummer_bus_hub_planner::/gui/bus_hub_planner/weights.lua"
 local routestore = require "hummer_bus_hub_planner::/gui/bus_hub_planner/routestore.lua"
+local section = require "hummer_bus_hub_planner::/gui/bus_hub_planner/section.lua"
 local orderstore = require "hummer_bus_hub_planner::/gui/bus_hub_planner/orderstore.lua"
+local namestore = require "hummer_bus_hub_planner::/gui/bus_hub_planner/namestore.lua"
 -- base's "Select Terminals" opened from a stop row (spec 11.47 stage 2):
 -- refreshLive reads what its button needs and closes it when its line goes
 local terminal = require "hummer_bus_hub_planner::/gui/bus_hub_planner/terminal.lua"
@@ -1062,6 +1064,9 @@ function model.readGroups(m)
 	for _, r in ipairs(res.groups) do
 		local g = planMod.newGroupRecord(st, r.kind)
 		g.name = T("BHP_GROUP_NAME", { n = g.id + 1 })
+		-- the player's name, kept in the save on each of its lines: the
+		-- first one found (its number above may be another at each open)
+		g.customName = namestore.nameFor(m.nameStore, r.lines)
 		-- a group read from the game is no new group: not the last choice
 		-- but its first line's value kept in the save (routestore.lua),
 		-- Vanilla with each level 中 when none (spec 3.9, 4.3);
@@ -1811,6 +1816,9 @@ function model.open(town)
 	-- the groups' order kept per line, the lines gone swept; orderRead
 	-- false: not read, so neither used nor written over
 	m.orderStore, m.orderRead = orderstore.load()
+	-- the players' names of the groups kept per line, the lines gone swept;
+	-- nameRead false: not read, so a build erases none (model.storeNames)
+	m.nameStore, m.nameRead = namestore.load()
 	laps.lap("stores")
 	-- the groups from the game's lines, once the hub is known (a line that
 	-- starts there runs from the plan's hub)
@@ -7662,21 +7670,45 @@ function model.kindRefused(m, g)
 	return out
 end
 
+-- The sentence key (values besides {group}, or besides the placeholder
+-- named slot) of group g with its name in it. cut: as it stands on the
+-- build button, where a name the player gave is cut to what the button
+-- leaves it (section.fitIn), but never shorter than a number's name of two
+-- digits takes. A number's name is never cut: the sentences are short
+-- enough for it at every font.
+function model.groupSentence(m, key, g, values, cut, slot)
+	local v = {}
+	for k, x in pairs(values or {}) do v[k] = x end
+	slot = slot or "group"
+	local function with(name)
+		v[slot] = name
+		return T(key, v)
+	end
+	local name = tostring(planMod.groupName(g) or g.id)
+	if cut and g.customName ~= nil then
+		name = section.fitIn(name, section.fonts(m.fontScale).body, section.BUILD_LABEL, with,
+			T("BHP_GROUP_NAME", { n = 12 }))
+	end
+	return with(name)
+end
+
 -- What the build button tells of the loops it leaves out for want of
 -- stops (spec 11.38 2, plan.shortLoops): label, the first one's
 -- "{group}: 停留所があと {n} つ要ります" (BHP_BUILD_NEED_STOPS), for
 -- when nothing else is to build; tip, every one's on a line of its own,
--- for the button's tooltip. The name is whole in both. nil, nil when none.
+-- for the button's tooltip. The number's name is whole in both, one the
+-- player gave is cut in label to what the button has
+-- (model.groupSentence). nil, nil when none.
 function model.needStops(m)
 	if type(m) ~= "table" then return nil, nil end
 	local short = planMod.shortLoops(m.state)
 	if #short == 0 then return nil, nil end
-	local function line(s, name)
-		return T("BHP_BUILD_NEED_STOPS", { group = name, n = s.need })
+	local function line(s, cut)
+		return model.groupSentence(m, "BHP_BUILD_NEED_STOPS", s.group, { n = s.need }, cut)
 	end
 	local lines = {}
-	for i, s in ipairs(short) do lines[i] = line(s, tostring(s.group.name or s.group.id)) end
-	return lines[1], table.concat(lines, "\n")
+	for i, s in ipairs(short) do lines[i] = line(s) end
+	return line(short[1], true), table.concat(lines, "\n")
 end
 
 -- The one-way streets the lines tab's map draws now, and its legend names
@@ -8041,6 +8073,8 @@ model.TABS = { stops = true, lines = true }
 -- changed.
 function model.setTab(m, tab)
 	if not model.TABS[tab] or m.tab == tab then return false end
+	-- (the bar with the name's field goes with the lines tab)
+	model.settleName(m)
 	m.tab = tab
 	m.menu = nil
 	model.handEnd(m, "tab")
@@ -8145,6 +8179,7 @@ local placeFor
 -- op: the edit's name for the record (spec 11.52: route.set's op when the
 -- edit's group is switched to カスタム by itself); nil "edit".
 function model.act(m, label, fn, op)
+	model.settleName(m)
 	if model.isBusy(m) then return false end
 	-- the tram groups on 標準 before the edit (spec 11.52 1): one whose legs
 	-- it changes gets the mark, judged by model.applyAutoCustom
@@ -8206,9 +8241,18 @@ local function stopLabel(m, id)
 	local s = planMod.stop(m.state, id)
 	return s and s.name or tostring(id)
 end
+-- A group's name as a line of a right-click menu has it: cut to MENU_NAME
+-- UI px (the menu is as wide as its widest line).
+model.MENU_NAME = 240
+function model.menuName(m, g)
+	return section.fit(planMod.groupName(g) or "?", section.fonts(m.fontScale).body, model.MENU_NAME)
+end
+
 local function groupLabel(m, gid)
-	local g = planMod.group(m.state, gid)
-	return g and g.name or tostring(gid)
+	-- (the text typed in the bar's field decides first: the sentence made
+	-- with this is of the group as the player named it)
+	model.settleName(m)
+	return planMod.groupName(planMod.group(m.state, gid)) or tostring(gid)
 end
 
 -- Where stop s goes into group g's line, the game's order of others kept
@@ -8773,6 +8817,7 @@ function model.pickStation(m, c)
 end
 
 function model.setCurrent(m, gid)
+	model.settleName(m)
 	m.menu = nil
 	-- the map marks the current group's waypoints only: their menu goes,
 	-- and a waypoint row's hover (only the current group's lights a mark)
@@ -8964,6 +9009,118 @@ function model.setColor(m, buildMod, gid, rgb)
 	return true, sent
 end
 
+------------------------------------------------------------------------
+-- the groups' names (namestore.lua, the lines tab's bar over the map)
+------------------------------------------------------------------------
+
+-- The player's name of group gid: text as typed (namestore.clean; nothing
+-- left, or the group's own "Group n": its number's name again). As its
+-- colour, no change to build and no Undo step: every state the history
+-- keeps gets it, so an Undo of another step does not bring the old name
+-- back, and a new group an Undo took away has it again after the Redo. The
+-- lines the group has in the game keep it in the save at once; a group
+-- with none keeps it in the window till its build (model.storeNames). No
+-- line in the game is renamed. A write that fails is namestore's warn and
+-- the window keeps the name. Main thread. Returns whether it changed.
+function model.setGroupName(m, gid, text)
+	local g = planMod.group(m.state, gid)
+	if not g then return false end
+	local name = namestore.clean(text)
+	if name == T("BHP_GROUP_NAME", { n = g.id + 1 }) then name = nil end
+	if name == g.customName then return false end
+	planMod.setGroupName(m.state, gid, name)
+	local h = m.history or {}
+	for _, list in ipairs({ h.undo or {}, h.redo or {} }) do
+		for _, op in ipairs(list) do
+			local st = op.before or op.after
+			if type(st) == "table" then planMod.setGroupName(st, gid, name) end
+		end
+	end
+	pcall(trace.add, "group.name", { group = gid, name = name, lines = #(g.lines or {}) }, { level = "info" })
+	if #(g.lines or {}) > 0 then
+		local nst, why = namestore.write({ { lines = g.lines, name = name } }, "name")
+		m.nameWrite = { what = "name", ok = nst ~= nil, why = why }
+		if nst then m.nameStore = nst end
+	end
+	return true
+end
+
+-- The names after a build (made: game_build's result.made): every line it
+-- made or wrote again gets its group's name, and loses its row when the
+-- group has none: the game may have given the line the id of one the same
+-- build removed, whose name is another group's. The open could not read
+-- the names (m.nameRead false): the rows of groups with none stay, as they
+-- may have one the window does not know.
+function model.storeNames(m, made)
+	if type(made) ~= "table" or #made == 0 then return end
+	local rows = {}
+	for _, d in ipairs(made) do
+		local g = type(d) == "table" and planMod.group(m.state, d.group) or nil
+		if g then rows[#rows + 1] = { lines = d.lines, name = g.customName } end
+	end
+	local nst, why = namestore.write(rows, "build", m.nameRead == true)
+	m.nameWrite = { what = "build", ok = nst ~= nil, why = why }
+	if nst then m.nameStore = nst end
+end
+
+-- The field the bar shows in the name's place while the player types
+-- (ui.lua BhpNameField): m.nameEdit = { group, text (as typed so far),
+-- start (what the field opened with), seq }. seq tells one opening from
+-- another: the field's own calls name it, and one that comes after its
+-- opening ended (a press of a button and the loss of focus come in no
+-- known order, and may both come) does nothing.
+function model.canNameEdit(m)
+	return m.tab == "lines" and planMod.group(m.state, m.state.current) ~= nil and not model.isBusy(m)
+end
+
+-- Opens the field for the current group (the pencil). Returns whether it did.
+function model.startNameEdit(m)
+	if not model.canNameEdit(m) then return false end
+	local gid = m.state.current
+	if m.nameEdit and m.nameEdit.group == gid then return false end
+	model.settleName(m)
+	local name = tostring(planMod.groupName(planMod.group(m.state, gid)))
+	m.nameEditSeq = (m.nameEditSeq or 0) + 1
+	m.nameEdit = { group = gid, text = name, start = name, seq = m.nameEditSeq }
+	return true
+end
+
+-- The text of the field with each key, so whatever ends the typing has it.
+function model.typeName(m, seq, text)
+	local e = m.nameEdit
+	if e and e.seq == seq and type(text) == "string" then e.text = text end
+end
+
+-- The field closed with its text taken (Enter, the focus gone): text as
+-- the field gives it. Returns whether that opening was still going on.
+function model.commitName(m, seq, text)
+	local e = m.nameEdit
+	if not e or e.seq ~= seq then return false end
+	m.nameEdit = nil
+	if type(text) ~= "string" then text = e.text end
+	-- (left as it opened: not a name given, whatever stood there)
+	if text ~= e.start then model.setGroupName(m, e.group, text) end
+	return true
+end
+
+-- The field closed, the name left as it was (Esc).
+function model.cancelName(m, seq)
+	local e = m.nameEdit
+	if not e or e.seq ~= seq then return false end
+	m.nameEdit = nil
+	return true
+end
+
+-- What is typed so far taken as the name, before anything that uses it or
+-- takes the field away: a build, another tab, another group, the window
+-- closed, every step of the plan. No field open: nothing. Returns whether
+-- one was.
+function model.settleName(m)
+	local e = m.nameEdit
+	if not e then return false end
+	return model.commitName(m, e.seq)
+end
+
 -- How long (s) a group whose colour the window sent is not read again
 -- while the game has not answered (model.syncColors)
 model.COLOR_WAIT = 5
@@ -9024,7 +9181,7 @@ function model.moveStop(m, gid, stopId, delta)
 	local g = planMod.group(m.state, gid)
 	if not g then return false end
 	local current = model.orderIds(m, g)
-	return model.act(m, T("BHP_DID_MOVE", { group = g.name, stop = stopLabel(m, stopId) }),
+	return model.act(m, T("BHP_DID_MOVE", { group = groupLabel(m, gid), stop = stopLabel(m, stopId) }),
 		function(st) return planMod.moveStop(st, gid, current, stopId, delta) end, "move")
 end
 
@@ -9035,7 +9192,7 @@ function model.dropStop(m, gid, stopId, ontoId)
 	local g = planMod.group(m.state, gid)
 	if not g then return false end
 	local current = model.orderIds(m, g)
-	return model.act(m, T("BHP_DID_MOVE", { group = g.name, stop = stopLabel(m, stopId) }),
+	return model.act(m, T("BHP_DID_MOVE", { group = groupLabel(m, gid), stop = stopLabel(m, stopId) }),
 		function(st) return planMod.dropStop(st, gid, current, stopId, ontoId) end, "move")
 end
 
@@ -9265,6 +9422,8 @@ function model.replanLost(m, from)
 end
 
 function model.undo(m)
+	-- (first, so the name is in every state the history keeps)
+	model.settleName(m)
 	if model.isBusy(m) then return end
 	m.menu = nil
 	-- a stop held may be gone in the state brought back
@@ -9288,6 +9447,7 @@ function model.undo(m)
 end
 
 function model.redo(m)
+	model.settleName(m)
 	if model.isBusy(m) then return end
 	m.menu = nil
 	-- a stop held may be gone in the state brought back
@@ -9455,17 +9615,33 @@ local function lineNameKey(m, g, k, count, order, at)
 	return model.lineTurn(m, g, k, order, at) == "ccw" and "BHP_LINE_NAME_CCW" or "BHP_LINE_NAME_CW"
 end
 
+-- A line's name by its key (lineNameKey's) and its group's name, for the
+-- lines the build makes and for telling one of them again (turnedName).
+-- given: the name is the player's; one that is the town's name or starts
+-- with it and a space does not get the town's before it once more.
+local function lineNameText(m, key, name, given)
+	local town = m.snap.name
+	if given and type(town) == "string" and town ~= ""
+		and (name == town or name:sub(1, #town + 1) == town .. " " or name:sub(1, #town + 3) == town .. "\227\128\128") then
+		-- (every language's form starts with the town)
+		return (T(key, { town = "", group = name }):gsub("^ +", ""))
+	end
+	return T(key, { town = town, group = name })
+end
+
 -- The name a line gets when it runs the other way round now (key: its way,
 -- lineNameKey's), or nil when its name stays: only a name exactly as BHP
 -- gives it, with the other way in it, is BHP's to change; any other is the
 -- player's. The group's number is the name's own: the groups may be
--- numbered anew since.
-function model.turnedName(m, name, key)
+-- numbered anew since. given: the name the player gave its group (nil
+-- none), as it is now: a line made under an earlier one stays.
+function model.turnedName(m, name, key, given)
 	local other = key == "BHP_LINE_NAME_CW" and "BHP_LINE_NAME_CCW" or key == "BHP_LINE_NAME_CCW" and "BHP_LINE_NAME_CW" or nil
 	if other == nil or type(name) ~= "string" then return nil end
+	if given ~= nil and name == lineNameText(m, other, given, true) then return lineNameText(m, key, given, true) end
 	for n in name:gmatch("%d+") do
-		local values = { town = m.snap.name, group = T("BHP_GROUP_NAME", { n = n }) }
-		if name == T(other, values) then return T(key, values) end
+		local group = T("BHP_GROUP_NAME", { n = n })
+		if name == lineNameText(m, other, group) then return lineNameText(m, key, group) end
 	end
 	return nil
 end
@@ -9541,6 +9717,7 @@ function model.traceLegs(m, g)
 end
 
 function model.build(m, buildMod, refresh, opts)
+	model.settleName(m)
 	if model.isBusy(m) then return end
 	-- the notice of a switch to カスタム goes with the press (spec 11.52 5)
 	m.autoNote = nil
@@ -9668,16 +9845,19 @@ function model.build(m, buildMod, refresh, opts)
 			return plan and plan.orders or model.orders(m, g)
 		end,
 		lineName = function(g, k, count, order, at)
-			return T(lineNameKey(m, g, k, count, order, at), { town = m.snap.name, group = g.name })
+			return lineNameText(m, lineNameKey(m, g, k, count, order, at), planMod.groupName(g), g.customName ~= nil)
 		end,
 		-- a line written again keeps its name but for the way round in it
 		-- (model.turnedName)
 		lineRename = function(g, k, count, order, at, name)
-			return model.turnedName(m, name, lineNameKey(m, g, k, count, order, at))
+			return model.turnedName(m, name, lineNameKey(m, g, k, count, order, at), g.customName)
 		end,
 		lineColor = function(g) return color3(g) end,
-		progress = function(key, values)
+		-- g: the group it names ({name}); on the button a name the player
+		-- gave is cut as the button's other sentences (model.groupSentence)
+		progress = function(key, values, g)
 			model.say(m, T(key, values), "lines", "progress")
+			if g and m.progress then m.progress.text = model.groupSentence(m, key, g, nil, true, "name") end
 			refresh()
 		end,
 		save = function() model.save(m) end,
@@ -9712,6 +9892,8 @@ function model.build(m, buildMod, refresh, opts)
 		model.storeRoutes(m, result.made)
 		-- and its place in the groups' order: a new group behind the rest
 		model.storeOrder(m, result.made)
+		-- and the name the player gave it, or none
+		model.storeNames(m, result.made)
 		m.buildSkip = nil
 		-- a purchase that stopped on an error (game_build: result.buyError)
 		if result.buyError then
@@ -10351,11 +10533,14 @@ end
 -- The group name's tooltip: new and changed, the state's sentence and the
 -- names under it; built, the names alone ("作成済み"
 -- read odd, the state is the frame's colour), and nil (no tooltip) when no
--- name is read.
+-- name is read. The group's own name whole on the first line when the row
+-- has it cut (section.cardName).
 function model.nameTip(m, g)
 	local st = planMod.status(m.state, g)
 	local parts = {}
-	if st ~= "built" then parts[1] = T("BHP_TIP_STATUS_" .. st:upper()) end
+	local whole = planMod.groupName(g)
+	if section.cardName(whole, g.customName ~= nil, m.fontScale) ~= whole then parts[1] = whole end
+	if st ~= "built" then parts[#parts + 1] = T("BHP_TIP_STATUS_" .. st:upper()) end
 	for _, n in ipairs(model.groupNames(m, g)) do parts[#parts + 1] = n end
 	if #parts == 0 then return nil end
 	return table.concat(parts, "\n")
@@ -10420,7 +10605,7 @@ function model.replaceDialog(m, g, k)
 	if not r then return nil, "noline" end
 	local rep = r.replace
 	if rep.disabled then return nil, rep.why end
-	local name = model.lineName(m, r.line) or g.name
+	local name = model.lineName(m, r.line) or planMod.groupName(g)
 	local cost = rep.cost ~= nil and present.money(rep.cost) or "?"
 	local text = T(rep.costKind == "diff" and "BHP_REPLACE_BODY" or "BHP_REPLACE_BODY_NOSELL",
 		{ line = name, n = rep.n, consist = rep.label, cost = cost })
@@ -10445,6 +10630,7 @@ end
 -- depot and to turn back, the catenary a consist needs), then one vehicle
 -- of the consist chosen. No Undo.
 function model.addConsist(m, buildMod, gid, k, refresh)
+	model.settleName(m)
 	local g = planMod.group(m.state, gid)
 	if not g or model.isBusy(m) then return false end
 	local r = model.lineRows(m, g)[k]
@@ -10540,7 +10726,7 @@ function model.tramPrep(m, buildMod, g, k, action, dialog, refresh, cont)
 					-- whose streets are not known: not bought (money spent on
 					-- trams that cannot run, 11.11)
 					if wire and (#sum.failed > 0 or gap > 0) then
-						return stop(join(text, T("BHP_WHY_NOWIRE", { group = g.name })), w)
+						return stop(join(text, T("BHP_WHY_NOWIRE", { group = planMod.groupName(g) })), w)
 					end
 					-- (laid with streets failed, bought all the same: the
 					-- press's answer is partial, as a build's)
@@ -10629,7 +10815,7 @@ function model.buyOne(m, buildMod, g, k, refresh, before, wire, row, layFailed)
 		local okCb, err = pcall(function()
 			m.lastBuy = { action = "add", items = { model.buyRecord(g, k, row, ok, why, info) }, wire = wire }
 			if ok then
-				say(T(kind == "tram" and "BHP_DID_ADD_TRAM" or "BHP_DID_ADD_BUS", { group = g.name }), layFailed and "partial" or "done")
+				say(T(kind == "tram" and "BHP_DID_ADD_TRAM" or "BHP_DID_ADD_BUS", { group = planMod.groupName(g) }), layFailed and "partial" or "done")
 			else
 				say(T("BHP_WHY_" .. buildMod.buyReason(kind, why):upper(), { n = 1 }), "fail")
 			end
@@ -10671,6 +10857,7 @@ end
 -- and still to replace (not of that consist yet, or past its lifespan).
 -- false when it cannot start.
 function model.replaceLine(m, buildMod, gid, k, refresh, dialog)
+	model.settleName(m)
 	local g = planMod.group(m.state, gid)
 	if not g or model.isBusy(m) then return false end
 	local kind = planMod.mode(g)
@@ -10679,7 +10866,7 @@ function model.replaceLine(m, buildMod, gid, k, refresh, dialog)
 	-- runs already, or that needs the catenary, is a change all the same)
 	if type(dialog) == "table" and dialog.consist ~= nil and dialog.consist ~= (row and row.key) then
 		m.lastBuy = { action = "replace", items = {}, dialog = dialog, why = "changed" }
-		model.say(m, T("BHP_REPLACE_CHANGED", { group = g.name }), "lines", "fail")
+		model.say(m, T("BHP_REPLACE_CHANGED", { group = planMod.groupName(g) }), "lines", "fail")
 		return false
 	end
 	local r = model.lineRows(m, g)[k]
@@ -10738,7 +10925,7 @@ function model.replaceOneDialog(m, g, k, entity)
 	local row = model.chosen(m, planMod.mode(g))
 	if not row then return nil, "empty" end
 	local q = consistMod.quote({ v }, row.price)
-	local name = model.lineName(m, r.line) or g.name
+	local name = model.lineName(m, r.line) or planMod.groupName(g)
 	local cost = q.cost ~= nil and present.money(q.cost) or "?"
 	local text = T(q.costKind == "diff" and "BHP_REPLACE_BODY" or "BHP_REPLACE_BODY_NOSELL",
 		{ line = name, n = 1, consist = row.label, cost = cost })
@@ -10758,6 +10945,7 @@ end
 -- vehicle no longer on the line (read now) or of another kind: nothing
 -- (state.lastBuy.why "gone" / "kind"). false and why when nothing starts.
 function model.replaceOne(m, buildMod, gid, k, entity, refresh, dialog)
+	model.settleName(m)
 	local g = planMod.group(m.state, gid)
 	if not g then return false, "noGroup" end
 	if model.isBusy(m) then return false, "busy" end
@@ -10765,7 +10953,7 @@ function model.replaceOne(m, buildMod, gid, k, entity, refresh, dialog)
 	local row = model.chosen(m, kind)
 	if type(dialog) == "table" and dialog.consist ~= nil and dialog.consist ~= (row and row.key) then
 		m.lastBuy = { action = "replace", items = {}, dialog = dialog, why = "changed" }
-		model.say(m, T("BHP_REPLACE_CHANGED", { group = g.name }), "lines", "fail")
+		model.say(m, T("BHP_REPLACE_CHANGED", { group = planMod.groupName(g) }), "lines", "fail")
 		return false, "changed"
 	end
 	if not row then return false, "empty" end
@@ -10780,7 +10968,7 @@ function model.replaceOne(m, buildMod, gid, k, entity, refresh, dialog)
 		m.lastBuy = { action = "replace", items = {}, dialog = dialog, why = why }
 		return false, why
 	end
-	local failText = T("BHP_VMENU_REPLACE_FAILED", { group = g.name })
+	local failText = T("BHP_VMENU_REPLACE_FAILED", { group = planMod.groupName(g) })
 	if kind == "tram" and model.consistWire(m) then
 		model.tramPrep(m, buildMod, g, k, "replace", dialog, refresh, function(before, wire)
 			model.replaceChain(m, buildMod, g, k, r, row, { v }, dialog, refresh, before, wire, failText)
@@ -10814,10 +11002,10 @@ function model.replaceChain(m, buildMod, g, k, r, row, olds, dialog, refresh, be
 			if failText and done == 0 then
 				say(failText, "fail")
 			else
-				say(T("BHP_REPLACE_PARTIAL", { group = g.name, done = done, n = #olds }), done > 0 and "partial" or "fail")
+				say(T("BHP_REPLACE_PARTIAL", { group = planMod.groupName(g), done = done, n = #olds }), done > 0 and "partial" or "fail")
 			end
 		else
-			say(T("BHP_DID_REPLACE", { group = g.name, n = done }), "done")
+			say(T("BHP_DID_REPLACE", { group = planMod.groupName(g), n = done }), "done")
 		end
 		model.refreshConsists(m, true)
 		refresh()
@@ -13043,7 +13231,7 @@ function model.routeNotes(m, g)
 	end
 	if type(m.autoNote) == "table" and m.autoNote[g.id] then
 		out[#out + 1] = { key = "BHP_ROUTE_AUTO_CUSTOM",
-			text = T("BHP_ROUTE_AUTO_CUSTOM", { group = tostring(g.name or g.id) }), warn = false }
+			text = T("BHP_ROUTE_AUTO_CUSTOM", { group = tostring(planMod.groupName(g) or g.id) }), warn = false }
 	end
 	return out
 end
@@ -13149,9 +13337,8 @@ function model.buildBlockNote(m)
 	for _, g in ipairs(m.state.groups) do
 		local b = blocks[g.id]
 		if b and BLOCK_TEXT[b.why] then
-			local text = T(BLOCK_TEXT[b.why], { group = tostring(g.name or g.id) })
-			label = label or text
-			if b.why ~= "wait" then lines[#lines + 1] = text end
+			label = label or model.groupSentence(m, BLOCK_TEXT[b.why], g, nil, true)
+			if b.why ~= "wait" then lines[#lines + 1] = model.groupSentence(m, BLOCK_TEXT[b.why], g) end
 		end
 	end
 	return label, #lines > 0 and table.concat(lines, "\n") or nil

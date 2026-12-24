@@ -80,6 +80,11 @@ function KINDS.droponto(v)
 	if type(v) == "string" and v:find("|", 1, true) then return v end
 	return nil, 'a stop id as the state answer lists it ("n3", "g12345"), "hub", or a waypoint row\'s wp'
 end
+-- a group's name as typed: any text, "" too (its number's name again)
+function KINDS.text(v)
+	if type(v) ~= "string" then return nil, "a text" end
+	return v
+end
 function KINDS.group(v)
 	if not whole(v) or v < 0 then return nil, "a group id from 0, as the state answer lists it" end
 	return v
@@ -425,6 +430,11 @@ proto.COMMANDS = {
 		args = { group = { kind = "group", required = true }, r = { kind = "unit", required = true },
 			g = { kind = "unit", required = true }, b = { kind = "unit", required = true } },
 		description = "a colour chosen in a group's swatch (base's colour chooser at the left of the section's first row): the same function as the chooser (controls.setColor). A built group's lines get it in the game at once (one command per line); a group with no lines keeps it for the build. No Undo step, the status unchanged. Answers changed, rgb (the group's colour after it) and sent (lines the command went to); disabled while a build runs. Game-changing: test saves only" },
+	groupname = { tag = "changes", planner = true,
+		args = { group = { kind = "group", required = true }, name = { kind = "text", required = true } },
+		description = "a group's name, as typed in the field of the bar over the map and Enter pressed (model.setGroupName): the spaces at its ends dropped, 50 characters at most, \"\" or its own \"Group n\": its number's name again. No Undo step, the status unchanged. The group's lines keep it in the save (state.nameStore); no line in the game is renamed. A field left open is taken first. Answers changed, name (as shown) and customName; disabled while a build runs" },
+	groupedit = { tag = "changes", planner = true, args = { on = { kind = "onoff", required = true } },
+		description = "the field a group's name is typed in: on, the pencil in the bar over the map (the lines tab, the current group); off, Esc in the field (the name stays as it was). Answers changed and nameEdit { group, text }; disabled while a build runs and on the stops tab" },
 	nohub = { tag = "changes", planner = true,
 		args = { group = { kind = "group", required = true }, on = { kind = "onoff" } },
 		description = "a group's \"does not stop at the hub\" toggle: on (the lines start at the group's first stop and leave the hub out), off (they start at the hub); without on, a press (switches it). Answers changed and noHub" },
@@ -655,6 +665,12 @@ function proto.answer(rep)
 	-- the commands of the stops placed by hand: state.hand after them
 	if type(rep.hand) == "table" then out.hand = rep.hand end
 	if rep.op == "erase" or rep.op == "unerase" or rep.op == "unmove" then out.why, out.lines = rep.why, rep.lines end
+	-- groupname's: the name shown after it and the player's (nil none);
+	-- groupedit's: the field it opened
+	if rep.op == "groupname" then out.name, out.customName = rep.name, rep.customName end
+	if rep.op == "groupedit" and type(rep.nameEdit) == "table" then
+		out.nameEdit = { group = rep.nameEdit.group, text = rep.nameEdit.text }
+	end
 	-- hover's: the stop under the "mouse" after it (nil: none)
 	if rep.op == "hover" then out.hover, out.hoverHub = rep.hover, rep.hoverHub end
 	-- nohub's: the group's toggle after it
@@ -1158,6 +1174,8 @@ function proto.state(input)
 		end
 		groups[#groups + 1] = {
 			id = g.id, name = g.name, kind = g.kind, color = g.color, status = plan.status(p, g),
+			-- the name the player gave it, shown in name's place; nil none
+			customName = g.customName,
 			-- its number in the save's order of the groups (orderstore.lua; the
 			-- groups are listed by it), nil none yet
 			orderNo = g.orderNo,
@@ -1388,6 +1406,27 @@ function proto.state(input)
 			out.orderStore.write = { what = type(wr.what) == "string" and wr.what or nil, ok = wr.ok == true,
 				put = type(wr.put) == "number" and wr.put or nil, why = type(wr.why) == "string" and wr.why or nil }
 		end
+	end
+	-- the names the player gave the groups, kept in the save per line
+	-- (namestore.lua), as the window has them: { lines = { ["<line id>"] =
+	-- name }, read (false: the open could not read them), write (the last
+	-- one: { what, ok, why }) }; window only
+	if ui and type(ui.nameStore) == "table" then
+		local lines = {}
+		for k, v in pairs(type(ui.nameStore.lines) == "table" and ui.nameStore.lines or {}) do
+			if type(k) == "string" and type(v) == "string" then lines[k] = v end
+		end
+		out.nameStore = { lines = lines, read = ui.nameRead == true }
+		local wr = ui.nameWrite
+		if type(wr) == "table" then
+			out.nameStore.write = { what = type(wr.what) == "string" and wr.what or nil, ok = wr.ok == true,
+				why = type(wr.why) == "string" and wr.why or nil }
+		end
+	end
+	-- the field a group's name is typed in, while it is open: { group, text
+	-- (as typed so far) }; window only
+	if ui and type(ui.nameEdit) == "table" then
+		out.nameEdit = { group = ui.nameEdit.group, text = ui.nameEdit.text }
 	end
 	-- how the lines' platforms are picked now (spec 5.8, 11.49: "round" or
 	-- "greedy", the e2e's platformchoice); window only
@@ -1893,7 +1932,7 @@ function proto.linestops(input)
 				mapDiff = firstDiff(mapLine, builtLine)
 				mapSame = mapDiff == nil
 			end
-			groups[#groups + 1] = { id = g.id, name = g.name, kind = g.kind, mode = plan.mode(g),
+			groups[#groups + 1] = { id = g.id, name = g.name, customName = g.customName, kind = g.kind, mode = plan.mode(g),
 				status = plan.status(p, g), hand = type(g.order) == "table" or nil,
 				-- read from the game at open: its lines then, and what changed
 				-- since (state's origin and changes)

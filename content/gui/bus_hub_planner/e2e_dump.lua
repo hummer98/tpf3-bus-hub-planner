@@ -501,7 +501,7 @@ function dump.paths(m, args)
 			local tooFar = {}
 			for id in pairs(info.tooFar or {}) do tooFar[#tooFar + 1] = id end
 			table.sort(tooFar)
-			groups[#groups + 1] = { id = g.id, name = g.name, kind = g.kind, mode = mode,
+			groups[#groups + 1] = { id = g.id, name = g.name, customName = g.customName, kind = g.kind, mode = mode,
 				status = planMod.status(m.state, g), noHub = noHub,
 				-- whose ways the legs are: "bhp" (the lane graph's, spec 5.5)
 				-- or "vanilla" (a built tram line BHP did not make by its own
