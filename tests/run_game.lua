@@ -3893,6 +3893,16 @@ test("placeStop: the stations before and after are read around the same point", 
 	eq(centres[1].y, centres[2].y)
 end)
 
+-- BHP-136: the years are base's own (small_old until 1940, small_mid until
+-- 1980, small_new after)
+test("BHP-136: the stop's look changes in the years base's does", function()
+	local at = "::/stations/street/small_stops/small_%s_twosided.con"
+	for year, era in pairs({ [1900] = "old", [1920] = "old", [1939] = "old", [1940] = "mid",
+		[1979] = "mid", [1980] = "new", [2020] = "new" }) do
+		eq(build.stopResource(year), at:format(era), tostring(year))
+	end
+end)
+
 ------------------------------------------------------------------------
 -- BHP-6: a stop keeps what the street had (track, edge objects, the
 -- track's way through the nodes)

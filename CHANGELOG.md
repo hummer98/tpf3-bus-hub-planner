@@ -7,6 +7,10 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+### Fixed
+- Stops built between 1920 and 1939 now have the look the game itself offers in those
+  years. They had the one that belongs to 1940 and later.
+
 ## [1.7.0] - 2026-12-24
 
 ### Added

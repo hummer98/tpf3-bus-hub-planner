@@ -161,9 +161,10 @@ function build.setLineColor(line, rgb, done)
 	return true
 end
 
-local function stopResource(year)
-	-- base small street stops by era (stations/street/small_stops/*.con.lua)
-	if year < 1920 then return "::/stations/street/small_stops/small_old_twosided.con" end
+-- The base small street stop of the year, changing in the years base itself
+-- gives them (availability in stations/street/small_stops/*_twosided.con.lua).
+function build.stopResource(year)
+	if year < 1940 then return "::/stations/street/small_stops/small_old_twosided.con" end
 	if year < 1980 then return "::/stations/street/small_stops/small_mid_twosided.con" end
 	return "::/stations/street/small_stops/small_new_twosided.con"
 end
@@ -1241,7 +1242,7 @@ function build.canPlaceAt(at)
 	if not e then return false, param end
 	local data = { edge = e.id, param = param, x = at.x, y = at.y }
 	local player = read.player()
-	local ok, proposal = pcall(stopProposal, e.id, stopResource(read.year()), player, nil, param, without)
+	local ok, proposal = pcall(stopProposal, e.id, build.stopResource(read.year()), player, nil, param, without)
 	if not ok then
 		failed("handproposal", "the proposal of a stop placed by hand", data, proposal)
 		return false, "game", tostring(proposal)
@@ -1312,7 +1313,7 @@ function build.placeStop(x, y, name, done, at)
 		local before = streetStations(mx, my)
 		-- (the ones that go: the new halves may get their numbers)
 		for _, st in ipairs(without or {}) do before[st] = nil end
-		local ok, proposal = pcall(stopProposal, edge.id, stopResource(read.year()), player, name, param, without)
+		local ok, proposal = pcall(stopProposal, edge.id, build.stopResource(read.year()), player, name, param, without)
 		if not ok then
 			read.log("proposal", "stop proposal failed: " .. tostring(proposal))
 			return done(nil, "proposal")
