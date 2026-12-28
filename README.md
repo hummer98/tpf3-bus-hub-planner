@@ -11,7 +11,7 @@ There are many lovely mods that plan bus and tram lines, but most of them decide
 ## Problems it sets out to solve
 
 - Unlike in real public transport, demand in TF3 is flat: it does not change with the time of day. Loop lines therefore do not work well, except at the very beginning.
-- Real networks often run several lines along the same corridor and then branch them. From what I have observed of how passengers choose their way, the load does not reliably even out in TF3: they do not take into account how crowded a line is, so a tiny difference tends to send the traffic to the shortest route. This mod grew out of that insight: town transport runs more smoothly with lines that meet at a hub and do not duplicate each other.
+- Real networks often run several lines along the same street and then have them branch off. In TF3, however, passengers choose a line first and then wait for it, and they often let a bus of another line go by even if it arrives first and has free seats. Splitting the same number of vehicles between two lines therefore tends to make the wait longer (about twice as long in my tests). That is why this mod is built around lines that meet at a hub and overlap as little as possible.
 
 ## What it does
 
@@ -63,7 +63,7 @@ Languages: English, Japanese, German, Spanish, French, Italian, Korean, Dutch, P
 ### 解決したい課題
 
 - 現実の公共交通網と違い、交通需要が時間に影響されず平坦になるTF3においてはループ路線はごく初期を除いてうまく機能しません。
-- 現実の公共交通網では、同じ方向に向かう停留所に複数の路線を設けて分岐させることがよくあります。しかし乗客のアルゴリズムを観察したところ、乗客は"路線の混雑具合"を元に経路を選ばないため、ごく僅かな差で最短ルート側に交通が集中しやすく、期待どおりに平滑化されるかどうかが不安定です。したがって、ハブ型かつ重複路線を持たない方が市内交通は円滑になるという洞察から本MODは生まれました。
+- 現実の公共交通網では、同じ道に複数の路線を重ね、その先で分岐させることがよくあります。しかしTF3の乗客は、乗る路線を決めてから停留所で待ち、別の路線のバスが空席のある状態で先に来ても、見送ることがよくあります。そのため、同じ台数を2本の路線に分けると、待ち時間が長くなりがちです（試した範囲では約2倍）。そこで本MODは、路線をハブに集め、なるべく重ねない組み方を基本にしています。
 
 ### できること
 
