@@ -509,12 +509,6 @@ function data()
 		end
 	end
 
-	-- the right-click menu
-	add("R::Component!bhp-menu", { padding = { 4, 6, 4, 6 }, backgroundColor = { 0.09, 0.12, 0.19, 0.97 },
-		borderWidth = { 1, 1, 1, 1 }, borderColor = { 0.23, 0.27, 0.38, 1 } })
-	add("TextView!bhp-menu-title", { fontSize = 12, color = { 0.6, 0.65, 0.75, 1 }, margin = { 0, 0, 3, 0 } })
-	add("Button!bhp-menu-item", { backgroundColor1 = { 0, 0, 0, 0 }, borderWidth = { 0, 0, 0, 0 }, padding = { 2, 6, 2, 6 } })
-
 	-- the groups: one section per group, as the agreed mock
 	-- (section.lua): base's ContentCard, its heading the
 	-- group's name, the card's ground and border base's
@@ -543,6 +537,8 @@ function data()
 	local RAIL = okG and geometry.RAIL_MARK or 16
 	add("R::Component!bhp-hubcand-rail", box({ RAIL, RAIL }))
 	add("ImageView!bhp-hubcand-rail-icon", with(box({ RAIL, RAIL }), { color = C.NeutralLight }))
+	-- one on no road (spec 11.81): Warning, a note the player can act on
+	add("ImageView!bhp-hubcand-apart-icon", with(box({ RAIL, RAIL }), { color = C.Warning }))
 	-- the right side: base's TabWidget as it comes (its tabs, the content's
 	-- ground, border and padding TAB_PAD), SIDE wide.
 	-- In a tab the cards scroll, and the foot (the sentence of what was
@@ -1101,6 +1097,48 @@ function data()
 	add("Window!popover!bhp-term-menu Window::Content", { padding = { 8, 8, 8, 8 } })
 	add("R::Component!bhp-term-menu > BoxLayout", { innerSpacing = { 0, GT } })
 	add("Button!bhp-term-item", { minSize = { 120, SMALL }, gravity = { -1, -1 } })
+	-- the map's right-click menus (spec 11.80, ui.lua BhpMapMenu; the agreed
+	-- mock's sizes at 1.5 screen px a UI px): the ground and border of the
+	-- menu above, opaque, on the card's pictures (no window here: the menu
+	-- lies on the map), 250 wide with its padding, wider for a longer line
+	add("R::Component!bhp-menu", { padding = { 6, 6, 6, 6 }, margin = { 0, 0, 0, 0 }, backgroundImage1 = SURFACE,
+		backgroundColor1 = C.BaseLight, borderImage = CONTOUR, borderColor = C.AccentLight, minSize = { 238, -1 } })
+	add("R::Component!bhp-menu > BoxLayout", { innerSpacing = { 0, 0 } })
+	-- its head: the name, the groups the stop is in under it, the × at the
+	-- right end by the name's line
+	add("R::Component!bhp-menu-head", { padding = { 2, 3, 4, 6 }, margin = { 0, 0, 0, 0 }, gravity = { -1, 0 } })
+	add("R::Component!bhp-menu-head > BoxLayout", { innerSpacing = { GAP, 0 } })
+	add("R::Component!bhp-menu-head > BoxLayout > *", { gravity = { 0, 0 } })
+	add("R::Component!bhp-menu-head > BoxLayout > R::Component!bhp-spacer", { gravity = { -1, 0 } })
+	add("R::Component!bhp-menu-title", { padding = { 0, 0, 0, 0 }, margin = { 0, 0, 0, 0 } })
+	add("R::Component!bhp-menu-title > BoxLayout", { innerSpacing = { 0, 2 } })
+	add("TextView!bhp-menu-name", { color = C.NeutralLightest, fontWeight = "Medium" })
+	add("TextView!bhp-menu-note", { color = C.NeutralLight, gravity = { 0, 0.5 } })
+	add("R::Component!bhp-menu-groups", { padding = { 0, 0, 0, 0 }, margin = { 0, 0, 0, 0 } })
+	add("R::Component!bhp-menu-groups > BoxLayout", { innerSpacing = { 10, 0 } })
+	add("R::Component!bhp-menu-group", { padding = { 0, 0, 0, 0 }, margin = { 0, 0, 0, 0 } })
+	add("R::Component!bhp-menu-group > BoxLayout", { innerSpacing = { TIGHT, 0 } })
+	add("R::Component!bhp-menu-swatch", { size = { 10, 10 }, minSize = { 10, 10 }, maxSize = { 10, 10 },
+		padding = { 0, 0, 0, 0 }, margin = { 0, 0, 0, 0 }, gravity = { 0, 0.5 } })
+	-- the lines in it: as wide as the menu (bhp-sep is the card's width)
+	add("R::Component!bhp-menu-sep", { size = { -1, 1 }, minSize = { -1, 1 }, maxSize = { -1, 1 }, gravity = { -1, 0 },
+		margin = { 4, 2, 4, 2 }, backgroundColor = C.BaseVeryLight })
+	-- a row: base's Button as it is (its border shows with the mouse on it),
+	-- as wide as the menu, its icon and text from the left (base centres a
+	-- button's content, builtin.css.lua Button::Layout > *)
+	add("Button!bhp-menu-item", { padding = { 4, 6, 4, 6 }, margin = { 0, 0, 0, 0 }, gravity = { -1, 0 } })
+	add("Button!bhp-menu-item Button::Layout > *", { gravity = { 0, 0.5 } })
+	add("Button!bhp-menu-item Button::Layout > R::Component > BoxLayout", { innerSpacing = { GAP, 0 } })
+	add("Button!bhp-menu-item ImageView", with(box({ SMALL_ICON, SMALL_ICON }), { gravity = { 0, 0.5 } }))
+	add("R::Component!bhp-menu-words", { padding = { 0, 0, 0, 0 }, margin = { 0, 0, 0, 0 }, gravity = { 0, 0.5 } })
+	add("R::Component!bhp-menu-words > BoxLayout", { innerSpacing = { TIGHT, 0 } })
+	-- one that cannot be pressed now (ui.lua partsButton's why): grey as the
+	-- secondary buttons above, no border with the mouse on it
+	for _, st in ipairs({ "", ":hover", ":active" }) do
+		add("Button!bhp-menu-item!disabled" .. st, { borderColor = C.Invisible, backgroundColor1 = C.Invisible })
+	end
+	add("Button!bhp-menu-item!disabled Button::Layout TextView", { color = C.NeutralDark })
+	add("Button!bhp-menu-item!disabled Button::Layout ImageView", { color = C.NeutralDark })
 	-- a waypoint row's × (spec 11.30, ui.lua) on a row the next build
 	-- takes off: the room it would take, as high as it (the row stays a
 	-- stop row's height, section.SMALL)

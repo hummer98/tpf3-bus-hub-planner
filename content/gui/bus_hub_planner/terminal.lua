@@ -260,7 +260,7 @@ end
 
 -- The station groups a stop row of the planner's list stands for in group
 -- g of plan p: stop "hub" (the group's own first stop g.start, else the
--- hub's station group and the street stop it got, else the stop that is
+-- hub's station group, else the stop that is
 -- the hub, as the list's hub row and e2e_proto.linestops label them) or a
 -- stop id (its entity). Returns a set, or nil and why ("noHub", "noStop",
 -- "notPlaced").
@@ -272,7 +272,6 @@ function terminal.stationGroups(p, g, stop)
 			set[g.start.group] = true
 		elseif type(p.hub) == "table" and p.hub.kind == "cand" then
 			if p.hub.id ~= nil then set[p.hub.id] = true end
-			if p.hub.busStop ~= nil then set[p.hub.busStop] = true end
 		elseif type(p.hub) == "table" and p.hub.kind == "stop" then
 			for _, s in ipairs(p.stops or {}) do
 				if s.id == p.hub.id and s.entity ~= nil then set[s.entity] = true end

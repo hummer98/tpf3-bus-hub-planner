@@ -9,6 +9,7 @@ local planMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/plan.lua"
 local hand = require "hummer_bus_hub_planner::/gui/bus_hub_planner/handstop.lua"
 local geometry = require "hummer_bus_hub_planner::/gui/bus_hub_planner/geometry.lua"
 local present = require "hummer_bus_hub_planner::/gui/bus_hub_planner/present.lua"
+local section = require "hummer_bus_hub_planner::/gui/bus_hub_planner/section.lua"
 local trace = require "hummer_bus_hub_planner::/gui/bus_hub_planner/trace.lua"
 local read = require "hummer_bus_hub_planner::/gui/bus_hub_planner/game_read.lua"
 -- base's "Select Terminals" from a built group's stop row (spec 11.47 stage 2)
@@ -626,8 +627,8 @@ function controls.mapChart(m)
 end
 
 -- The marks a press on the map belongs to, not to a line under them (spec
--- 11.9): the hub's tag, the hub's H and the train stations' marks, from
--- the map's last draw (m.mapMarkers), in map px. Whether a press on them
+-- 11.9): the hub's tag, the hub's H and the train stations' and the ports'
+-- marks (one class), from the map's last draw (m.mapMarkers), in map px. Whether a press on them
 -- reaches the map at all is not known [推測: a Component with a tooltip
 -- and no button, ui.lua candMark], so they are left out here either way.
 local function pressMarks(m, v)
@@ -765,11 +766,15 @@ function controls.openMenu(m, id, old)
 	if not s then return false end
 	if m.tab ~= "stops" and (s.excluded or not s.phys)
 		and not (s.excluded and s.terminal and s.phys and not s.tramOnly) then return false end
+	-- (whether it can be deleted: the lines that stop there now)
+	if m.tab == "stops" and s.entity ~= nil then model.readStopLines(m, s.entity) end
+	-- a menu with nothing to do (a station building's hub on the stops tab)
+	-- does not open; the one open on another stop closes, as on a press
+	-- away from it
+	if #controls.menuItems(m, id) == 0 then return controls.closeMenu(m) end
 	m.menu = { id = id, from = old and s.from ~= nil or nil }
 	m.wpMenu = nil
 	model.clearNote(m)
-	-- (whether it can be deleted: the lines that stop there now)
-	if m.tab == "stops" and s.entity ~= nil then model.readStopLines(m, s.entity) end
 	return true
 end
 
@@ -815,22 +820,22 @@ end
 -- visit, q }), sel the mark (model.waypointMarks' entry, or { line, visit,
 -- q, wp }): that waypoint, not the first of its key (an out-and-back's way
 -- back has the same key, spec 11.48). Only on a mark drawn now whose menu
--- has an entry besides closing it (a live one, any group's: spec 11.48).
+-- has an entry (a live one, any group's: spec 11.48).
 -- Returns whether the menu opened.
 function controls.openWpMenu(m, gid, sel)
 	local items = controls.wpMenuItems(m, gid, sel)
-	if #items < 2 then return false end
+	if #items == 0 then return false end
 	m.menu = nil
 	m.wpMenu = { group = gid, wp = sel.wp, line = sel.line, visit = sel.visit, q = sel.q }
 	return true
 end
 
 -- The entries of a waypoint mark's menu (by default the open one's), in
--- the order shown: { key, label, run }. "wpdeleteone" (この通過点を削除: the
+-- the order shown (menuItems' form). "wpdeleteone" (この通過点を削除: the
 -- waypoint off the game's line at once, model.dropWaypoint with buildMod
 -- and refresh, spec 11.48) on a live mark (on the game's line now, no
 -- planned one) of a group the map marks (model.waypointMarkGroups), any
--- route (in place of 11.36's question 1); "close".
+-- route (in place of 11.36's question 1).
 function controls.wpMenuItems(m, gid, sel, buildMod, refresh)
 	if gid == nil and m.wpMenu then gid, sel = m.wpMenu.group, m.wpMenu end
 	local g = gid ~= nil and planMod.group(m.state, gid) or nil
@@ -840,16 +845,11 @@ function controls.wpMenuItems(m, gid, sel, buildMod, refresh)
 	if not marked then return {} end
 	local mk = model.waypointMark(m, g, sel)
 	if not mk then return {} end
-	local items = {}
-	local function item(key, label, fn) items[#items + 1] = { key = key, label = label, run = fn } end
-	if mk.live then
-		local which = { line = mk.line, visit = mk.visit, q = mk.q, wp = mk.wp }
-		item("wpdeleteone", T("BHP_MENU_WPDELETE_ONE"), function()
-			return (model.dropWaypoint(m, buildMod, gid, which, refresh))
-		end)
-	end
-	item("close", T("BHP_MENU_CLOSE"), function() end)
-	return items
+	if not mk.live then return {} end
+	local which = { line = mk.line, visit = mk.visit, q = mk.q, wp = mk.wp }
+	return { { key = "wpdeleteone", icon = "trash", label = T("BHP_MENU_WPDELETE_ONE"), run = function()
+		return (model.dropWaypoint(m, buildMod, gid, which, refresh))
+	end } }
 end
 
 -- One entry of a waypoint mark's menu by its key (gid, sel: the mark the
@@ -866,77 +866,192 @@ function controls.pickWpMenu(m, key, gid, sel, buildMod, refresh)
 	return false
 end
 
+-- The widest a tooltip's line is let get (UI px): the game does not fold a
+-- text tooltip, so a longer one can run off the screen
+local TIP_WIDTH = 800
+-- Names one after another in a tooltip, with(list) its whole sentence:
+-- in one line, or, when that is wider than TIP_WIDTH, a line each (the words
+-- the same)
+local function namesTip(m, names, with)
+	local sep = T("BHP_PLACE_SEP")
+	local tip = with(table.concat(names, sep))
+	-- (a tooltip's font is the body's size in each of the game's settings)
+	if section.textWidth(tip, section.fonts(m.fontScale).body) <= TIP_WIDTH then return tip end
+	return with(table.concat(names, (sep:gsub("%s+$", "")) .. "\n"))
+end
+
+-- A menu row's tooltip naming groups gids (key: BHP_MENU_TIP_OUT, the ones
+-- the stop leaves; BHP_MENU_TIP_STAY, the ones it stays in); nil for none.
+local function groupsTip(m, key, gids)
+	local names = {}
+	for i, gid in ipairs(gids) do names[i] = model.menuName(m, planMod.group(m.state, gid)) end
+	if #names == 0 then return nil end
+	return namesTip(m, names, function(list) return T(key, { groups = list }) end)
+end
+
 -- The entries of the menu of a stop (by default the open menu's), in the
--- order shown: { key, label, run, why (it cannot be pressed: the tooltip) }.
+-- order shown: { key, label, run, icon (section.ICON), group (the id of the
+-- group whose colour square stands before the text), sep (a line over it),
+-- tip (the tooltip), why (it cannot be pressed: the tooltip) }. Closing the
+-- menu is no entry (its × and a press off it, spec 11.80).
 function controls.menuItems(m, stopId)
 	local id = stopId or (m.menu and m.menu.id)
 	local s = id and planMod.stop(m.state, id)
 	if not s then return {} end
 	local items = {}
-	local function item(key, label, fn) items[#items + 1] = { key = key, label = label, run = fn } end
+	local function item(key, icon, label, fn)
+		local it = { key = key, icon = icon, label = label, run = fn }
+		items[#items + 1] = it
+		return it
+	end
 	-- the stops tab: in or out of the plan, nothing about groups or the hub
 	if m.tab == "stops" then
 		local refused, lines = model.eraseRefused(m, s.id)
 		-- one the button deletes or moves: only taking that back
 		if s.erase or s.from then
 			local why = model.unmarkRefused(m, s.id) and T("BHP_HAND_TAKEN") or nil
-			if s.erase then item("unerase", T("BHP_MENU_UNERASE"), function() model.unerase(m, s.id) end)
-			else item("unmove", T("BHP_MENU_UNMOVE"), function() model.unmove(m, s.id) end) end
+			if s.erase then item("unerase", "undo", T("BHP_MENU_UNERASE"), function() model.unerase(m, s.id) end)
+			else item("unmove", "undo", T("BHP_MENU_UNMOVE"), function() model.unmove(m, s.id) end) end
 			items[#items].why = why
-			item("close", T("BHP_MENU_CLOSE"), function() end)
 			return items
 		end
 		if s.excluded then
-			item("restore", T("BHP_MENU_RESTORE"), function() model.restore(m, s.id) end)
+			item("restore", "undo", T("BHP_MENU_RESTORE"), function() model.restore(m, s.id) end)
 			items[#items].why = controls.restoreWhy(m, s.id)
 		elseif s.id ~= planMod.hubStopId(m.state) then
-			item("exclude", T("BHP_MENU_EXCLUDE"), function() model.exclude(m, s.id) end)
+			item("exclude", "exclude", T("BHP_MENU_EXCLUDE"), function() model.exclude(m, s.id) end)
 		end
 		-- (none on a station building's: it is not this window's to delete)
 		if refused ~= "building" then
-			item("erase", T("BHP_MENU_ERASE"), function() model.eraseStop(m, s.id) end)
+			item("erase", "trash", T("BHP_MENU_ERASE"), function() model.eraseStop(m, s.id) end)
 			if refused == "hub" then items[#items].why = T("BHP_MENU_ERASE_HUB")
 			elseif refused == "line" then items[#items].why = T("BHP_MENU_ERASE_LINES", { n = lines })
 			elseif refused then items[#items].why = T("BHP_MENU_ERASE_NO") end
 		end
-		item("close", T("BHP_MENU_CLOSE"), function() end)
 		return items
 	end
 	-- an excluded terminal (a freight one, excluded from the start): only
 	-- the hub, as its square chose it before the list of 2026-11-30
 	if s.excluded and s.terminal and s.phys and not s.tramOnly then
-		item("hub", T("BHP_MENU_HUB"), function() model.stopToHub(m, s) end)
-		item("close", T("BHP_MENU_CLOSE"), function() end)
+		item("hub", "stations", T("BHP_MENU_HUB"), function() model.stopToHub(m, s) end)
 		return items
 	end
 	if s.excluded or not s.phys then return {} end
+	-- the groups the stop is in: the current one, the others, and those an
+	-- entry takes it out of for good. A group whose lines start at the stop
+	-- (start) stops there whatever group it is in, so it is not said to
+	-- lose it
+	local current = m.state.current
+	local inCurrent, others, leaves = false, {}, {}
+	for _, gid in ipairs(planMod.groupsOf(m.state, s)) do
+		local g = planMod.group(m.state, gid)
+		if gid == current then inCurrent = true else others[#others + 1] = gid end
+		if not (type(g.start) == "table" and g.start.stop == s.id) then leaves[#leaves + 1] = gid end
+	end
+	local otherLeaves = {}
+	for _, gid in ipairs(leaves) do
+		if gid ~= current then otherLeaves[#otherLeaves + 1] = gid end
+	end
+	-- an entry about the current group: its name in the text, its colour
+	-- square before it
+	local function groupItem(key, icon, textKey, fn)
+		local it = item(key, icon, T(textKey, { group = model.menuName(m, planMod.group(m.state, current)) }), fn)
+		it.group = current
+		return it
+	end
 	-- first: putting a stop into the current group is this entry's now,
 	-- not a click's (spec 11.9). Shown unless the stop is in the current
-	-- group alone (plan.canJoin); a stop of other groups too leaves them
-	-- ("入れる" moves it). "Work on its
+	-- group alone; a stop of other groups leaves them, so the text says what
+	-- the one act (model.join) comes to (spec 11.80). "Work on its
 	-- group" is gone: a click on the stop does that
-	if planMod.canJoin(m.state, s.id) then
-		item("join", T("BHP_MENU_JOIN", { group = model.menuName(m, planMod.group(m.state, m.state.current)) }),
-			function() model.join(m, s.id) end)
+	if planMod.canJoin(m.state, s.id) and not (inCurrent and #others == 0) then
+		local icon, textKey = "add", "BHP_MENU_JOIN"
+		if inCurrent then icon, textKey = "only", "BHP_MENU_ONLY"
+		elseif #others > 0 then icon, textKey = "move", "BHP_MENU_MOVE" end
+		groupItem("join", icon, textKey, function() model.join(m, s.id) end).tip =
+			groupsTip(m, "BHP_MENU_TIP_OUT", otherLeaves)
+	end
+	if planMod.canShare(m.state, s.id) then
+		groupItem("share", "add", "BHP_MENU_SHARE", function() model.share(m, s.id) end).tip =
+			groupsTip(m, "BHP_MENU_TIP_STAY", others)
 	end
 	-- excluding is the stops tab's (it is for the coverage plan); here the
 	-- stop only leaves the current group (spec 3.3).
 	-- Shown only for a stop of the current group (plan.canLeave)
 	if planMod.canLeave(m.state, s.id) then
-		item("leave", T("BHP_MENU_LEAVE"), function() model.leave(m, s.id) end)
+		groupItem("leave", "quit", "BHP_MENU_LEAVE", function() model.leave(m, s.id) end).tip =
+			groupsTip(m, "BHP_MENU_TIP_STAY", others)
 	end
-	item("newgroup", T("BHP_MENU_NEWGROUP"), function() newGroupAt(m, s.id) end)
+	-- (the line between the current group's entries and the rest)
+	local sep = #items > 0 or nil
+	local new = item("newgroup", "lineplus", T("BHP_MENU_NEWGROUP"), function() newGroupAt(m, s.id) end)
+	new.sep, new.tip = sep, groupsTip(m, "BHP_MENU_TIP_OUT", leaves)
 	-- a terminal becomes the hub as a station (model.stopToHub); a
 	-- tram-only stop is no hub (spec 11.75)
-	if not s.tramOnly then item("hub", T("BHP_MENU_HUB"), function() model.stopToHub(m, s) end) end
-	item("close", T("BHP_MENU_CLOSE"), function() end)
+	if not s.tramOnly then item("hub", "stations", T("BHP_MENU_HUB"), function() model.stopToHub(m, s) end) end
 	return items
+end
+
+-- The groups a menu's head names, at most; the rest as "+n"
+local HEAD_GROUPS = 2
+
+-- The head of the open menu (spec 11.80): { name (cut to the menu's width),
+-- tip (the whole name, only when cut), none (the stop is in no group and no
+-- group's lines start at it: its sentence), groups =
+-- { { id, name (cut) } }, more ("+n"), groupsTip (every name whole, when
+-- one is cut or left out) }; nil when no menu is open or
+-- its stop or waypoint is gone. A stop's: its name; on the lines tab, but
+-- for an excluded one, the groups it is in too. A waypoint's: "Waypoint
+-- after {stop}", only the stop's name in it cut.
+function controls.menuHead(m)
+	local F = section.fonts(m.fontScale)
+	if m.wpMenu then
+		local g = planMod.group(m.state, m.wpMenu.group)
+		local mk = g and model.waypointMark(m, g, m.wpMenu)
+		if not mk then return nil end
+		local stop = tostring(model.waypointStopName(m, g, mk) or "")
+		local function with(name) return T("BHP_TIP_WPMARK", { stop = name }) end
+		local head = { name = with(section.fitIn(stop, F.body, model.MENU_NAME, with, "...")) }
+		if head.name ~= with(stop) then head.tip = with(stop) end
+		return head
+	end
+	local s = m.menu and planMod.stop(m.state, m.menu.id)
+	if not s then return nil end
+	local whole = tostring(s.name or "")
+	local head = { name = section.fit(whole, F.body, model.MENU_NAME) }
+	if head.name ~= whole then head.tip = whole end
+	if m.tab == "stops" or s.excluded then return head end
+	local gids = planMod.groupsOf(m.state, s)
+	if #gids == 0 then
+		-- a stop some group's lines start at is in no group's list, but the
+		-- lines do stop there: nothing said. (A group without the hub has
+		-- the plan's hub as its start only in name)
+		for _, g in ipairs(m.state.groups) do
+			if planMod.groupHubId(m.state, g) == s.id and (type(g.start) == "table" or not g.noHub) then return head end
+		end
+		head.none = T("BHP_MENU_NOGROUP")
+		return head
+	end
+	local names, cut = {}, #gids > HEAD_GROUPS
+	head.groups = {}
+	for i, gid in ipairs(gids) do
+		names[i] = tostring(planMod.groupName(planMod.group(m.state, gid)) or "?")
+		if i <= HEAD_GROUPS then
+			local name = section.fit(names[i], F.annotation, #gids > 1 and model.MENU_NAME_TWO or model.MENU_NAME)
+			cut = cut or name ~= names[i]
+			head.groups[i] = { id = gid, name = name }
+		end
+	end
+	if #gids > HEAD_GROUPS then head.more = "+" .. (#gids - HEAD_GROUPS) end
+	if cut then head.groupsTip = namesTip(m, names, function(list) return list end) end
+	return head
 end
 
 -- One menu entry by its key. stopId: the stop the menu was drawn for (nil:
 -- the open menu's). Returns true, or false when that menu has no such entry
--- (nothing done then).
+-- (nothing done then). "close" is the menu's × (no entry of its own).
 function controls.pickMenu(m, key, stopId)
+	if key == "close" then return controls.closeMenu(m) end
 	for _, it in ipairs(controls.menuItems(m, stopId)) do
 		if it.key == key then
 			if it.why then return false end
@@ -1020,8 +1135,8 @@ function controls.restoreStop(m, id)
 	return model.restore(m, id)
 end
 
--- "Place stops (n to add)": only when the plan has stops to place, the
--- hub station's street stop among them (model.toPlaceCount), to move
+-- "Place stops (n to add)": only when the plan has stops to place
+-- (model.toPlaceCount), to move
 -- (model.toMoveCount) or to delete (model.toDeleteCount).
 function controls.canPlace(m)
 	return model.toPlaceCount(m) + model.toMoveCount(m) + model.toDeleteCount(m) > 0 and not model.isBusy(m)
@@ -1957,9 +2072,42 @@ function controls.canBuild(m)
 end
 
 function controls.build(m, buildMod, refresh, opts)
-	if not controls.canBuild(m) then return false end
+	-- (a far depot asked about: its question first, model.askFar)
+	if not controls.canBuild(m) or m.farAsk then return false end
 	model.build(m, buildMod, refresh, opts)
 	return true
+end
+
+------------------------------------------------------------------------
+-- the game's lines changed since the window read them (spec 11.82)
+------------------------------------------------------------------------
+
+-- What the reading of the lines by itself waits for: it makes the model
+-- anew, which would end what the player or the game is in the middle of.
+-- nil when nothing is. dialog: whether the replace dialog is up. (A stop row
+-- dragged is ui.lua's to tell.)
+function controls.rereadWait(m, dialog)
+	if model.isBusy(m) then return "busy" end
+	-- (the made lines' ways not yet set against the build's plan)
+	if m.wayCheck then return "wayCheck" end
+	if m.press or m.dragging then return "mapDrag" end
+	if model.handHeld(m) then return "hold" end
+	if m.nameEdit then return "name" end
+	if m.menu or m.wpMenu then return "menu" end
+	local c = terminal.current
+	if c then return type(c) == "table" and c.kind ~= nil and tostring(c.kind) or "terminal" end
+	if dialog then return "dialog" end
+	-- (a far depot to be asked about, also while a failure's dialog is up
+	-- before it: what waits for the answer is the model's)
+	if m.farAsk then return "farDepot" end
+	return nil
+end
+
+-- "読み直す" beside "路線が変更されています": not while a build or a
+-- purchase runs, nor before its lines are checked, nor while a far depot is
+-- asked about.
+function controls.canReread(m)
+	return not model.isBusy(m) and m.wayCheck == nil and m.farAsk == nil
 end
 
 ------------------------------------------------------------------------

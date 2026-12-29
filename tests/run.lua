@@ -867,6 +867,166 @@ test("plan: join puts a stop into the current group, also an existing one", func
 	eq(plan.join(s, nil), false)
 end)
 
+test("spec 11.80 plan: share keeps the stop in its groups and adds the current one", function()
+	local s = sample()
+	plan.newGroupFrom(s, "n1") -- group 1 = {n1}
+	plan.newGroupFrom(s, "n2") -- group 2 = {n2}
+	plan.setCurrent(s, 1)
+	for _, g in ipairs(s.groups) do g.kindAuto = true end
+	-- (each group's kind settled by its stops before the press)
+	plan.autoKind(s)
+	local home, g1, g2 = plan.group(s, 0), plan.group(s, 1), plan.group(s, 2)
+	local stops, sig, kind = ids(plan.groupStops(s, 0)), plan.signature(s, home), home.kind
+	local before = plan.clone(s)
+	truthy(plan.canShare(s, "n3"))
+	truthy(plan.share(s, "n3"))
+	local n3 = plan.stop(s, "n3")
+	eq(n3.group, 0); eq(n3.alsoIn[1], true)
+	eq(ids(plan.groupStops(s, 1)), "n1,n3")
+	eq(ids(plan.groupStops(s, 0)), stops); eq(plan.signature(s, home), sig)
+	eq(home.kind, kind); eq(home.kindAuto, true, "the group it was in keeps its own kind's mark")
+	eq(g1.kindAuto, nil); eq(g2.kindAuto, true)
+	eq(plan.share(s, "n3"), false, "in it already")
+	-- a third group
+	plan.setCurrent(s, 2)
+	truthy(plan.share(s, "n3"))
+	eq(table.concat(plan.groupsOf(s, n3), ","), "0,1,2")
+	eq(ids(plan.groupStops(s, 1)), "n1,n3"); eq(ids(plan.groupStops(s, 0)), stops)
+	-- out of both again: as before, but for the kinds' marks
+	truthy(plan.leave(s, "n3"))
+	plan.setCurrent(s, 1)
+	truthy(plan.leave(s, "n3"))
+	eq(n3.group, 0); eq(n3.alsoIn, nil)
+	for i, g in ipairs(before.groups) do
+		eq(ids(plan.groupStops(s, g.id)), ids(plan.groupStops(before, g.id)))
+		eq(plan.signature(s, s.groups[i]), plan.signature(before, g))
+	end
+end)
+
+test("spec 11.80 plan: canShare", function()
+	local function state()
+		local s = sample()
+		plan.newGroupFrom(s, "n1")
+		return s
+	end
+	-- no, and share changes nothing
+	local function refused(s, id, what)
+		local before = plan.clone(s)
+		eq(plan.canShare(s, id), false, what)
+		eq(plan.share(s, id), false, what)
+		eq(plan.stop(s, id) and plan.stop(s, id).group, plan.stop(before, id) and plan.stop(before, id).group, what)
+		for i, g in ipairs(before.groups) do
+			eq(plan.signature(s, s.groups[i]), plan.signature(before, g), what)
+			eq(s.groups[i].kindAuto, g.kindAuto, what)
+		end
+	end
+	local s = state()
+	eq(plan.canShare(s, "n2"), true)
+	refused(s, "n1", "in the current group")
+	refused(s, nil, "nil")
+	refused(s, "nope", "no such stop")
+	plan.stop(s, "n1").alsoIn = { [0] = true }
+	refused(s, "n1", "in the current group and another")
+	s = state(); plan.stop(s, "n2").group = nil
+	refused(s, "n2", "in no group")
+	s = state(); plan.exclude(s, "n2")
+	refused(s, "n2", "excluded")
+	s = state(); plan.setHub(s, { kind = "stop", id = "n2" })
+	refused(s, "n2", "the hub")
+	s = state(); plan.group(s, 1).start = { stop = "n2", group = 5 }
+	refused(s, "n2", "the current group's lines start there")
+	s = state(); plan.group(s, 0).start = { stop = "n2", group = 5 }
+	eq(plan.canShare(s, "n2"), true, "another group's start is no bar")
+	s = state(); plan.stop(s, "n2").erase = { x = 0, y = 0 }
+	refused(s, "n2", "marked to delete")
+	s = state(); plan.stop(s, "n2").from = { entity = 1, x = 0, y = 0 }
+	refused(s, "n2", "marked to move")
+	s = state(); s.current = 99
+	refused(s, "n2", "no current group")
+	s = state(); plan.stop(s, "n2").tramOnly = true
+	eq(plan.canShare(s, "n2"), true, "the entry stays, its press says why")
+	eq(plan.share(s, "n2"), false, "a tram-only stop into a bus group")
+	-- its first group is gone from the plan: one it is still in is its first
+	s = state()
+	plan.newGroupFrom(s, "n3")
+	local n2 = plan.stop(s, "n2")
+	n2.group, n2.alsoIn = 77, { [0] = true, [1] = true }
+	truthy(plan.share(s, "n2"))
+	eq(n2.group, 0); eq(n2.alsoIn[0], nil); eq(n2.alsoIn[1], true); eq(n2.alsoIn[2], true)
+	s = state(); plan.stop(s, "n2").group = 77
+	refused(s, "n2", "only in a group that is gone")
+end)
+
+-- X alone in a group not built, also added to the current group; out of the
+-- plan (out), its first group goes with it; back in (back): the current group
+-- alone, not the list's first one as a stop new to a town without lines
+do
+	local function shared(tail)
+		local s = sample()
+		plan.newGroupFrom(s, "n1")
+		local a = s.current
+		plan.newGroupFrom(s, "n2")
+		local b = s.current
+		truthy(plan.share(s, "n1"))
+		if tail then
+			plan.newGroupFrom(s, "n3")
+			plan.setCurrent(s, s.current)
+			truthy(plan.share(s, "n1"))
+		end
+		return s, plan.stop(s, "n1"), a, b
+	end
+	local WAYS = {
+		["left out and put back"] = { function(s) truthy(plan.exclude(s, "n1")) end, function(s) truthy(plan.restore(s, "n1")) end },
+		["to delete, taken back"] = { function(s) truthy(plan.eraseStop(s, "n1")) end, function(s) truthy(plan.unerase(s, "n1")) end },
+		["cargo alone, then not"] = { function(s) eq(plan.excludeCargo(s, { [901] = true }, false), 1) end,
+			function(s) eq(plan.excludeCargo(s, {}, false), 1) end },
+	}
+	for name, way in pairs(WAYS) do
+		test("spec 11.80 plan: a shared stop " .. name .. " after its first group is gone: in the groups it was added to, no other", function()
+			for _, three in ipairs({ false, true }) do
+				local s, n1, a, b = shared(three)
+				n1.entity, n1.phys = 901, true
+				way[1](s)
+				eq(plan.group(s, a), nil, "the first group stays")
+				way[2](s)
+				eq(n1.excluded, false)
+				eq(table.concat(plan.groupsOf(s, n1), ","), three and b .. "," .. s.current or tostring(b))
+				eq(n1.group, b)
+				if three then eq(n1.alsoIn[s.current], true) else eq(n1.alsoIn, nil) end
+				-- in no group that is left: as before, the first one
+				plan.stop(s, "n1").group, plan.stop(s, "n1").alsoIn = 77, nil
+				way[1](s); way[2](s)
+				eq(n1.group, s.groups[1].id)
+			end
+		end)
+	end
+end
+
+test("spec 11.80 plan: the place of a shared stop", function()
+	local function state()
+		local s = sample()
+		plan.newGroupFrom(s, "n1")
+		truthy(plan.join(s, "n2"))
+		-- both groups built, their orders the game's
+		for _, g in ipairs(s.groups) do
+			plan.takeLineOrder(g, plan.groupStops(s, g.id))
+			g.built = plan.signature(s, g)
+		end
+		-- (only stops that stand are asked about)
+		for _, x in ipairs(s.stops) do x.phys = true end
+		s.placeOf = function(g, others) return g.id == 1 and #others or nil end
+		return s
+	end
+	local joined, shared = state(), state()
+	local home = table.concat(plan.group(shared, 0).order, ",")
+	truthy(plan.join(joined, "n3")); truthy(plan.share(shared, "n3"))
+	eq(table.concat(plan.group(joined, 1).order, ","), "n1,n3,n2")
+	eq(table.concat(plan.group(shared, 1).order, ","), "n1,n3,n2")
+	eq(table.concat(plan.group(shared, 0).order, ","), home)
+	eq(plan.status(shared, plan.group(shared, 0)), "built")
+	eq(plan.status(shared, plan.group(shared, 1)), "changed")
+end)
+
 test("plan: double click makes a new group with the stop and makes it current", function()
 	local s = sample()
 	truthy(plan.newGroupFrom(s, "n3"))
@@ -2418,7 +2578,6 @@ test("codec: a plan survives the savegame form; the groups only the window's for
 	local s = sample()
 	plan.newGroupFrom(s, "n2")
 	plan.setHub(s, { kind = "stop", id = "n1" })
-	s.hub.busStop = 77
 	plan.markBuilt(s, { [s.current] = { lines = { 101, 102 } } })
 	plan.exclude(s, "n4")
 	s.stops[1].vec = userdata() -- live-only fields do not go into the save
@@ -2428,7 +2587,6 @@ test("codec: a plan survives the savegame form; the groups only the window's for
 	eq(back.option, 2)
 	eq(back.hub.kind, "stop")
 	eq(back.hub.id, "n1")
-	eq(back.hub.busStop, 77)
 	eq(#back.stops, #s.stops)
 	eq(plan.stop(back, "n4").excluded, true)
 	eq(plan.stop(back, "g900").entity, 900)
@@ -2511,54 +2669,30 @@ test("plan: moving the hub makes a built group changed", function()
 	eq(plan.status(s, g), "built")
 end)
 
-test("plan: a hub station's bus stop is kept when the hub moves away and back", function()
+test("plan and codec: the marks of a train station hub (before spec 11.84) are read, never written; a hub set has none", function()
 	local s = sample()
-	s.hub.busStop = 901
-	plan.setHub(s, { kind = "cand", id = 56 })
-	eq(s.hub.busStop, nil)
-	plan.setHub(s, { kind = "stop", id = s.stops[1].id })
-	plan.setHub(s, { kind = "cand", id = 55 })
-	eq(s.hub.busStop, 901)
-	local back = assert(codec.fromSaved(codec.toSaved(s)))
-	eq(#back.hubStops, 1)
-	eq(back.hubStops[1].station, 55)
-	eq(back.hubStops[1].stop, 901)
-end)
-
-test("plan and codec: a train station hub's street flag (the hub list of 2026-11-30) is kept, saved and read back; a stop has none", function()
-	local s = sample()
-	truthy(plan.setHub(s, { kind = "cand", id = 56, street = true }))
-	eq(s.hub.street, true)
-	local back = assert(codec.planFromText(assert(codec.planToText(s))))
-	eq(back.hub.street, true)
-	truthy(plan.setHub(s, { kind = "stop", id = s.stops[1].id, street = true }))
-	eq(s.hub.street, nil, "a stop is no station")
-	truthy(plan.setHub(s, { kind = "cand", id = 55 }))
+	truthy(plan.setHub(s, { kind = "cand", id = 56, street = true, busStop = 9 }))
 	eq(s.hub.street, nil)
-	back = assert(codec.planFromText(assert(codec.planToText(s))))
-	eq(back.hub.street, nil)
-	-- a saved plan before it, or a damaged flag
-	eq(codec.fromSaved({ v = codec.VERSION, groups = { { id = 0 } }, hub = { kind = "cand", id = 5 } }).hub.street, nil)
-	eq(codec.fromSaved({ v = codec.VERSION, groups = { { id = 0 } }, hub = { kind = "cand", id = 5, street = "yes" } }).hub.street, nil)
-	eq(codec.fromSaved({ v = codec.VERSION, groups = { { id = 0 } }, hub = { kind = "stop", id = "a", street = true } }).hub.street, nil)
-end)
-
-test("plan: keepHubStop records the station hub's street stop, once per station, and nothing for a stop or no hub", function()
-	local s = { hub = { kind = "cand", id = 5, busStop = 9 } }
-	plan.keepHubStop(s)
-	plan.keepHubStop(s)
-	eq(#s.hubStops, 1)
-	eq(s.hubStops[1].stop, 9)
-	s.hub.busStop = 10
-	plan.keepHubStop(s)
-	eq(#s.hubStops, 1)
-	eq(s.hubStops[1].stop, 10)
-	local t = { hub = { kind = "stop", id = "a" } }
-	plan.keepHubStop(t)
-	eq(#t.hubStops, 0)
-	local u = {}
-	plan.keepHubStop(u)
-	eq(#u.hubStops, 0)
+	eq(s.hub.busStop, nil)
+	truthy(plan.setHub(s, { kind = "stop", id = s.stops[1].id, street = true }))
+	eq(s.hub.street, nil)
+	-- a plan of that time: the window puts it right with what is read
+	local old = assert(codec.fromSaved({ v = codec.VERSION, hub = { kind = "cand", id = 5, busStop = 9, street = true },
+		hubStops = { { station = 6, stop = 10 }, { station = "x" }, "junk" } }))
+	eq(old.hub.busStop, 9)
+	eq(old.hub.street, true)
+	eq(#old.hubStops, 1)
+	eq(old.hubStops[1].station, 6)
+	eq(old.hubStops[1].stop, 10)
+	local saved = codec.toSaved(old)
+	eq(saved.hub.id, 5)
+	eq(saved.hub.busStop, nil)
+	eq(saved.hub.street, nil)
+	eq(saved.hubStops, nil)
+	-- none, or a damaged one
+	eq(codec.fromSaved({ v = codec.VERSION, hub = { kind = "cand", id = 5 } }).hub.street, nil)
+	eq(codec.fromSaved({ v = codec.VERSION, hub = { kind = "cand", id = 5, street = "yes" } }).hub.street, nil)
+	eq(codec.fromSaved({ v = codec.VERSION, hub = { kind = "stop", id = "a", street = true } }).hub.street, nil)
 end)
 
 test("codec: planToText of nil or non-tables", function()
@@ -6218,9 +6352,9 @@ test("proto: linestops without a plan, of a group not there, and with odd lists"
 	p.groups, p.hub = {}, nil
 	r = assert(proto.linestops({ town = 1, plan = p }))
 	eq(#r.groups, 0)
-	-- a candidate hub: its station group or the street stop it got
+	-- a candidate hub: its station group
 	p = lsPlan()
-	p.hub = { kind = "cand", id = 70, busStop = 71 }
+	p.hub = { kind = "cand", id = 71 }
 	r = assert(proto.linestops({ town = 1, plan = p, group = 0,
 		lineStops = function(l) return l == 501 and { { group = 71 }, { group = 11 }, { group = 12 } } or nil end }))
 	eq(r.groups[1].lines[1].game[1].stop, "hub")
@@ -6605,10 +6739,8 @@ test("plan: the hub's stop is a station hub's terminal too; an excluded stop of 
 	eq(plan.stop(s, "g5").mx, 3)
 	eq(plan.hubStopId(s), "g5", "the terminal that is the hub")
 	eq(plan.exclude(s, "g5"), false, "the hub's stop is not excluded")
-	s.hub = { kind = "cand", id = 200, busStop = 7 }
-	eq(plan.hubStopId(s), "g7", "the street stop of a station hub, a stop of the plan")
 	s.hub = { kind = "cand", id = 200 }
-	eq(plan.hubStopId(s), nil, "a train station with no stop")
+	eq(plan.hubStopId(s), nil, "a station that is no stop of the plan")
 	s.hub = nil
 	eq(plan.hubStopId(s), nil)
 	eq(plan.hubStopId(nil), nil)
@@ -10366,11 +10498,11 @@ do
 	end)
 
 	test("terminal: the row stop's station groups (hub kinds, a group's own first stop, a stop)", function()
-		local p = { hub = { kind = "cand", id = 31573, busStop = 31580 },
+		local p = { hub = { kind = "cand", id = 31573 },
 			stops = { { id = "n1", entity = 31660 }, { id = "n2" } } }
 		local g = { id = 0 }
 		local set = assert(terminal.stationGroups(p, g, "hub"))
-		eq(set[31573], true) eq(set[31580], true)
+		eq(set[31573], true)
 		eq(terminal.stationGroups(p, { start = { group = 777 } }, "hub")[31573], nil, "the group's own first stop only")
 		eq(terminal.stationGroups({ hub = { kind = "stop", id = "n1" }, stops = p.stops }, g, "hub")[31660], true)
 		eq(select(2, terminal.stationGroups({ stops = {} }, g, "hub")), "noHub")

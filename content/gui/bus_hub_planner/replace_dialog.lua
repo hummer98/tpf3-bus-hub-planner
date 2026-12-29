@@ -32,6 +32,7 @@ local current = nil
 -- again: its "入れ替える" must not act on a window that is gone). windows:
 -- the window api, else the one it was opened on. Nothing when none shown.
 function M.close(windows)
+	M.closeFar(windows)
 	local c = current
 	current = nil
 	if not c then return end
@@ -111,28 +112,37 @@ end
 
 M.NOTICE_KEY = "hummer_bus_hub_planner.notice"
 
--- the notice shown: { d, windows }; nil once closed
+-- the notice shown: { d, windows, onClosed }; nil once closed
 local notice = nil
 
+local function noticeClosed(me)
+	if type(me.onClosed) ~= "function" then return end
+	local ok, err = pcall(me.onClosed)
+	if not ok then read.log("noticeclosed:" .. tostring(err), "after the notice was closed: " .. tostring(err)) end
+end
+
 -- Closes the notice (its 閉じる, the planner closing, the e2e's
--- dialogclose). true when one was shown.
-function M.closeNotice(windows)
+-- dialogclose). true when one was shown. quiet: its onClosed is not told
+-- (the planner goes with it).
+function M.closeNotice(windows, quiet)
 	local c = notice
 	notice = nil
 	if not c then return false end
 	local r = recipe()
 	local w = windows or c.windows
 	if w and r then pcall(w.removeWindow, r, M.NOTICE_KEY) end
+	if not quiet then noticeClosed(c) end
 	return true
 end
 
 -- Opens the notice d ({ title, text, close }) on the window api windows,
 -- in place of one shown. true when it went up; false and why when not.
-function M.openNotice(windows, d)
+-- onClosed(): run once the player closed it (nil: nothing).
+function M.openNotice(windows, d, onClosed)
 	if type(d) ~= "table" then return false, "no dialog" end
 	local r = recipe()
 	if not windows or not r then return false, "no window container or dialog window" end
-	local me = { d = d, windows = windows }
+	local me = { d = d, windows = windows, onClosed = onClosed }
 	local ok, err = pcall(function()
 		pcall(windows.removeWindow, r, M.NOTICE_KEY)
 		windows.addWindow(r, M.NOTICE_KEY, {
@@ -142,8 +152,10 @@ function M.openNotice(windows, d)
 			-- 閉じる, Esc and a click outside: base calls onClose first
 			-- (dialog_react_util.tl 89-94) and nothing else is done
 			onClose = function()
-				if notice == me then notice = nil end
+				local first = notice == me
+				if first then notice = nil end
 				pcall(windows.removeWindow, r, M.NOTICE_KEY)
+				if first then noticeClosed(me) end
 			end,
 			choices = { { text = d.close } },
 			onBackChoiceIndex = 1,
@@ -162,9 +174,101 @@ function M.noticeShown()
 	return notice and notice.d or nil
 end
 
+------------------------------------------------------------------------
+-- The question before a purchase at a far depot (spec 11.83): the same base
+-- dialog under its own key, "この車庫で購入" left and "やめる" right, which
+-- Enter and Esc press.
+
+M.FAR_KEY = "hummer_bus_hub_planner.fardepot"
+
+-- the question shown: { d, windows, onAnswer, done, gone }; nil once closed
+local far = nil
+
+local function farAnswer(me, yes)
+	if me.done then return false end
+	me.done = true
+	if far == me then far = nil end
+	local ok, err = pcall(me.onAnswer, yes)
+	if not ok then read.log("faranswer:" .. tostring(err), "the far depot's answer stopped on an error: " .. tostring(err)) end
+	return true
+end
+
+-- Closes the question with no answer (the planner closing or opening
+-- again: nothing is bought from a window that is gone).
+function M.closeFar(windows)
+	local c = far
+	far = nil
+	if not c then return end
+	c.done = true
+	local r = recipe()
+	local w = windows or c.windows
+	if w and r then pcall(w.removeWindow, r, M.FAR_KEY) end
+end
+
+-- Opens the question d ({ title, text, ok, cancel }) on the window api
+-- windows. onAnswer(yes) runs once, however it is closed. Base calls a
+-- button's onClose before its onClick, the other way round for Esc, and
+-- onClose alone for a click outside (dialog_react_util.tl 18-35, 81-86
+-- [ソース, build 40464]): so onClose is no answer by itself, and is taken for
+-- "やめる" only when no button's came with it. later(fn): runs fn once that
+-- click is over; M.settleFar does it when later could not.
+-- true when it went up; false and why when not.
+function M.openFar(windows, d, onAnswer, later)
+	if type(d) ~= "table" then return false, "no dialog" end
+	local r = recipe()
+	if not windows or not r then return false, "no window container or dialog window" end
+	local me = { d = d, windows = windows, onAnswer = onAnswer }
+	me.close = function()
+		pcall(windows.removeWindow, r, M.FAR_KEY)
+		if me.done or me.gone then return end
+		me.gone = true
+		pcall(later, function() farAnswer(me, false) end)
+	end
+	me.choices = {
+		{ text = d.ok, isSecondary = true, onClick = function() farAnswer(me, true) end },
+		{ text = d.cancel, onClick = function() farAnswer(me, false) end },
+	}
+	local ok, err = pcall(function()
+		pcall(windows.removeWindow, r, M.FAR_KEY)
+		windows.addWindow(r, M.FAR_KEY, {
+			x = 0.5, y = 0.5,
+			windowTitle = d.title,
+			displayText = d.text,
+			onClose = me.close,
+			choices = me.choices,
+			onBackChoiceIndex = 2,
+		})
+	end)
+	if not ok then return false, tostring(err) end
+	far = me
+	return true
+end
+
+-- A question whose window is gone with no button pressed: "やめる". The
+-- window's step calls it, should later never have run.
+function M.settleFar()
+	if far and far.gone then farAnswer(far, false) end
+end
+
+-- the question shown: d or nil (the e2e's state, the tests)
+function M.farShown()
+	return far and not far.gone and far.d or nil
+end
+
+-- A button of the question pressed as base does it, its window first (the
+-- e2e's fardepot). false when none is shown.
+function M.pressFar(yes)
+	local c = far
+	if not c or c.gone then return false end
+	c.close()
+	c.choices[yes and 1 or 2].onClick()
+	return true
+end
+
 function M._reset()
 	current = nil
 	notice = nil
+	far = nil
 end
 
 return M

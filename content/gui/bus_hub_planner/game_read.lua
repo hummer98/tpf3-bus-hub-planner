@@ -691,6 +691,40 @@ end
 -- reach: PATH_NODES_MAX)
 read.PATH_NODES = 32
 
+-- Where a depot stands: the middle of its construction, else its own; and
+-- the construction. nil when neither is read. Main thread only.
+function read.depotCenter(depot)
+	local ok, con = pcall(function()
+		return api.engine.system.streetConnectorSystem.getConstructionEntityForDepot(depot)
+	end)
+	if not ok then con = nil end
+	local x, y = read.center(con)
+	if not x then x, y = read.center(depot) end
+	return x, y, con
+end
+
+-- Whether the entity is a depot now (one pulled down since it was asked for
+-- is not: its id may be gone, or another thing's).
+function read.isDepot(depot)
+	return read.exists(depot) and read.comp(depot, "VEHICLE_DEPOT") ~= nil
+end
+
+-- Where a line's stops are ({ {x, y} }), as the game has the line now; a
+-- stop whose place is not read is left out. Main thread only.
+function read.lineStopPoints(line)
+	local out = {}
+	local comp = read.comp(line, "LINE")
+	if not comp then return out end
+	pcall(function()
+		for _, stop in ipairs(comp.stops) do
+			local group = read.comp(stop.stationGroup, "STATION_GROUP")
+			local x, y = read.stationPosition(group and group.stations[stop.station + 1])
+			if x then out[#out + 1] = { x = x, y = y } end
+		end
+	end)
+	return out
+end
+
 -- The tram depots near the town (isTramDepot; any company's, as the base
 -- game's depot search takes them [推測]), within DEPOT_EXTRA of the town's
 -- circle: { {id, x, y, nodes, all, net} }.
@@ -721,14 +755,12 @@ function read.tramDepots(shape)
 	for _, e in ipairs(list) do
 		local d = read.comp(e, "VEHICLE_DEPOT")
 		if isTramDepot(d, tram, modes) then
-			local okK, con = pcall(api.engine.system.streetConnectorSystem.getConstructionEntityForDepot, e)
 			-- where it is, first: a depot past the reach is dropped before
 			-- its streets are walked and its network asked (networkNodes),
 			-- the costly part, as the map may hold many far depots
-			local x, y = read.center(con)
-			if not x then x, y = read.center(e) end
+			local x, y, con = read.depotCenter(e)
 			if x and (x - shape.x) ^ 2 + (y - shape.y) ^ 2 <= reach * reach then
-				local c = okK and type(con) == "number" and con >= 0 and read.comp(con, "CONSTRUCTION") or nil
+				local c = type(con) == "number" and con >= 0 and read.comp(con, "CONSTRUCTION") or nil
 				local frozen, ends, all, pieces = {}, {}, {}, { e }
 				pcall(function()
 					for _, n in ipairs(c.frozenNodes or {}) do frozen[n] = true end
@@ -1794,8 +1826,230 @@ function read.platforms(group)
 	return n
 end
 
--- Stations of the town (or near it): the town's street stops and the hub
--- candidates (train stations and bus stations).
+-- Whether a station building is an industry's own (a fishing ground's or an
+-- oil platform's dock): its construction holds the industry. nil when the
+-- construction does not read. Then the construction and its CONSTRUCTION.
+local function industryStation(st)
+	local okC, con = pcall(api.engine.system.streetConnectorSystem.getConstructionEntityForStation, st)
+	local c = okC and type(con) == "number" and con >= 0 and read.comp(con, "CONSTRUCTION") or nil
+	local okI, n = pcall(function() return #c.industries end)
+	if not okI or type(n) ~= "number" then return nil end
+	return n > 0, con, c
+end
+
+-- The station buildings of holder (a STATION_GROUP or a CONSTRUCTION: what
+-- has stations) that say they take passengers (isStationOfType(station,
+-- false)), an industry's docks too: their entities, whether every
+-- building's type was read, and whether the list itself was. No street
+-- stop: it stands on its street, which says nothing of the building's way
+-- there.
+local function paxTyped(holder)
+	local out, whole = {}, true
+	local ok = pcall(function()
+		for _, st in ipairs(holder.stations) do
+			if read.comp(st, "EDGE_OBJECT") == nil then
+				local okP, p = pcall(api.engine.util.station.isStationOfType, st, false)
+				if not okP or type(p) ~= "boolean" then whole = false
+				elseif p then out[#out + 1] = st end
+			end
+		end
+	end)
+	return out, ok and whole, ok
+end
+
+-- The passenger stations whose links count for the group: those of its
+-- buildings (constructions), whichever group they are in. An airport is one
+-- building with two station groups, and only one of the two stations has the
+-- links to the street [計測, build 40464]: asked by itself, the other group
+-- would be on no road. Without the industries' own (their dock's road is no
+-- way to the town's harbour beside it). Then what of the types and
+-- constructions asked was not read, the first (UNREAD_TYPE, UNREAD_LIST; nil:
+-- all read); a building whose stations do not read, or without the station
+-- it was asked from, gives that station alone.
+local UNREAD_TYPE = "a station's type or construction not read"
+local UNREAD_LIST = "a building's list of stations not read"
+local function paxStations(group)
+	local typed, whole = paxTyped(read.comp(group, "STATION_GROUP"))
+	local unread = not whole and UNREAD_TYPE or nil
+	local out, have, buildings = {}, {}, {}
+	local function add(st)
+		if not have[st] then
+			have[st] = true
+			out[#out + 1] = st
+		end
+	end
+	for _, st in ipairs(typed) do
+		local industry, con, c = industryStation(st)
+		if industry == nil then unread = unread or UNREAD_TYPE end
+		if not industry then add(st) end
+		if industry == false then
+			local mates = buildings[con]
+			if not mates then
+				mates = {}
+				buildings[con] = mates
+				local list, all, listed = paxTyped(c)
+				if not all then unread = unread or (listed and UNREAD_TYPE or UNREAD_LIST) end
+				for _, mate in ipairs(list) do
+					mates[mate] = true
+					add(mate)
+				end
+			end
+			if not mates[st] then unread = unread or UNREAD_LIST end
+		end
+	end
+	return out, unread
+end
+
+-- The links (TpNetLink: the footpaths the game lays by itself between a
+-- station building and the streets near it) of the stations in want ({
+-- [entity] = true }): { count = { [entity] = how many }, edges = the map's
+-- edges with links, broken = why a part of it did not read }, or nil and
+-- why. In one read of the whole map's table, the read checked in the game:
+-- joined harbours, train stations and airfields had 2 to 11 links, those off
+-- the streets none [計測, build 40464]. Counted by the STATION entity: a
+-- harbour's platforms' person nodes are another entity's and have none
+-- [計測]. An empty table counts as not read, not as "no links": a map with
+-- a town has some [推測].
+function read.streetLinkMap(want)
+	local ok, map = pcall(function() return api.engine.system.tpNetLinkSystem.getEdgeId2linkEntities() end)
+	if not ok or map == nil then return nil, "getEdgeId2linkEntities failed: " .. tostring(map) end
+	local out, seen = { count = {}, edges = 0 }, {}
+	local okAll, err = pcall(function()
+		for id, links in pairs(map) do
+			out.edges = out.edges + 1
+			local okE, errE = pcall(function()
+				local e = id.entity
+				if type(e) ~= "number" then error("an edge of " .. type(e)) end
+				if not want[e] then return end
+				local s = seen[e] or {}
+				seen[e] = s
+				-- (a link on two of the station's edges is one link)
+				for i = 1, #links do
+					if not s[links[i]] then
+						s[links[i]] = true
+						out.count[e] = (out.count[e] or 0) + 1
+					end
+				end
+			end)
+			if not okE then out.broken = tostring(errE) end
+		end
+	end)
+	if not okAll then out.broken = tostring(err) end
+	if out.edges == 0 then return nil, out.broken or "getEdgeId2linkEntities gave none" end
+	return out
+end
+
+-- How many links to the streets the passenger stations of the group's
+-- buildings have together (paxStations, spec 11.81): 0 = on no road; nil
+-- and why = not known, which counts as linked: "nopax" for a group with no
+-- passenger station (cargo stations have none even right beside a street
+-- [計測]), else what did not read (a 0 is only one when everything read).
+-- map: read.streetLinkMap's, read here when nil. It says that the
+-- station's footpath meets a street, not that the street goes on to the
+-- town.
+function read.streetLinks(group, map)
+	local stations, unread = paxStations(group)
+	if #stations == 0 then return nil, unread or "nopax" end
+	if map == nil then
+		local want, why = {}, nil
+		for _, st in ipairs(stations) do want[st] = true end
+		map, why = read.streetLinkMap(want)
+		if not map then return nil, why end
+	end
+	local n = 0
+	for _, st in ipairs(stations) do n = n + (map.count[st] or 0) end
+	if n == 0 and unread then return nil, unread end
+	if n == 0 and map.broken then return nil, map.broken end
+	return n
+end
+
+-- Sets apart = true on the entries of list (read.stations' train stations
+-- and ports) whose stations are on no road. Returns what the read took and
+-- found, for the open's record: { ms, stations (asked), links, edges (the
+-- map's), apart, unread }, nil with nothing to ask. One line for all that
+-- are not known.
+local function markApart(list)
+	if #list == 0 then return nil end
+	local watch = read.stopwatch()
+	local want, any = {}, false
+	for _, e in ipairs(list) do
+		for _, st in ipairs((paxStations(e.id))) do want[st], any = true, true end
+	end
+	local map, whyMap = nil, nil
+	if any then map, whyMap = read.streetLinkMap(want) end
+	local info = { stations = #list, links = 0, edges = map and map.edges or nil, apart = 0, unread = 0 }
+	local groups, why, failed = {}, nil, false
+	for _, e in ipairs(list) do
+		local n, whyN = read.streetLinks(e.id, map or { count = {}, broken = whyMap or "no passenger station" })
+		if n == nil then
+			info.unread = info.unread + 1
+			groups[#groups + 1] = e.id
+			if whyN ~= "nopax" then failed, why = true, whyN end
+		else
+			info.links = info.links + n
+			if n == 0 then
+				e.apart = true
+				info.apart = info.apart + 1
+			end
+		end
+	end
+	local ms = watch()
+	info.ms = ms and math.floor(ms * 10 + 0.5) / 10 or nil
+	if #groups > 0 then
+		read.log("streetlinks", "stations whose road links are not known, taken as linked: " .. table.concat(groups, ",")
+			.. " (" .. tostring(why or "no passenger station") .. ")", failed and "warn" or "info",
+			{ what = "reading the stations' links to the streets", groups = groups, got = why or "nopax" })
+	end
+	return info
+end
+
+-- The building of a harbour's or an airport's group its mark stands for:
+-- the first of its passenger stations that is no street stop's and no
+-- industry's (an industry's own dock says it takes passengers too [計測]),
+-- and its construction. nil when there is none (a cargo harbour a passenger
+-- line or a street stop makes a passenger group: no passenger building to
+-- mark) or its construction does not read.
+local function portStation(group)
+	for _, st in ipairs((paxTyped(read.comp(group, "STATION_GROUP")))) do
+		local industry, con = industryStation(st)
+		if industry == false and stationPosition(st) then return st, con end
+	end
+	return nil
+end
+
+-- The ports (sorted by id) with one for each building and kind: the first,
+-- so the smallest id's. An airport has two station groups and would have
+-- two marks on one building. building: { [port] = its construction }.
+local function onePerBuilding(ports, building)
+	local out, met = {}, {}
+	for _, p in ipairs(ports) do
+		local key = p.kind .. building[p]
+		if not met[key] then
+			met[key] = true
+			out[#out + 1] = p
+		end
+	end
+	return out
+end
+
+-- The town's own stations (stationSystem.getStations), as { [station group]
+-- = true } and the list of the stations; nil and why when they cannot be
+-- read. The open's townGroups, read again for a line changed since then that
+-- stops at none of them (linewatch.lua).
+function read.townGroups(town)
+	local ok, st = pcall(api.engine.system.stationSystem.getStations, town)
+	if not ok or type(st) ~= "table" then return nil, "getStations gave " .. (ok and type(st) or tostring(st)) end
+	local own, list = {}, {}
+	for _, s in ipairs(st) do
+		list[#list + 1] = s
+		local g = read.stationGroup(s)
+		if g then own[g] = true end
+	end
+	return own, list
+end
+
+-- Stations of the town (or near it): the town's street stops, the hub
+-- candidates (train stations and bus stations) and the ports.
 --   returns stops = { {id = "g<group>", entity = group, x, y, cx, cy (where
 --                      its mark is drawn, read.groupCentre), areas (the
 --                      circles its range is counted through,
@@ -1823,23 +2077,27 @@ end
 --                      town's (stationSystem.getStations), platforms =
 --                      read.platforms, lines = how many passenger lines
 --                      stop there (read.stopLines): model.defaultHub
---                      chooses by these} },
+--                      chooses by these, apart = true for a passenger
+--                      train station (no buses) on no road
+--                      (read.streetLinks 0)} },
 --           own   = { [station group] = true } of the stations the game
 --                      lists as the town's (stationSystem.getStations):
 --                      a line of the game is read as a group only when all
 --                      its stops are the town's (model.readGroups: the
 --                      town only)
+--           ports = { {id = group, x, y, mx, my, name, kind = "harbour"
+--                      (also one planes stop at too) | "airport" (airfields
+--                      and heliports too), apart as above} } of the
+--                      passenger harbours and airports neither buses, trams
+--                      nor trains stop at, one for each building and kind
+--                      (onePerBuilding; spec 11.81): marks of the map
+--                      only. A list of its own, so nothing that goes
+--                      through the hubs meets one
+--           links = markApart's record, nil when none was asked
 function read.stations(town, shape)
-	local list, own = {}, {}
-	local ok, st = pcall(api.engine.system.stationSystem.getStations, town)
-	if ok and type(st) == "table" then
-		for _, s in ipairs(st) do
-			list[#list + 1] = s
-			-- by station group: the group is what a hub is
-			local g = read.stationGroup(s)
-			if g then own[g] = true end
-		end
-	end
+	-- (own: by station group, the group is what a hub is)
+	local own, list = read.townGroups(town)
+	own, list = own or {}, own and list or {}
 	-- stations just outside the town's own list (a stop placed between two
 	-- towns belongs to the other one) still count when they are in range
 	local okO, near = pcall(api.engine.util.octree.findEntitiesInCircle, vec2(shape.x, shape.y),
@@ -1847,8 +2105,12 @@ function read.stations(town, shape)
 	if okO and type(near) == "table" then
 		for _, s in ipairs(near) do list[#list + 1] = s end
 	end
-	local stops, hubs, seen, loads = {}, {}, {}, {}
-	local rail = enum("Carrier.RAIL")
+	local stops, hubs, ports, seen, loads = {}, {}, {}, {}, {}
+	-- the train stations and ports whose links to the streets are asked
+	local ask = {}
+	-- [port] = the construction its mark stands for (onePerBuilding)
+	local building = {}
+	local rail, water, air = enum("Carrier.RAIL"), enum("Carrier.WATER"), enum("Carrier.AIR")
 	for _, s in ipairs(list) do
 		local group = read.stationGroup(s)
 		local x, y = stationPosition(s)
@@ -1910,7 +2172,8 @@ function read.stations(town, shape)
 				-- is no first hub either (the
 				-- terminals and stations a hub is chosen from are the
 				-- passenger ones)
-				local cargoOnly = read.passengerStation(group, loads) == false or nil
+				local pax = read.passengerStation(group, loads)
+				local cargoOnly = pax == false or nil
 				-- mx, my: where the map draws its mark (the station's middle);
 				-- x, y stay what the window works with
 				local mx, my = read.stationCentre(s)
@@ -1933,6 +2196,21 @@ function read.stations(town, shape)
 					cargo = cargoOnly,
 					town = own[group] or nil, platforms = read.platforms(group),
 					lines = read.stopLines(group, loads).passengers }
+				-- (not a cargo one: it has no links even beside a street;
+				-- not one buses stop at: its street is its own)
+				if isRail and not buses and pax == true then ask[#ask + 1] = hubs[#hubs] end
+			-- (trains asked again: a truck stop on the street met first comes
+			-- here with its group's train station)
+			elseif not buses and not (rail and carriers[rail]) and (water and carriers[water] or air and carriers[air]) then
+				local st, con = nil, nil
+				if read.passengerStation(group, loads) == true then st, con = portStation(group) end
+				if st then
+					local px, py = stationPosition(st)
+					local mx, my = read.stationCentre(st)
+					ports[#ports + 1] = { id = group, x = px, y = py, mx = mx, my = my, name = read.name(group),
+						kind = water and carriers[water] and "harbour" or "airport" }
+					building[ports[#ports]] = con
+				end
 			end
 		end
 	end
@@ -1940,7 +2218,10 @@ function read.stations(town, shape)
 		if a.kind ~= b.kind then return a.kind == "rail" end
 		return a.id < b.id
 	end)
-	return stops, hubs, own
+	table.sort(ports, function(a, b) return a.id < b.id end)
+	ports = onePerBuilding(ports, building)
+	for _, p in ipairs(ports) do ask[#ask + 1] = p end
+	return stops, hubs, own, ports, markApart(ask)
 end
 
 -- Whether a line carries passengers. The line manager's own filter
@@ -2117,6 +2398,19 @@ function read.lines(player)
 		end
 	end
 	return out
+end
+
+-- Whether read.lines would list the line now: it carries passengers
+-- (read.carriesPassengers) and one of its stops' places is read. false for a
+-- line that is gone.
+function read.lineListed(line)
+	local comp = read.carriesPassengers(line) and read.comp(line, "LINE") or nil
+	if not comp then return false end
+	for _, stop in ipairs(comp.stops) do
+		local group = read.comp(stop.stationGroup, "STATION_GROUP")
+		if stationPosition(group and group.stations[stop.station + 1]) then return true end
+	end
+	return false
 end
 
 local passengerId = nil
@@ -3149,7 +3443,7 @@ function read.snapshot(town)
 	local buildings = read.buildings(town)
 	local shape = read.townShape(town, buildings)
 	if not shape then return nil, "no buildings" end
-	local stops, hubs, own = read.stations(town, shape)
+	local stops, hubs, own, ports, linkRead = read.stations(town, shape)
 	-- the tram depots before the streets: those past the town's read have
 	-- their streets read too (spec 11.22), from the open on; model.open
 	-- keeps this list as m.depots, so the streets and the depots agree
@@ -3160,7 +3454,7 @@ function read.snapshot(town)
 	return {
 		town = town, name = read.name(town), shape = shape, buildings = buildings,
 		streets = streets, streetAreas = areas, stops = stops, hubs = hubs, lines = read.lines(read.player()),
-		townGroups = own or {}, depots = depots,
+		townGroups = own or {}, depots = depots, ports = ports or {}, linkRead = linkRead,
 	}
 end
 

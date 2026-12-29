@@ -71,9 +71,11 @@ local function markOf(mk)
 	-- listed bottom up)
 	-- the hub and its candidates: x, y are where the mark is drawn (the
 	-- station's middle); calcX, calcY where the window works from; station
-	-- "rail" or "bus", choosable false for a train station
+	-- "rail" or "bus" ("harbour", "airport": a port's), choosable false for
+	-- a train station and a port; apart: on no road, drawn yellow
 	if mk.calcX ~= nil then out.calcX, out.calcY = r1(mk.calcX), r1(mk.calcY) end
 	if mk.station ~= nil then out.station, out.choosable = mk.station, mk.choosable == true end
+	if mk.apart then out.apart = true end
 	-- the train station mark's tooltip, "{name} (station)" (spec 11.6)
 	if mk.tooltip ~= nil then out.tooltip = mk.tooltip end
 	-- the same tooltip on the train station mark's icon inside it (the
@@ -105,6 +107,8 @@ local function markOf(mk)
 		if mk.colourFrom ~= nil then out.colourFrom = mk.colourFrom end
 	elseif key:match("^h%d+$") then
 		out.mark, out.candidate = "candidate", tonumber(key:sub(2))
+	elseif key:match("^p%d+$") then
+		out.mark, out.port = "port", tonumber(key:sub(2))
 	else
 		out.mark = key -- hub, hoverlabel
 		-- the hovered stop's label (spec 11.26 2, 3b): its stop, name and

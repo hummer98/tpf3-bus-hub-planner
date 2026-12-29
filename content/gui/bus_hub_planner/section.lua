@@ -217,6 +217,11 @@ section.ICON = {
 	-- the stops tab: the stops in the plan, the Place stops button (the
 	-- tabs mock's building_stations, base's station windows' icon)
 	stations = { "::/gui/entity_window/icons/building_stations.tga", 24 },
+	-- the map's marks of the harbours and the airports (spec 11.81): the
+	-- same pictures of base's finance window as building_stations is there,
+	-- as large (2322 bytes @2x as it [ソース: base/_content.json 40464])
+	harbour = { "::/game_mechanics/finance/icons/building_harbors_waves.tga", 24 },
+	airport = { "::/game_mechanics/finance/icons/building_airports.tga", 24 },
 	-- the lines tab's Build lines button (base's line manager's new line)
 	lineplus = { "::/gui/line_vehicle_mgmt/icons/line_plus.tga", 24 },
 	-- the three kinds, as icons:
@@ -256,6 +261,14 @@ section.ICON = {
 	-- [ソース: base/_content.json, the mock's undo.png])
 	undo = { "::/gui/node_editor/icons/undo.tga", 24 },
 	redo = { "::/gui/node_editor/icons/redo.tga", 24 },
+	-- the rows of the map's right-click menus (spec 11.80; with add,
+	-- lineplus, stations and undo above), each drawn SMALL_ICON: all base's,
+	-- in base/_content.json as @2x.tga [ソース 40456-40464]
+	move = { "::/gui/line_vehicle_mgmt/icons/symbol_arrows_left_right.tga", 24 },
+	only = { "::/gui/entity_window/icons/circle_check.tga", 24 },
+	quit = { "::/gui/builtin/window/icons/symbol_quit_arrow_right.tga", 24 },
+	exclude = { "::/gui/construction/build_control/symbol_x_20.tga", 20 },
+	trash = { "::/gui/line_vehicle_mgmt/icons/symbol_trash_bin_20.tga", 20 },
 	-- the lines tab's weight rows (spec 3.9, 11.36): the items' icons and
 	-- the levels' icons, each drawn WEIGHT_ICON (the mock's s27 screen px, the
 	-- kit's s18), not their textures' own 24 (48 px @2x); bhp.css.lua sizes

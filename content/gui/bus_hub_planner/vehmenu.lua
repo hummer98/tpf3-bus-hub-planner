@@ -474,8 +474,15 @@ function vehmenu.pick(m, key, ctx)
 		return stop("gone")
 	end
 	vehmenu.close("picked", m)
+	-- (its lines lose or get a vehicle by the planner, no change of theirs;
+	-- told when it is sent too: a read may come before the answer)
+	local function own()
+		model.ownVehicles(m, line)
+		if sent.to ~= nil then model.ownVehicles(m, sent.to) end
+	end
 	local function answered(ok, why, failText)
 		sent.ok, sent.why = ok == true, why
+		own()
 		record({ what = "answer", item = key, vehicle = entity, group = gid, line = line, to = sent.to, ok = ok == true,
 			why = why })
 		pcall(function()
@@ -489,6 +496,7 @@ function vehmenu.pick(m, key, ctx)
 		sent.sent = true
 		s.lastSent = sent
 		record({ what = "send", item = key, vehicle = entity, group = gid, line = line })
+		own()
 		local okS, errS = env("sell", entity, function(ok, why)
 			answered(ok, why, T("BHP_VMENU_SELL_FAILED", { group = planMod.groupName(g) }))
 		end, line)
@@ -527,6 +535,7 @@ function vehmenu.pick(m, key, ctx)
 		end
 		return text
 	end
+	own()
 	local okS, errS = env("setLine", entity, dest.line, function(ok, why)
 		answered(ok, why, ok ~= true and failText() or nil)
 	end, line)

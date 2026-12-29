@@ -409,18 +409,11 @@ function codec.toSaved(plan, opts)
 	end
 	local hub = nil
 	if type(plan.hub) == "table" and (plan.hub.kind == "cand" or plan.hub.kind == "stop") then
-		hub = { kind = plan.hub.kind, id = plan.hub.kind == "cand" and int(plan.hub.id) or str(plan.hub.id),
-			busStop = int(plan.hub.busStop), street = plan.hub.kind == "cand" and plan.hub.street == true or nil }
-	end
-	local hubStops = {}
-	for _, r in ipairs(type(plan.hubStops) == "table" and plan.hubStops or {}) do
-		if type(r) == "table" and int(r.station) and int(r.stop) then
-			hubStops[#hubStops + 1] = { station = r.station, stop = r.stop }
-		end
+		hub = { kind = plan.hub.kind, id = plan.hub.kind == "cand" and int(plan.hub.id) or str(plan.hub.id) }
 	end
 	return {
 		v = codec.VERSION, window = window or nil, town = int(plan.town), option = int(plan.option),
-		hub = hub, hubStops = #hubStops > 0 and hubStops or nil, stops = #stops > 0 and stops or nil, groups = #groups > 0 and groups or nil,
+		hub = hub, stops = #stops > 0 and stops or nil, groups = #groups > 0 and groups or nil,
 		current = window and int(plan.current) or nil, nextGroup = window and int(plan.nextGroup) or nil,
 		nextStop = int(plan.nextStop), erased = pointsOf(plan.erased),
 	}
@@ -532,6 +525,9 @@ function codec.fromSaved(t)
 	for id in pairs(gids) do maxId = math.max(maxId, id) end
 	plan.nextGroup = math.max(plan.nextGroup, maxId + 1)
 	if type(t.hub) == "table" and (t.hub.kind == "cand" and int(t.hub.id) or t.hub.kind == "stop" and str(t.hub.id)) then
+		-- busStop, street and hubStops below: of a plan saved while a train
+		-- station could be the hub (before spec 11.84). Read for the window to
+		-- put right at open (model's sync), not written any more
 		plan.hub = { kind = t.hub.kind, id = t.hub.id, busStop = int(t.hub.busStop),
 			street = t.hub.kind == "cand" and t.hub.street == true or nil }
 	end

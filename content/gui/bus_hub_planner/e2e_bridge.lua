@@ -184,6 +184,18 @@ end
 
 local snapshotOf
 
+-- state.lineWatch (docs/e2e.md), copies
+function bridge.lineWatchState(m)
+	local W = m.lineWatch
+	if type(W) ~= "table" then return nil end
+	local changed = {}
+	for i, l in ipairs(W.changed) do changed[i] = l end
+	local okU, why = pcall(model.unbuilt, m)
+	return { changed = changed, pending = okU and why ~= nil, pendingWhy = okU and why or nil,
+		waiting = model.isBusy(m) and W.key ~= "" and "busy" or W.waiting, rereads = W.rereads or 0, lastMs = W.lastMs,
+		last = W.last, shown = m.linesRowDrawn ~= nil and m.tab == "lines", reads = W.reads, unread = W.unread }
+end
+
 -- The window state for the probe's state command (without "at"), with the
 -- window's onMovedChange calls (windowmove.lua, a spike: also with no
 -- planner open, as they outlive a window).
@@ -197,6 +209,35 @@ function bridge.snapshot()
 	if ok then out.windowMoved = wm end
 	local okT, tp = pcall(terminal.read)
 	if okT then out.termPopover = tp end
+	return out
+end
+
+-- An open right-click menu of the map as the window draws it (spec 11.80):
+-- base's fields (which stop or waypoint), head { name, tip, none, more,
+-- groupsTip, groups = { {id, name, rgb} } } (controls.menuHead), items = {
+-- {key, text, icon, group, rgb, sep, disabled, tip} } in the order shown,
+-- icon the picture's path (nil: the text alone), drawn and map the boxes of
+-- the menu and the map (ui.lua BhpMapMenu, shares of the screen; drawnWhy:
+-- not read), inside whether the whole menu lies on the map.
+local function menuState(m, menu, items, out)
+	local function rgbOf(gid)
+		local g = gid ~= nil and planMod.group(m.state, gid) or nil
+		return g and model.groupRGB(g) or nil
+	end
+	local head = controls.menuHead(m)
+	for _, g in ipairs(head and head.groups or {}) do g.rgb = rgbOf(g.id) end
+	out.head, out.items = head, {}
+	for i, it in ipairs(items) do
+		out.items[i] = { key = it.key, text = it.label, icon = it.icon and section.icon(it.icon) or nil, group = it.group,
+			rgb = rgbOf(it.group), sep = it.sep, disabled = it.why ~= nil, tip = it.why or it.tip }
+	end
+	local a, b = menu.drawn, menu.map
+	out.drawn, out.drawnWhy, out.map = a, menu.drawnWhy, b
+	if a and b then
+		-- (a screen pixel's worth, the shares being rounded)
+		local e = 0.0005
+		out.inside = a.x >= b.x - e and a.y >= b.y - e and a.x + a.w <= b.x + b.w + e and a.y + a.h <= b.y + b.h + e
+	end
 	return out
 end
 
@@ -394,19 +435,13 @@ snapshotOf = function()
 		routes[tostring(g.id)] = ids
 	end
 	local menu = nil
-	if m.menu then
-		local keys = {}
-		for _, it in ipairs(controls.menuItems(m)) do keys[#keys + 1] = it.key end
-		menu = { stop = m.menu.id, items = keys }
-	end
+	if m.menu then menu = menuState(m, m.menu, controls.menuItems(m), { stop = m.menu.id }) end
 	-- a waypoint mark's menu (controls.openWpMenu): its group, waypoint
 	-- key, the waypoint's line, visit and place (spec 11.48) and entries
 	local wpMenu = nil
 	if m.wpMenu then
-		local keys = {}
-		for _, it in ipairs(controls.wpMenuItems(m)) do keys[#keys + 1] = it.key end
-		wpMenu = { group = m.wpMenu.group, wp = m.wpMenu.wp, line = m.wpMenu.line, visit = m.wpMenu.visit,
-			q = m.wpMenu.q, items = keys }
+		wpMenu = menuState(m, m.wpMenu, controls.wpMenuItems(m), { group = m.wpMenu.group, wp = m.wpMenu.wp,
+			line = m.wpMenu.line, visit = m.wpMenu.visit, q = m.wpMenu.q })
 	end
 	-- the waypoint marks the map drew last (ui.lua, model.waypointMarks):
 	-- { group, stop (the stop list's row it is under or follows, "hub" or
@@ -643,8 +678,7 @@ snapshotOf = function()
 	-- or only moved them (pan), its Lua time, the window's Lua time
 	-- ranges: the range discs of the stops tab's toggle placed (rangesOn);
 	-- planned: the stops tab's marks of stops to place; toPlaceCount:
-	-- Place stops' number (one more than the plan's stops to place while
-	-- the hub station's street stop is to place: it has no mark)
+	-- Place stops' number
 	-- flowSeries: the series of the current group's blink layers, on top of
 	-- series (the map's own Chart; spike, present.FLOW)
 	-- roads: the streets' lines (BHP-90): lines of the whole town, pieces of
@@ -708,9 +742,12 @@ snapshotOf = function()
 			end
 			return out
 		end
+		-- the stations left out as on no road (their ids)
+		local apart = {}
+		for i, id in ipairs(type(hp.apart) == "table" and hp.apart or {}) do apart[i] = id end
 		hubPick = { rule = hp.rule, from = hp.from, hub = hp.hub, station = hp.station, stop = hp.stop,
-			stationDist = hp.stationDist, nearestStop = hp.nearestStop,
-			terminals = cands(hp.terminals), stations = cands(hp.stations) }
+			stationDist = hp.stationDist, nearestStop = hp.nearestStop, noStreet = hp.noStreet,
+			terminals = cands(hp.terminals), stations = cands(hp.stations), apart = apart }
 	end
 	return {
 		-- the town's lines read at open and made no group, with why
@@ -738,7 +775,7 @@ snapshotOf = function()
 		-- (model.say): { kind, text, seq, shown (it went
 		-- up), why (when not), open (on screen now) }; the main buttons as
 		-- last drawn { label, enabled, progress }
-		messageKind = m.messageKind, dialog = bridge.dialogState(m), buttons = m.buttonsDrawn,
+		messageKind = m.messageKind, dialog = bridge.dialogState(m), farDepot = bridge.farDepotState(m), buttons = m.buttonsDrawn,
 		-- the lines tab's open stop list's least height (ui.lua sideScrolls):
 		-- { whole (the side scrolls, the foot at the list's end), need, room,
 		-- rows (over the list) }
@@ -909,6 +946,9 @@ snapshotOf = function()
 		-- width, beside, lines, tagBelow, fontPx, text }; nil when that tab
 		-- drew no excluded stop
 		excludedRows = m.excludedRowsDrawn,
+		-- the game's lines against those the groups were made from (spec
+		-- 11.82, linewatch.lua)
+		lineWatch = bridge.lineWatchState(m),
 		-- the numbers beside the tabs (spec 11.14: model.coverage, the
 		-- count the window draws)
 		coverage = okC and cover or nil,
@@ -1177,6 +1217,15 @@ function RUN.dialogclose()
 	return { changed = replaceDialog.closeNotice(nil) }
 end
 
+-- The answer to the question about a far depot (spec 11.83), its buttons'
+-- own functions.
+RUN.fardepot = withPlanner(function(m, a)
+	local shown = replaceDialog.farShown() ~= nil
+	local done = shown and replaceDialog.pressFar(a.ok == true)
+	return { changed = done, started = (done and a.ok == true) or nil, disabled = not shown or nil,
+		why = not shown and (m.farAsk and "waiting" or "none") or nil }
+end)
+
 RUN.tab = withPlanner(function(m, a) return { changed = controls.setTab(m, a.tab) } end)
 
 -- The stops tab's range toggle under the map (controls.setRanges): show
@@ -1223,6 +1272,17 @@ RUN.undo = withPlanner(function(m)
 	local can = controls.canUndo(m)
 	return { changed = controls.undo(m), disabled = not can }
 end)
+
+-- "読み直す" of the lines tab (spec 11.82), the button's own function,
+-- also when it is not shown.
+function RUN.linesreread()
+	local p, err = needPlanner()
+	if not p then return nil, err end
+	if not p.reread then return nil, "this window has no lines to read again" end
+	if not controls.canReread(p.m) then return { changed = false, disabled = true } end
+	local ok, why = p.reread("button")
+	return { changed = ok, why = why }
+end
 
 RUN.redo = withPlanner(function(m)
 	local can = controls.canRedo(m)
@@ -1465,7 +1525,7 @@ RUN.addconsist = withPlanner(function(m, a, p)
 	if not g then return nil, r end
 	if r.add.disabled then return { changed = false, disabled = true, why = r.add.why } end
 	local started = controls.addConsist(m, bridge.env.buildMod(), a.group, r.k, p.refresh)
-	return { changed = started, started = started }
+	return { changed = started, started = started, why = (not started and m.farAsk) and "farDepot" or nil }
 end)
 
 RUN.replace = withPlanner(function(m, a, p)
@@ -2960,6 +3020,20 @@ function bridge.dialogState(m)
 	local shown = replaceDialog.noticeShown()
 	return { kind = d.kind, text = d.text, seq = d.seq, shown = d.shown, why = d.why,
 		open = shown ~= nil and shown.text == d.text and m.dialogShownSeq == d.seq }
+end
+
+-- The question about a far depot that waits for its answer (model.askFar)
+-- for the e2e's state: shown false while another dialog is up before it.
+-- nil when none waits.
+function bridge.farDepotState(m)
+	local a = type(m) == "table" and m.farAsk
+	if type(a) ~= "table" then return nil end
+	local items = {}
+	for i, it in ipairs(a.items) do
+		items[i] = { line = it.line, depot = it.depot, m = it.depotM, group = it.group, n = it.n }
+	end
+	local d = replaceDialog.farShown()
+	return { from = a.from, shown = d ~= nil, text = d and d.text or nil, items = items }
 end
 
 -- Runs one request. Returns a report or { wait = fn }.

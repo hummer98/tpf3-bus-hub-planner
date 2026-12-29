@@ -95,6 +95,7 @@ local function build()
 	local resizeMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/resize.lua"
 	-- spike: what the window's onMovedChange hands over (the e2e's state
 	-- windowMoved; read only, the window's behaviour unchanged)
+	local linewatch = require "hummer_bus_hub_planner::/gui/bus_hub_planner/linewatch.lua"
 	local windowMove = require "hummer_bus_hub_planner::/gui/bus_hub_planner/windowmove.lua"
 	-- spike: whether base's platform choice can be reached from here (the
 	-- e2e's read vanillaprobe; read only, run only when asked)
@@ -2103,6 +2104,9 @@ local function build()
 	------------------------------------------------------------------
 	-- the minimap
 	------------------------------------------------------------------
+	-- the map's right-click menu (MapMenu.recipe): its recipe is made below,
+	-- with the buttons it is drawn of
+	local MapMenu = {}
 	local Map = react.RegisterRecipe("BhpMap", function(p)
 		diag.mark("body BhpMap start")
 		local m = p.m
@@ -2841,23 +2845,38 @@ local function build()
 			-- the part inside takes the mouse; which one the
 			-- game gives it is not measured [推測], with the same text on both
 			-- either shows it.
-			local railIcon = section.icon("stations")
+			-- One on no road (c.apart, spec 11.81) has its icon yellow and
+			-- says so under its name. The mark's own class is one for all, as
+			-- controls.pressMarks goes by it.
+			local function stationMark(key, c, iconName, kindKey)
+				local cx, cy = geometry.markAt(c)
+				local tip = present.stopTip(present.stationName(c.name, T(kindKey)), nil, nil,
+					c.apart and T("BHP_NOT_ON_ROAD") or nil)
+				local path = section.icon(iconName)
+				local _, mk = place("rail", key, cx, cy, RAIL_MARK, function()
+					return builtin.Component{
+					meta = { class = "bhp-hubcand-rail", tooltip = tip },
+					layout = builtin.BoxLayout{ orientation = H, children = { path and builtin.ImageView{
+						meta = { class = c.apart and "bhp-hubcand-apart-icon" or "bhp-hubcand-rail-icon", tooltip = tip },
+						path = path, scaling = AUTOFIT } or nil } } }
+					end, nil, "bhp-hubcand-rail")
+				candMark(mk, c)
+				mk.tooltip, mk.apart = tip, c.apart
+				-- the icon's own tooltip, for the e2e (none: no icon drawn)
+				if path then mk.iconTooltip = tip end
+				return mk
+			end
 			for _, c in ipairs(m.snap.hubs or {}) do
 				if c.id ~= hub.candId and not controls.hubChoosable(c) then
-					local cx, cy = geometry.markAt(c)
-					local tip = present.stationName(c.name, T("BHP_KIND_RAIL"))
-					local _, mk = place("rail", "h" .. c.id, cx, cy, RAIL_MARK, function()
-						return builtin.Component{
-						meta = { class = "bhp-hubcand-rail", tooltip = tip },
-						layout = builtin.BoxLayout{ orientation = H, children = { railIcon and builtin.ImageView{
-							meta = { class = "bhp-hubcand-rail-icon", tooltip = tip }, path = railIcon,
-							scaling = AUTOFIT } or nil } } }
-						end, nil, "bhp-hubcand-rail")
-					candMark(mk, c)
-					mk.tooltip = tip
-					-- the icon's own tooltip, for the e2e (none: no icon drawn)
-					if railIcon then mk.iconTooltip = tip end
+					stationMark("h" .. c.id, c, "stations", "BHP_KIND_RAIL")
 				end
+			end
+			-- the passenger harbours and airports, the same marks (spec
+			-- 11.81): never a hub, so none to choose
+			for _, c in ipairs(m.snap.ports or {}) do
+				local harbour = c.kind == "harbour"
+				stationMark("p" .. c.id, c, harbour and "harbour" or "airport",
+					harbour and "BHP_KIND_HARBOUR" or "BHP_KIND_AIRPORT").choosable = false
 			end
 			-- the stops tab: the hub's marks take its stop's clicks, which do
 			-- nothing there but lastPick (spec 11.42)
@@ -2902,9 +2921,8 @@ local function build()
 				p.refresh()
 			end
 			-- the hub's tag or H: its stop's range and its name as a stop's;
-			-- a hub with no stop of its own (a train station whose street
-			-- stop is not placed, the town's middle) has no range: its name
-			-- only (m.hoverHub)
+			-- a hub with no stop of its own (the town's middle) has no range:
+			-- its name only (m.hoverHub)
 			local function hoverHub(on)
 				if hubStop then return hoverStop(hubStop, on) end
 				if m.dragging then return end
@@ -3292,20 +3310,16 @@ local function build()
 				-- (its nodes made only with a place on the map, BHP-67)
 				local at = s and m.menu.from and s.from or s
 				local pos = at and geometry.marker(v, at.x, at.y, 0)
-				if pos then
-					local items = { text(s.name, "bhp-menu-title") }
-					for _, it in ipairs(controls.menuItems(m)) do
-						local key, stopId = it.key, s.id
-						items[#items + 1] = button(it.label, function()
-							-- the stop the menu was drawn for: a press may have
-							-- closed the menu (m.menu) before this click arrives
-							controls.pickMenu(m, key, stopId)
-							p.refresh()
-						end, { class = "bhp-menu-item", enabled = it.why == nil, tooltip = it.why })
-					end
+				local items = pos and controls.menuItems(m) or {}
+				if #items > 0 then
+					local stopId = s.id
 					layers.menus[#layers.menus + 1] = builtin.FloatingLayoutChild{ localKey = "menu",
 						h = math.min(pos.h + 0.02, 0.7), v = math.min(pos.v + 0.02, 0.6),
-						item = col(items, "bhp-menu") }
+						-- the stop the menu was drawn for: a press may have
+						-- closed the menu (m.menu) before this click arrives
+						item = MapMenu.recipe{ m = m, menu = m.menu, head = controls.menuHead(m), items = items,
+							pick = function(key) controls.pickMenu(m, key, stopId) p.refresh() end,
+							close = closeOnClick } }
 				end
 			end
 
@@ -3320,21 +3334,18 @@ local function build()
 					end
 				end
 				local pos = at and geometry.marker(v, at.x, at.y, 0)
-				if pos then
-					local items = { text(T("BHP_TIP_WPMARK", { stop = at.name }), "bhp-menu-title") }
-					for _, it in ipairs(controls.wpMenuItems(m)) do
-						local key, gid = it.key, at.group
-						local sel = { line = at.line, visit = at.visit, q = at.q, wp = at.wp }
-						items[#items + 1] = button(it.label, function()
-							-- the mark the menu was drawn for (a press may have
-							-- closed m.wpMenu before this click arrives)
-							controls.pickWpMenu(m, key, gid, sel, buildMod, redrawLater(m))
-							p.refresh()
-						end, { class = "bhp-menu-item" })
-					end
+				local items = pos and controls.wpMenuItems(m) or {}
+				if #items > 0 then
+					local gid = at.group
+					local sel = { line = at.line, visit = at.visit, q = at.q, wp = at.wp }
 					layers.menus[#layers.menus + 1] = builtin.FloatingLayoutChild{ localKey = "wpmenu",
 						h = math.min(pos.h + 0.02, 0.7), v = math.min(pos.v + 0.02, 0.6),
-						item = col(items, "bhp-menu") }
+						-- the mark the menu was drawn for (as the stop's)
+						item = MapMenu.recipe{ m = m, menu = wm, head = controls.menuHead(m), items = items,
+							pick = function(key)
+								controls.pickWpMenu(m, key, gid, sel, buildMod, redrawLater(m))
+								p.refresh()
+							end, close = closeOnClick } }
 				end
 			end
 
@@ -3563,6 +3574,102 @@ local function build()
 		return out
 	end)
 	terminal.menuRecipe = TermMenu
+	-- The box the node of ref is drawn in, { x, y, w, h } (shares of the
+	-- screen), or nil and why it was not read. The game's getPosition gives
+	-- a Vec2f, a userdata to Lua, so its type is not checked, only x and y
+	-- as numbers
+	local function drawnBox(ref)
+		if not ref then return nil, "noRef" end
+		local okE, expired = pcall(function() return ref.hasExpired ~= nil and ref:hasExpired() end)
+		if okE and expired == true then return nil, "expired" end
+		local okN, n = pcall(function() return ref:get() end)
+		if not okN or n == nil then return nil, "noNode" end
+		local okP, a, b = pcall(function() return n:getPosition(0.0, 0.0), n:getPosition(1.0, 1.0) end)
+		if not okP then return nil, "getPosition: " .. tostring(a) end
+		local okX, x0, y0, x1, y1 = pcall(function() return tonumber(a.x), tonumber(a.y), tonumber(b.x), tonumber(b.y) end)
+		if not (okX and x0 and y0 and x1 and y1) then return nil, "noNumbers" end
+		return { x = x0, y = y0, w = x1 - x0, h = y1 - y0 }
+	end
+	------------------------------------------------------------------
+	-- the map's right-click menus (spec 11.80): a stop's on either tab, a
+	-- waypoint's. q.head: controls.menuHead; q.items: the rows
+	-- (controls.menuItems, wpMenuItems), at least one; q.pick(key) a row's
+	-- press, q.close() the ×'s; q.menu: the open menu's own table (m.menu,
+	-- m.wpMenu), told where it was drawn. It lies over the map as the weight
+	-- rows do (BhpOverMap): a press on it is its own, so one on its head or
+	-- between its rows neither closes it nor reaches the map
+	------------------------------------------------------------------
+	MapMenu.recipe = react.RegisterRecipe("BhpMapMenu", function(q)
+		react.onMouseEvent(guard.wrap("mouse BhpMapMenu", function(evt)
+			local ok, Type = pcall(function() return api.gui.mouse.Event.Type end)
+			if not ok or type(Type) ~= "table" then return false end
+			return evt.type == Type.Pressed or evt.type == Type.Released or evt.type == Type.DoubleClicked
+				or (Type.Clicked ~= nil and evt.type == Type.Clicked and evt.button == 2)
+		end, false))
+		-- the box it is drawn in and the map's, for the e2e (state menu.drawn,
+		-- menu.map). The menu in a ref: the engine may keep the first step it
+		-- was given (as BhpMap's cur) while a right click on another stop
+		-- opens another menu in the same node
+		local selfRef = react.useSelfRef and react.useSelfRef() or nil
+		local cur = react.useRef(nil)
+		cur:set(q.menu)
+		react.onStep(guard.wrap("step BhpMapMenu", function()
+			local menu = cur:get()
+			if type(menu) ~= "table" then return end
+			local box, why = drawnBox(selfRef)
+			menu.drawn, menu.drawnWhy = box or menu.drawn, why
+			menu.map = drawnBox(nodes.map) or menu.map
+		end))
+		local ok, out = guard.call("render BhpMapMenu", function()
+			local m = q.m
+			-- a group's colour as the map draws its line (model.groupRGB), its
+			-- palette's class where no StyleSheet can be made
+			local function swatch(gid)
+				local g = planMod.group(m.state, gid)
+				if not g then return nil end
+				local rgb = model.groupRGB(g)
+				local sheet = colourSheet("backgroundColor", { rgb[1], rgb[2], rgb[3], 1 })
+				return builtin.Component{ meta = { class = sheet and "bhp-menu-swatch"
+					or "bhp-menu-swatch, bhp-c" .. tostring(g.color), styleSheet = sheet }, layout = hbox({}) }
+			end
+			local function line() return builtin.Component{ meta = { class = "bhp-menu-sep" }, layout = hbox({}) } end
+			local head = q.head or {}
+			local under
+			if head.none then
+				under = text(head.none, "bhp-text, bhp-menu-note, " .. A)
+			elseif head.groups then
+				local parts = {}
+				for _, g in ipairs(head.groups) do
+					parts[#parts + 1] = srow({ swatch(g.id), text(g.name, "bhp-text, bhp-menu-note, " .. A) }, "bhp-menu-group", nil, 2)
+				end
+				if head.more then parts[#parts + 1] = text(head.more, "bhp-text, bhp-menu-note, " .. A) end
+				under = srow(parts, "bhp-menu-groups", head.groupsTip)
+			end
+			local kids = {
+				srow({
+					col(compact({ tipText(head.name, "bhp-text, bhp-menu-name, " .. B, head.tip), under }, 2), "bhp-menu-title"),
+					spacer(),
+					partsButton("menu close", { icon("x") or "x" }, function() q.close() end, { class = "bhp-small, bhp-menu-x" }),
+				}, "bhp-menu-head", nil, 3),
+				line(),
+			}
+			for _, it in ipairs(q.items) do
+				if it.sep then kids[#kids + 1] = line() end
+				-- (a node whose parts must be told it is refused, partsButton)
+				local pic = icon(it.icon, nil, it.why ~= nil)
+				local label = it.label
+				if it.group ~= nil then
+					label = srow({ swatch(it.group), text(it.label, "bhp-text, " .. B) }, "bhp-menu-words", nil, 2)
+				end
+				kids[#kids + 1] = partsButton("menu " .. it.key, compact({ pic, label }, 2), function() q.pick(it.key) end,
+					{ class = "bhp-menu-item", enabled = it.why == nil, why = it.why, tooltip = it.tip })
+			end
+			-- (in a layout: a recipe's root must be one, BHP-1)
+			return root({ col(kids, "bhp-menu") })
+		end)
+		if not ok then return errorView(out) end
+		return out
+	end)
 	------------------------------------------------------------------
 	-- a vehicle row's right-click menu (spec 11.72, vehmenu.open: q.items
 	-- = { {key, text, tip, disabled, why, pick} }, the shown lines only),
@@ -3574,25 +3681,12 @@ local function build()
 	local VehMenu = react.RegisterRecipe("BhpVehMenu", function(q)
 		-- the box it is drawn in (shares of the screen), told each step
 		-- (q.report: state.vehMenu.menu.drawn): where the game put it.
-		-- Read as the vehicle row's rect: the game's getPosition gives a
-		-- Vec2f, a userdata to Lua, so its type is not checked, only x and
-		-- y as numbers. A step that cannot read it tells where it stopped
+		-- A step that cannot read it tells where it stopped
 		-- (q.report(nil, why): state.vehMenu.menu.drawnWhy), as the e2e
 		-- cannot tell a missing ref from a node not laid out otherwise
 		local selfRef = react.useSelfRef and react.useSelfRef() or nil
 		if type(q) == "table" and type(q.report) == "function" then
-			react.onStep(guard.wrap("step BhpVehMenu", function()
-				if not selfRef then return q.report(nil, "noRef") end
-				local okE, expired = pcall(function() return selfRef.hasExpired ~= nil and selfRef:hasExpired() end)
-				if okE and expired == true then return q.report(nil, "expired") end
-				local okN, n = pcall(function() return selfRef:get() end)
-				if not okN or n == nil then return q.report(nil, "noNode") end
-				local okP, a, b = pcall(function() return n:getPosition(0.0, 0.0), n:getPosition(1.0, 1.0) end)
-				if not okP then return q.report(nil, "getPosition: " .. tostring(a)) end
-				local okX, x0, y0, x1, y1 = pcall(function() return tonumber(a.x), tonumber(a.y), tonumber(b.x), tonumber(b.y) end)
-				if not (okX and x0 and y0 and x1 and y1) then return q.report(nil, "noNumbers") end
-				q.report({ x = x0, y = y0, w = x1 - x0, h = y1 - y0 })
-			end))
+			react.onStep(guard.wrap("step BhpVehMenu", function() q.report(drawnBox(selfRef)) end))
 		end
 		local ok, out = guard.call("render BhpVehMenu", function()
 			local kids = {}
@@ -4825,6 +4919,13 @@ local function build()
 		})
 	end
 
+	-- Runs fn once the click or key now handled is over (a join, main
+	-- thread): a window opened inside it would get that click too.
+	local function afterClick(fn)
+		react.enqueueJoin(guard.wrap("after a dialog's click", fn), "BhpPlanner:dialog")
+	end
+	local askFar
+
 	-- A press that failed or did only part (model.say "fail" / "partial",
 	-- m.dialog): base's dialog with its text and 閉じる, once for each
 	-- (m.dialogShownSeq), on the window it was said in only. Whether it went
@@ -4836,10 +4937,33 @@ local function build()
 		m.dialogShownSeq = d.seq
 		local windows = nil
 		pcall(function() windows = current.gameCtx.windowContainer:get():getApi() end)
-		local ok, why = replaceDialog.openNotice(windows, { title = T("BHP_CARD_TITLE"), text = d.text,
-			close = T("BHP_DIALOG_CLOSE") })
+		local ok, why = replaceDialog.openNotice(windows, { title = d.title or T("BHP_CARD_TITLE"), text = d.text,
+			close = T("BHP_DIALOG_CLOSE") }, function() afterClick(function() askFar(m) end) end)
 		d.shown = ok == true
 		d.why = (not ok) and why or nil
+	end
+
+	-- The question about a far depot that waits (model.askFar, spec 11.83),
+	-- put to the player once: after a failure's dialog or a replace's is
+	-- closed and nothing runs (each closing, each refresh and the window's
+	-- step come here). Its planner gone: nothing is bought.
+	askFar = function(m)
+		local a = type(m) == "table" and m.farAsk
+		if type(a) ~= "table" or a.asked then return end
+		if not current or not current.opened or current.opened.m ~= m then
+			model.farAnswer(m, "closed")
+			return
+		end
+		if replaceDialog.noticeShown() or replaceDialog.shown() or model.isBusy(m) then return end
+		a.asked = true
+		local windows = nil
+		pcall(function() windows = current.gameCtx.windowContainer:get():getApi() end)
+		local ok, why = replaceDialog.openFar(windows, model.farDialog(m), function(yes)
+			-- (only on the window it was asked from, as the replace's)
+			local here = current and current.opened and current.opened.m == m
+			model.farAnswer(m, here and (yes and "yes" or "no") or "closed")
+		end, afterClick)
+		if not ok then model.farAnswer(m, "nodialog", why) end
 	end
 
 	-- i: the group's place in the list (its section's node ref, CARD_REFS)
@@ -5395,13 +5519,10 @@ local function build()
 	local function hubCard(m, refresh)
 		local hub = model.hub(m)
 		local combo, value = {}, nil
-		-- a train station is no hub to choose: not in
-		-- the list, unless it is the hub now (the list's 2 made it one, with
-		-- a street stop beside it), so the list shows the hub it has
+		-- (a train station is no hub: not in the list)
 		for i, c in ipairs(m.snap.hubs) do
-			if controls.hubChoosable(c) or c.id == hub.candId then
-				combo[#combo + 1] = comboItem(i,
-					present.stationLabel(c.name, T(c.kind == "rail" and "BHP_KIND_RAIL" or "BHP_KIND_BUSSTN")))
+			if controls.hubChoosable(c) then
+				combo[#combo + 1] = comboItem(i, present.stationLabel(c.name, T("BHP_KIND_BUSSTN")))
 				if c.id == hub.candId then value = i end
 			end
 		end
@@ -5492,7 +5613,27 @@ local function build()
 	end
 
 	local function linesTab(m, refresh)
-		local cards = { hubCard(m, refresh) }
+		local cards = {}
+		-- the game's lines changed and the plan has work a reading of them
+		-- would lose (spec 11.82): said, with the button that reads them all
+		-- the same. Without such work the window reads them by itself
+		m.linesRowDrawn = nil
+		if model.linesChanged(m) then
+			local can = controls.canReread(m)
+			m.linesRowDrawn = { enabled = can }
+			cards[1] = bareSection({ srow({
+				text(T("BHP_LINES_CHANGED"), "bhp-text, bhp-note, bhp-wrap, " .. A), spacer(),
+				partsButton("reread lines", { T("BHP_LINES_REREAD") }, function()
+					-- (in a join: the town is read on the main thread, after this
+					-- press is done with the model it replaces)
+					react.enqueueJoin(guard.wrap("reread BhpPlanner", function()
+						local p = bridge.planner
+						if p and p.reread then p.reread("button") end
+					end), "BhpPlanner:reread")
+				end, { tooltip = T("BHP_LINES_REREAD_TIP"), textClass = "bhp-text, " .. A, enabled = can }),
+			}, "bhp-srow, bhp-srow-tight", nil, 3) })
+		end
+		cards[#cards + 1] = hubCard(m, refresh)
 		-- the placed stops in no group: the player puts them in (the lines
 		-- are theirs to arrange; nothing sorts them by itself)
 		local loose = #model.unsorted(m)
@@ -5960,6 +6101,80 @@ local function build()
 	end
 
 	------------------------------------------------------------------
+	-- the lines read again under the open window (spec 11.82)
+	------------------------------------------------------------------
+	local linesWatch = {}
+
+	-- The first live read of a model just read, for the window's open and for
+	-- a read under it: the first draw shows this read's numbers
+	-- (model.liveDraw).
+	function linesWatch.firstLive(m)
+		local okL, sig = guard.call("live " .. tostring(m.town), model.timedLive, m, buildMod)
+		if okL then m.liveSig = sig end
+		m.rowsAt, m.rowsReadAt = model.now(), model.now()
+	end
+
+	-- Reads the town again for the window that shows opened, whose model is
+	-- replaced (model.reread): the window, its recipe and what they hold stay.
+	-- by: "auto" or "button" (the e2e's command too). The model of before
+	-- stays when it fails, told once; by itself it is not tried again for the
+	-- same change. Returns whether it was read and why not. Main thread.
+	function linesWatch.reread(opened, by, refresh)
+		local old = type(opened) == "table" and opened.m or nil
+		if not old then return false, "no planner" end
+		if not controls.canReread(old) then return false, "busy" end
+		-- (what is open over the window goes with the model it was opened
+		-- from; by itself, none is: controls.rereadWait)
+		model.settleName(old)
+		terminal.close("planner")
+		if replaceDialog.shown() and current then
+			pcall(function() replaceDialog.close(current.gameCtx.windowContainer:get():getApi()) end)
+		end
+		local W = old.lineWatch
+		local lines, before = W and W.changed or {}, #old.state.groups
+		local watch = read.stopwatch and read.stopwatch() or function() return nil end
+		local okM, n, why = pcall(model.reread, old)
+		if not okM or not n then
+			local err = tostring(okM and why or n)
+			if W then W.failedKey, W.waiting = W.key, nil end
+			read.log("reread:" .. err, "the lines were not read again, the planner stays as it was: " .. err, "warn",
+				{ what = "model.reread", town = old.town, lines = lines, got = err })
+			return false, err
+		end
+		clearZone()
+		opened.m = n
+		-- (the window's own recipe is not drawn again: its size is the new
+		-- model's to read)
+		if nodes.windowM == old then nodes.windowM = n end
+		-- (the e2e's bridge looks the model up there; the next draw sets it
+		-- again)
+		if bridge.planner and bridge.planner.m == old then bridge.planner.m = n end
+		-- (the loops through the hub are not turned here, model.reread)
+		linesWatch.firstLive(n)
+		local ms = watch()
+		local W2 = n.lineWatch
+		W2.rereads, W2.lastMs, W2.last = (W2.rereads or 0) + 1, ms and math.floor(ms * 10 + 0.5) / 10 or nil, by
+		pcall(trace.add, "lines.reread", { by = by, lines = lines, ms = W2.lastMs, before = before,
+			groups = #n.state.groups, steps = n.openSteps and (model.stepsOut(n.openSteps.steps)) or nil }, { level = "info" })
+		refresh()
+		return true
+	end
+
+	-- After a read of the lines: the town read again when they changed and
+	-- nothing would be lost by it, once what it waits for is over. Returns
+	-- whether it was.
+	function linesWatch.step(opened, refresh, dragged)
+		local m = opened.m
+		local W = m.lineWatch
+		if type(W) ~= "table" then return false end
+		W.waiting = nil
+		if not linewatch.due(W) or model.unbuilt(m) then return false end
+		W.waiting = dragged and "rowDrag" or controls.rereadWait(m, replaceDialog.shown() ~= nil)
+		if W.waiting then return false end
+		return (linesWatch.reread(opened, "auto", refresh))
+	end
+
+	------------------------------------------------------------------
 	-- the window
 	------------------------------------------------------------------
 	local Planner = react.RegisterRecipe("BhpPlanner", function(p)
@@ -5985,7 +6200,10 @@ local function build()
 			if om then om.mapRev = (om.mapRev or 0) + 1 end
 			liveRefresh()
 			-- a failure said since (model.say): its dialog
-			if om then pcall(showDialog, om) end
+			if om then
+				pcall(showDialog, om)
+				guard.call("ask far depot", askFar, om)
+			end
 			-- the base game's ways of what changed (model.prepareWays):
 			-- asked in a join, on the main thread, then drawn
 			if om and om.vanillaOn then
@@ -6064,6 +6282,7 @@ local function build()
 			-- might end the drag; the next read after it draws
 			if dragRunning(true) then
 				controls.dndHeld(cur:get().m)
+				linesWatch.step(cur:get(), refresh, true)
 				return
 			end
 			react.enqueueJoin(guard.wrap("live BhpPlanner", function()
@@ -6071,6 +6290,11 @@ local function build()
 				if not lm then return end
 				local before = lm.liveSig
 				lm.liveSig = model.timedLive(lm, buildMod)
+				if lm.farAsk then
+					replaceDialog.settleFar()
+					askFar(lm)
+				end
+				if linesWatch.step(cur:get(), refresh) then return end
 				if model.liveDraw(lm, before) then liveRefresh() end
 			end), "BhpPlanner:live")
 		end), 2, false)
@@ -6108,7 +6332,8 @@ local function build()
 		-- may stay mounted when open() replaces it with another town.
 		local token = opened.serial
 		bridge.setPlanner({ token = token, m = m, refresh = refresh, town = p.town, gameCtx = p.gameCtx,
-			error = opened.error, parts = parts })
+			error = opened.error, parts = parts,
+			reread = function(by) return linesWatch.reread(cur:get(), by, refresh) end })
 		bridge.host(react, function() return p.gameCtx end)
 		react.onUnmount(guard.wrap("unmount BhpPlanner", function()
 			bridge.clearPlanner(cur:get() and cur:get().serial)
@@ -6312,11 +6537,8 @@ local function build()
 			end)
 			times.rotateMs = watch()
 			watch = readWatch()
-			local okL, sig = guard.call("live " .. tostring(town), model.timedLive, m, buildMod)
+			linesWatch.firstLive(m)
 			times.liveMs = watch()
-			if okL then m.liveSig = sig end
-			-- the first draw shows this read's numbers (model.liveDraw)
-			m.rowsAt, m.rowsReadAt = model.now(), model.now()
 		elseif ok then
 			opened.error = tostring(err or "?")
 			read.log("open", "open failed: " .. opened.error)
@@ -6334,7 +6556,7 @@ local function build()
 			-- model.open's steps, what none holds, the open's search of the
 			-- ways' steps, the live read's when slow (model.openTimes)
 			steps = t.steps, stepsMs = t.stepsMs, restMs = t.restMs, ways = t.ways, live = t.live,
-			liveGroups = t.liveGroups })
+			liveGroups = t.liveGroups, links = t.links })
 		return opened
 	end
 
@@ -6361,7 +6583,8 @@ local function build()
 			controls.resetFillProbe()
 			windows.removeAllWindows(Window)
 			replaceDialog.close(windows)
-			replaceDialog.closeNotice(windows)
+			replaceDialog.closeNotice(windows, true)
+			if old then model.farAnswer(old, "closed") end
 			-- Select Terminals opened from the planner of before (another
 			-- town, or the same opened again): its rows are gone
 			terminal.close("planner")
@@ -6379,7 +6602,9 @@ local function build()
 				-- the replace dialog and a failure's asked from this window go
 				-- with it
 				replaceDialog.close(windows)
-				replaceDialog.closeNotice(windows)
+				replaceDialog.closeNotice(windows, true)
+				-- and what waited for an answer is not bought
+				if entry and type(entry.opened) == "table" then model.farAnswer(entry.opened.m, "closed") end
 				-- and Select Terminals opened from one of its rows
 				terminal.close("planner")
 				-- the e2e's BHP-33 switches end with the window (fill force:
@@ -6450,7 +6675,9 @@ local function build()
 		-- the marked row's node ref (layoutrect's mark)
 		markRef = markRefOf,
 		-- a failure's dialog of the shown window (refresh; the e2e)
-		showDialog = showDialog }
+		showDialog = showDialog,
+		-- a far depot's question put to the player when it can be
+		askFar = function(m) return askFar(m) end }
 end
 
 -- The recipes are registered on the first get: the town window section

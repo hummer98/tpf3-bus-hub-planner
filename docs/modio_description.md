@@ -7,7 +7,7 @@ There are many lovely mods that plan bus and tram lines, but most of them decide
 ## Problems it sets out to solve
 
 - Unlike in real public transport, demand in TF3 is flat: it does not change with the time of day. Loop lines therefore do not work well, except at the very beginning.
-- Real networks often run several lines along the same corridor and then branch them. From what I have observed of how passengers choose their way, the load does not reliably even out in TF3: they do not take into account how crowded a line is, so a tiny difference tends to send the traffic to the shortest route. This mod grew out of that insight: town transport runs more smoothly with lines that meet at a hub and do not duplicate each other.
+- Real networks often run several lines along the same street and then have them branch off. In TF3, however, passengers choose a line first and then wait for it, and they often let a bus on another line go by, even if it arrives first and has free seats. Splitting the same number of vehicles between two lines therefore tends to make the wait longer (about twice as long in my tests). That is why this mod is built around lines that meet at a hub and overlap as little as possible.
 
 ## What it does
 
@@ -23,7 +23,7 @@ Plan a town's bus and tram network on one map, then build the stops, the lines a
 ## How to use it
 
 - Stops tab: choose a coverage target (60, 80 or 95 % of the town's buildings) and the planner spreads stops over the town to meet it. Press "Place stops" and they are placed in the game right away. You can also add stops yourself with "Add stops" and a click on a street, or click a stop to move it, or delete it from its right-click menu. Each section of a street, usually from one junction to the next, takes one stop. Stops already in the game can be moved and deleted too when no line uses them; they change when you press the button. Stops that only cargo lines use are excluded automatically. If there are other cargo stops you don't want for passengers, right-click them here and exclude them: they no longer count towards the coverage and disappear from the Lines tab too, which keeps things clear.
-- Lines tab: plan lines around the hub, build them and buy their vehicles, all in one view. The hub is the one place in town where your lines meet and passengers change. The planner picks one to start with; to change it, right-click a stop and choose "Make this stop the hub". Apart from the hub, a stop belongs to one group only. Right-click a stop on the map to start a new group with it or to add it to the selected group. For each group, choose out-and-back, a one-way loop or a loop both ways, buses or trams, and whether it stops at the hub. To name a group, press the pencil beside its name at the top left of the map: new lines you build from it get the name too, while lines already in the game keep theirs. Clear the name to go back to "Group 1" and so on. Drag stops in the list to change their order, and use Undo to take back changes to the plan. Pick the vehicle to buy from the drop-down list below the "Build lines" button. It lists the vehicles you are running now, the most recently bought first.
+- Lines tab: plan lines around the hub, build them and buy their vehicles, all in one view. The hub is the one place in town where your lines meet and passengers change. The planner picks one to start with; to change it, right-click a stop and choose "Make this stop the hub". Right-click a stop on the map to start a new group with it or to move it to the selected group. "Also add to" adds it to the selected group and leaves it in its own, so the lines of both groups stop there. For each group, choose out-and-back, a one-way loop or a loop both ways, buses or trams, and whether it stops at the hub. To name a group, press the pencil beside its name at the top left of the map: new lines you build from it get the name too, while lines already in the game keep theirs. Clear the name to go back to "Group 1" and so on. Drag stops in the list to change their order, and use Undo to take back changes to the plan. Pick the vehicle to buy from the drop-down list below the "Build lines" button. It lists the vehicles you are running now, the most recently bought first.
 - Adjusting the route: at the top left of the map, switch the selected group's Route to "Custom". You can then set how strongly it avoids corners, residential streets and U-turns in the hub: Off, Low, Medium or High. Trams can also prefer streets that already have track. The new route shows on the map at once, so you can compare before you decide.
 - Running lines: press the occupancy button of a line's row to open its record: the average occupancy between each pair of stops and the average number of people waiting at each stop, both over the last 10 passes. The button itself shows the average occupancy of that record ("–" while the record shows no values, such as before the vehicles have gone round once); the average occupancy of the vehicles running now is in the tooltip of the vehicles button. Whether a line needs more vehicles, or should be split or merged, is hard to tell from the current waiting numbers and occupancy alone, so the averages show you how it has been doing. Buttons in the same row add or replace vehicles. Change a group and press "Build lines" again to rewrite its line.
 
@@ -35,6 +35,10 @@ Plan a town's bus and tram network on one map, then build the stops, the lines a
 - Depots are not built for you. Buses need a road depot connected to the line by road. Trams need a tram depot in or near the town, also connected by road; the planner lays the track from it. Without a depot, the lines are made but no vehicles are bought. In a town with a tram depot, the first group starts as a tram group (you can switch it to buses).
 - It buys copies of vehicles already running on your lines; buses and trams are listed separately. While no bus (or no tram) is running yet, it picks the quietest one on sale. To use another model, buy one in the Line Manager and put it on a line; it then appears in the list.
 - A stop that several existing lines share is in all of their groups.
+- A train station is never the hub. In a town with no bus terminal and no stop near its station, the planner adds a stop to place on the street by the station and makes it the hub.
+- The map shows passenger train stations, harbours and airports as small marks, to help you place stops near them. A yellow mark means the building is not connected to a road.
+- Lines you change in the game while the planner is open show in the planner after a few seconds. If you have changes you have not built yet, the planner keeps them and says "Lines have changed" instead. Press "Reload" to read the lines from the game; this discards those changes.
+- If the depot is 2 km or more from the line, the planner asks before it buys vehicles there.
 - The planner also works with stops that only trams can use, such as the base game's Underground Stop. They go into tram groups only and cannot be the hub; you connect the ramps and the track down to an underground stop yourself.
 - Tram-only stations outside the town, such as the light rail stations of the Ultimate Light Rail mod, work too, up to about 900 m past the area the planner looks at around the town (less when several such stations lie far out in different directions). Connect them to the town by road or tram track yourself, and give the trams a place to turn round past the last station. Lines over that mod's "Light Rail Track", which is a railway track, are not supported.
 - New tram lines always use "Custom". Streets without track get it, with catenary from 1910 on (earlier if the chosen tram needs it).
@@ -63,7 +67,7 @@ License: MIT
 ## 解決したい課題
 
 - 現実の公共交通網と違い、交通需要が時間に影響されず平坦になるTF3においてはループ路線はごく初期を除いてうまく機能しません。
-- 現実の公共交通網では、同じ方向に向かう停留所に複数の路線を設けて分岐させることがよくあります。しかし乗客のアルゴリズムを観察したところ、乗客は"路線の混雑具合"を元に経路を選ばないため、ごく僅かな差で最短ルート側に交通が集中しやすく、期待どおりに平滑化されるかどうかが不安定です。したがって、ハブ型かつ重複路線を持たない方が市内交通は円滑になるという洞察から本MODは生まれました。
+- 現実の公共交通網では、同じ道に複数の路線を重ね、その先で分岐させることがよくあります。しかしTF3の乗客は、乗る路線を決めてから停留所で待ち、別の路線のバスが空席のある状態で先に来ても、見送ることがよくあります。そのため、同じ台数を2本の路線に分けると、待ち時間が長くなりがちです（試した範囲では約2倍）。そこで本MODは、路線をハブに集め、なるべく重ねない組み方を基本にしています。
 
 ## できること
 
@@ -79,7 +83,7 @@ License: MIT
 ## 使い方
 
 - 停留所タブ: 目標カバー率（町の建物の 60・80・95%）に合わせて停留所を自動的に配分して配置ができます。「停留所を設置」を押すと、即座にゲーム内に停留所が配置されます。その前に、「停留所を追加」を押して道をクリックすると自分で停留所を追加できます。停留所はクリックすると移動でき、右クリックのメニューから削除できます。停留所は、道の 1 区間（ふつうは交差点から次の交差点まで）に 1 つ設置できます。設置済みの停留所も、路線が使っていなければ移動と削除ができます（ボタンを押したときに反映されます）。貨物路線だけが止まる停留所は自動で除外されます。ほかにも旅客路線として使用しない貨物用停留所があれば、右クリックしてこの画面で除外しておくのをおすすめします。カバー率から除外され、路線タブにも表示されなくなり混乱がなくなります。
-- 路線タブ: ハブを中心とした路線の計画・敷設・車両購入が行えるビューです。ハブは、路線が集まる乗り換えの場所で、町に 1 つです。はじめは自動で選ばれていて、停留所を右クリックして「この停留所をハブにする」で替えられます。各グループの停留所はハブ以外は排他となっています。地図の停留所を右クリックすると、新規グループとして独立させるか、選択中のグループに追加することができます。グループごとに、往復・片回りループ・両回りループ、バスかトラムか、ハブに停車するかを選べます。グループに名前を付けるには、地図の左上にあるグループの名前の横の鉛筆を押します。以後、このグループから新しく作る路線には、付けた名前が入ります（すでにある路線の名前は変わりません）。名前を空にすると「グループ 1」などに戻ります。停留所の順はドラッグで入れ替えられ、計画の変更は「もとに戻す」で戻せます。購入する車両は「路線を作る」ボタンの下のドロップダウンリストから選択できます。リストには、ゲーム内であなたがいま走らせている編成が、新しく購入した順に並びます。
+- 路線タブ: ハブを中心とした路線の計画・敷設・車両購入が行えるビューです。ハブは、路線が集まる乗り換えの場所で、町に 1 つです。はじめは自動で選ばれていて、停留所を右クリックして「この停留所をハブにする」で替えられます。地図の停留所を右クリックすると、新規グループとして独立させるか、選択中のグループに移すことができます。「（グループ名）にも追加」を選ぶと、元のグループに残したまま選択中のグループにも入り、両方のグループの路線が停車するようになります。グループごとに、往復・片回りループ・両回りループ、バスかトラムか、ハブに停車するかを選べます。グループに名前を付けるには、地図の左上にあるグループの名前の横の鉛筆を押します。以後、このグループから新しく作る路線には、付けた名前が入ります（すでにある路線の名前は変わりません）。名前を空にすると「グループ 1」などに戻ります。停留所の順はドラッグで入れ替えられ、計画の変更は「もとに戻す」で戻せます。購入する車両は「路線を作る」ボタンの下のドロップダウンリストから選択できます。リストには、ゲーム内であなたがいま走らせている編成が、新しく購入した順に並びます。
 - 経路の調整: 地図の左上にある「経路」を「カスタム」に切り替えると、選択中のグループについて、曲がり角・住宅街・ハブの U ターンをどれだけ避けるかを、無視・弱・中・強から選べます。トラムでは、線路のある道を優先することもできます。変更後の経路はすぐ地図に出るので、見比べながら決められます。
 - 運行中の路線: 路線の行の乗車率の展開ボタンを押すと、停留所の間ごとの平均乗車率と、停留所ごとの平均待ち人数が、路線ごとに表示されます（どちらも直近 10 回の平均）。ボタンには、その記録の平均乗車率が出ます（記録に値が出ていないとき、たとえば車両が 1 周するまでは「–」）。いま走っている車両の平均乗車率は、車両のボタンのツールチップに出ます。車両を追加すべきなのか、路線自体を分離・統合すべきなのかは、今の待ち人数と乗車率だけでは判断が難しいため、過去の平均から状況を把握できるようにしています。車両の追加と入れ替えも、同じ行のボタンで行えます。グループを変更してもう一度「路線を作る」を押すと、路線が書き換わります。
 
@@ -91,6 +95,10 @@ License: MIT
 - 車庫は建てません。バスには、路線と道路でつながった道路車庫が要ります。トラムには、町の中か近くに、路線と道路でつながったトラム車庫が要ります。車庫からの線路はプランナーが敷設します。車庫が無いと、路線だけができて車両は購入されません。トラム車庫のある町では、最初のグループがトラムになります（バスに切り替えられます）。
 - 購入するのは、すでに自分の路線を走っている車両と同じ編成です。一覧はバスとトラムで別です。その種類がまだ 1 台も走っていないときは、購入できる中で騒音がいちばん低い車両を選びます。ほかの車両にしたいときは、路線マネージャーで 1 台購入して路線に入れると、一覧に出ます。
 - 複数の既存路線が止まる停留所は、そのすべてのグループに入ります。
+- 鉄道駅はハブになりません。バスターミナルが無く、駅の近くに停留所も無い町では、駅前の道路に設置予定の停留所を 1 つ追加して、それをハブにします。
+- 地図には、旅客の鉄道駅・港・空港が小さい印で出ます。近くに停留所を設置するときの目安になります。黄色の印は、建物が道路につながっていないことを示します。
+- プランナーを開いている間にゲームで路線を変えると、数秒でプランナーにも反映されます。プランナーに作成前の変更があるときは、その変更を残したまま「路線が変更されています」と表示します。「読み直す」を押すと、ゲームの路線を読み直し、作成前の変更は消えます。
+- 車庫が路線から 2 km 以上離れているときは、その車庫で車両を購入してよいかを、購入の前に確認します。
 - トラムだけが止まれる停留所（バニラの地下停留所など）もプランナーで扱えます。追加できるのはトラムのグループだけで、ハブにはできません。地下停留所への斜面と線路は自分でつなぎます。
 - 町の外にある、トラムだけが止まれる駅（MOD「Ultimate Light Rail」の駅など）も使えます。届くのは、プランナーが調べる町の周辺の範囲から、さらに約 900 m までです（遠い駅が別々の方向にいくつもあると、届く距離が短くなることがあります）。町から駅までは、道路かトラム線路を自分でつないでください。終点の駅の先には、トラムが折り返せる場所も用意してください。この MOD の「Light Rail Track」（列車用の線路）を通る路線には対応していません。
 - 新しいトラムの路線は、いつも「カスタム」です。線路が無い道には線路を敷設し、1910 年からは架線も付けます（それより前は、選んだトラムに要るときだけ）。

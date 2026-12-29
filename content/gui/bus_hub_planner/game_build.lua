@@ -45,7 +45,6 @@ function build._resetPlatformWarned() platformWarned = {} end
 
 build.STOP_SEARCH = 80        -- m around a planned stop to find its street
 build.HAND_NEAR = 5           -- m a hand stop's street may be off its place
-build.HUB_STOP_SEARCH = 200   -- m around a station to put its bus stop
 build.MIN_EDGE = 30
 -- new edge objects are numbered from here downwards (the engine expects
 -- this range for new edge objects in a street proposal; Auto City Bus Lines
@@ -2424,6 +2423,38 @@ function build.depotFor(line, x, y, kind)
 	return nil
 end
 
+-- A depot this far (m, straight) from the nearest stop of the line is far:
+-- the planner asks before it buys there (spec 11.83), as the town's own
+-- depot may have been forgotten. The game takes any depot the line can be
+-- reached from, however far. A provisional value.
+build.DEPOT_FAR = 2000
+
+-- The depot a vehicle for the line would be bought at, and how far it is:
+-- { depot (build.depotFor's; nil: none), depotM (m, straight, to the line's
+-- nearest stop), far }. A place that cannot be read is not far: the
+-- purchase goes on as it did, with a warn. Main thread only.
+function build.depotCheck(kind, line, x, y)
+	local depot = build.depotFor(line, x, y, kind)
+	if not depot then return { far = false } end
+	local okD, dx, dy = pcall(read.depotCenter, depot)
+	local okP, points = pcall(read.lineStopPoints, line)
+	local best = nil
+	if okD and type(dx) == "number" and type(dy) == "number" and okP and type(points) == "table" then
+		for _, p in ipairs(points) do
+			local d = math.sqrt((p.x - dx) ^ 2 + (p.y - dy) ^ 2)
+			if not best or d < best then best = d end
+		end
+	end
+	if not best then
+		local got = (not okD and tostring(dx)) or (not okP and tostring(points))
+			or (type(dx) ~= "number" and "the depot has no place") or "no stop of the line has a place"
+		read.log("depotfar:" .. tostring(line) .. ":" .. tostring(depot), "how far the depot is from the line was not read, bought there without asking: " .. got, "warn",
+			{ what = "build.depotCheck", line = line, depot = depot, kind = kind, got = got })
+		return { depot = depot, far = false }
+	end
+	return { depot = depot, depotM = math.floor(best + 0.5), far = best >= build.DEPOT_FAR }
+end
+
 -- What each step of buying or replacing a vehicle was doing when the game
 -- refused it or it could not be sent (BHP-70: a failure kept in the
 -- record's build.buy alone, as debug, reached neither the save data nor
@@ -2493,11 +2524,13 @@ end
 -- "tram") the game finds for the line. done(true, nil, info) or
 -- done(false, "nodepot" | "notime" | "refused" | "setline", info); info:
 -- { depot, sent (the config as plain data), vehicle, error } for
--- state.lastBuy. sink: the build's list of failures (build.run tells them
+-- state.lastBuy. at: build.depotCheck's answer, the depot to buy at (the
+-- one the player was asked about, also when the game would pick another by
+-- now; none in it, or one that is gone: "nodepot"); nil: found here. sink: the build's list of failures (build.run tells them
 -- at its end, one warn a step); nil: a failure is told at once. No depot
 -- is no failure here: findBestDepotForLine's error is told by depotFor,
 -- and the player's message says the line has none.
-function build.buyConsist(kind, line, row, stopIndex, x, y, done, sink)
+function build.buyConsist(kind, line, row, stopIndex, x, y, done, sink, at)
 	local info = { line = line, kind = kind }
 	local inner = done
 	-- the step that failed (build.BUY_WHAT)
@@ -2511,8 +2544,15 @@ function build.buyConsist(kind, line, row, stopIndex, x, y, done, sink)
 		if ok ~= true and step then pcall(buyFailed, sink, step, i, row, kind) end
 		return inner(ok, why, i)
 	end
-	local depot = build.depotFor(line, x, y, kind)
-	info.depot = depot
+	local depot
+	if type(at) == "table" then
+		depot, info.depotM, info.far = at.depot, at.depotM, at.far == true
+		info.depot = depot
+		if depot and not read.isDepot(depot) then depot = nil end
+	else
+		depot = build.depotFor(line, x, y, kind)
+		info.depot = depot
+	end
 	if not depot then return done(false, "nodepot", info) end
 	local okC, cfg, why, sent = pcall(configFor, row, gameTime())
 	if not okC then
@@ -2677,6 +2717,63 @@ function build.buyReason(kind, why)
 	return why
 end
 
+-- Buys the vehicles of one line, one after the other as the game answers
+-- (a build's, and those it held back until the player was asked):
+--   o = { g (the group), name (its name), k, kind, line, row (the consist),
+--     want (how many), seqLen (the line's stops: the vehicles start spread
+--     over them), x, y, at (build.depotCheck's answer) }
+--   ctx: progress and noteBuy as build.run's
+--   result: bought, boughtTrams, missingBuses, missingTrams, reason,
+--     tramReason, buyError are counted there; sink: its failures
+-- next() when done, also when the game refuses one (the rest are missing);
+-- stop("error") when an answer raises.
+function build.buyLine(o, ctx, result, sink, next, stop)
+	local n = 0
+	local kind = o.kind
+	local function buyNext()
+		if n >= o.want then return next() end
+		ctx.progress(kind == "tram" and "BHP_PROGRESS_TRAM" or "BHP_PROGRESS_BUS", { name = o.name }, o.g)
+		-- spread the vehicles over the line
+		local startStop = math.floor(n * o.seqLen / math.max(o.want, 1))
+		build.buyConsist(kind, o.line, o.row, startStop, o.x, o.y, function(ok, why, info)
+			-- the game's answer comes outside the chain's own pcall:
+			-- an error here would leave the build running for ever
+			-- (only this answer's own work: the steps after it run
+			-- outside, so their errors are not taken for the purchase's)
+			local okCb, err = pcall(function()
+				if ctx.noteBuy then ctx.noteBuy(o.g, o.k, o.row, ok, why, info) end
+				if ok then
+					n = n + 1
+					if kind == "tram" then result.boughtTrams = result.boughtTrams + 1 end
+					result.bought = result.bought + 1
+				end
+			end)
+			if not okCb then
+				read.log("buy:" .. tostring(err), "buying stopped on an error: " .. tostring(err))
+				result.buyError = tostring(err)
+				return stop("error")
+			end
+			if not ok then
+				build.missing(result, kind, o.want - n, why)
+				return next()
+			end
+			buyNext()
+		end, sink, o.at)
+	end
+	buyNext()
+end
+
+-- n vehicles of the kind not bought, and why, into a build's result.
+function build.missing(result, kind, n, why)
+	if kind == "tram" then
+		result.missingTrams = result.missingTrams + n
+		result.tramReason = result.tramReason or build.buyReason(kind, why)
+	else
+		result.missingBuses = result.missingBuses + n
+		result.reason = result.reason or why
+	end
+end
+
 -- Runs a list of steps one after the other; a step calls next() or
 -- stop(reason). finish(reason or nil) at the end.
 local function chain(steps, finish)
@@ -2743,47 +2840,59 @@ local function placeAtOf(s)
 	return s.hand and { edge = s.edge, param = s.param } or nil
 end
 
+-- Where a stop that was in the game and is gone goes again: { edge, param }
+-- and x, y on its street, from the platforms last read (read.stopBoxes; its
+-- x, y may be one platform's, off the street). nil when its street is not
+-- known, and for one the planner does not build (a bus station, a stop for
+-- trams only).
+local function placeAgainAt(s)
+	if s.terminal or s.tramOnly then return nil end
+	local boxes = type(s.boxes) == "table" and s.boxes or {}
+	local b = boxes[1]
+	if not b or b.edge == nil then return nil end
+	for _, other in ipairs(boxes) do
+		if other.edge ~= b.edge then return nil end
+	end
+	local f = hand.foot({ x0 = b.ex0, y0 = b.ey0, x1 = b.ex1, y1 = b.ey1 }, s.cx or s.x, s.cy or s.y, hand.END_M)
+	if not f then return nil end
+	return { edge = b.edge, param = f.param }, f.x, f.y
+end
+
 -- The step that gives the lines their first stop at the hub (hub:
 -- model.hub's form, changed in place): a stop hub that is still planned is
--- placed; a station that buses cannot stop at (a train station) gets a stop
--- on the nearest street. The stops tab's placing (placeAll) runs it, and so
--- does the build (run), where it finds the stop there unless the hub moved
--- since. A step of chain(): next() or stop(reason).
+-- placed, so is one deleted in the game since the window read it, where it
+-- was (placeAgainAt; "nohub" when that is not known: no line is sent to a
+-- number that is no stop's), a terminal needs nothing. The build's (run):
+-- the stops tab's placing (placeAll) places the hub's stop with the others,
+-- so it is there unless the hub moved since. A step of chain(): next() or
+-- stop(reason).
 local function hubStep(ctx, state, hub)
 	local hubStop = planMod.hubStopId(state) and planMod.stop(state, planMod.hubStopId(state)) or nil
 	return function(nextStep, stop)
 		if hubStop then
+			local x0, y0, at = hubStop.x, hubStop.y, placeAtOf(hubStop)
 			if hubStop.phys and hubStop.entity then
-				hub.group = hubStop.entity
-				return nextStep()
+				-- (the component, not entityExists: the number may be another
+				-- entity's by now, BHP-19)
+				if read.comp(hubStop.entity, "STATION_GROUP") then
+					hub.group = hubStop.entity
+					return nextStep()
+				end
+				at, x0, y0 = placeAgainAt(hubStop)
+				if not at then return stop("nohub") end
 			end
 			ctx.progress("BHP_PROGRESS_STOP", { name = hubStop.name })
-			return build.placeStop(hubStop.x, hubStop.y, hubStop.name, function(g, x, y)
+			return build.placeStop(x0, y0, hubStop.name, function(g, x, y)
 				if not g then return stop("hubstop:" .. tostring(x)) end
 				quietly("the plan after a stop", placed, hubStop, g, x, y)
 				hub.group, hub.x, hub.y = g, x, y
 				quietly("saving the plan", ctx.save)
 				nextStep()
-			end, placeAtOf(hubStop))
+			end, at)
 		end
 		if hub.busReady then return nextStep() end
-		if not state.hub then return stop("nohub") end
-		-- a station group, not only an entity: a removed stop's id may be
-		-- another entity's now (BHP-19)
-		if state.hub.busStop and read.exists(state.hub.busStop) and read.comp(state.hub.busStop, "STATION_GROUP") then
-			hub.group = state.hub.busStop
-			return nextStep()
-		end
-		ctx.progress("BHP_PROGRESS_STOP", { name = hub.name })
-		local edge = build.nearestFreeStreet(hub.x, hub.y, build.HUB_STOP_SEARCH)
-		if not edge then return stop("hubstreet") end
-		build.placeStop((edge.x0 + edge.x1) / 2, (edge.y0 + edge.y1) / 2, hub.name, function(g)
-			if not g then return stop("hubstop") end
-			state.hub.busStop = g
-			hub.group = g
-			quietly("saving the plan", ctx.save)
-			nextStep()
-		end)
+		-- (no hub, or a station that is gone)
+		return stop("nohub")
 	end
 end
 
@@ -2817,21 +2926,21 @@ end
 
 -- The stops tab's button: takes out the stops marked to delete, then moves
 -- the ones moved, then places every stop of the plan not in the game
--- yet (not excluded; also those of no group), one at a time, then the
--- hub's stop (hubStep), and nothing else: no line is made or changed, no vehicle
--- bought (placing stops and editing lines are apart). A stop
--- the game refuses is told at the end; the others are placed all the same.
--- The ones placed by hand go first: each needs its own street, an option's
--- stop whose street went takes the nearest free one.
---   ctx = { state, hubPos (model.hub's form), progress = fn(key, values), save = fn(),
+-- yet (not excluded; also those of no group), one at a time, and nothing
+-- else: no line is made or changed, no vehicle bought (placing stops and
+-- editing lines are apart). A stop the game refuses is told at the end; the
+-- others are placed all the same. The hub's stop goes first: every line
+-- starts there, so no option's stop may take its street. Then the ones
+-- placed by hand: each needs its own street, an option's stop whose street
+-- went takes the nearest free one.
+--   ctx = { state, progress = fn(key, values), save = fn(),
 --     hasLines (model.hasLines) }
 -- A deletion or a move that fails does not stop the rest, but no stop goes
 -- on the street the old one still stands on (each street has one).
 -- done(result) with result = { deleted, moved (how many, nil: none), gone
 -- (the station groups that are no more, or elsewhere), left = { {id, name,
--- why, entity} } the moves whose old stop is still there, placed (the stops placed now, the hub's
--- stop among them: a stop of the plan or a station's street stop), hubPlaced (the
--- hub's stop went in now), reason (the hub step's reasons), failed = { {id,
+-- why, entity} } the moves whose old stop is still there, placed (the stops
+-- placed now, the hub's among them), hubPlaced (the hub's went in now), reason ("error": a step raised), failed = { {id,
 -- name, why, op ("delete" / "move" / "place"), n (the lines, why "line")} }
 -- the stops of the plan not done (nil: none; why: removeStop's, moveStop's
 -- and placeStop's reasons, "error") }.
@@ -2839,15 +2948,7 @@ function build.placeAll(ctx, done)
 	local state = ctx.state
 	local result = { placed = 0 }
 	local steps = {}
-	local hub = ctx.hubPos
 	local hubId = planMod.hubStopId(state)
-	local hubStop = hubId and planMod.stop(state, hubId) or nil
-	-- what the hub had before: a hub stop placed now counts as placed (a
-	-- street stop whose id is no station group any more is placed again,
-	-- hubStep and BHP-19, and counts too)
-	local oldBus = state.hub and state.hub.busStop
-	local hadHub = (hubStop and hubStop.phys)
-		or (oldBus ~= nil and read.exists(oldBus) and read.comp(oldBus, "STATION_GROUP") ~= nil)
 	local function refused(s, why, op, n)
 		result.failed = result.failed or {}
 		result.failed[#result.failed + 1] = { id = s.id, name = s.name, why = tostring(why), op = op or "place", n = n }
@@ -2940,9 +3041,10 @@ function build.placeAll(ctx, done)
 		end
 	end
 	local list = {}
-	for _, first in ipairs({ true, false }) do
+	local function turnOf(s) return s.id == hubId and 1 or s.hand == true and 2 or 3 end
+	for turn = 1, 3 do
 		for _, s in ipairs(planMod.toPlace(state)) do
-			if s.id ~= hubId and not s.from and (s.hand == true) == first then list[#list + 1] = s end
+			if not s.from and turnOf(s) == turn then list[#list + 1] = s end
 		end
 	end
 	for _, s in ipairs(list) do
@@ -2964,6 +3066,7 @@ function build.placeAll(ctx, done)
 				if group then
 					quietly("the plan after a stop", placed, s, group, x, y)
 					result.placed = result.placed + 1
+					if s.id == hubId then result.hubPlaced = true end
 					quietly("saving the plan", ctx.save)
 				else
 					refused(s, x)
@@ -2979,28 +3082,8 @@ function build.placeAll(ctx, done)
 			end
 		end
 	end
-	-- the hub's stop last: the hub is the lines tab's choice, so a hub with
-	-- no street for its stop does not keep the plan's stops out of the game.
-	-- A plan without a hub places its stops all the same.
-	if state.hub then steps[#steps + 1] = hubStep(ctx, state, hub) end
 	chain(steps, function(reason)
-		-- a stop of the plan as the hub is one of the stops refused
-		local whyHub = hubStop and type(reason) == "string" and reason:match("^hubstop:(.*)$")
-		if whyHub then
-			refused(hubStop, whyHub)
-			reason = nil
-		end
 		result.reason = reason
-		-- a street stop placed now has a new id (a stale one left as it was
-		-- is no stop placed)
-		local newBus = state.hub and state.hub.busStop
-		local hasHub = (hubStop and hubStop.phys) or (newBus ~= nil and newBus ~= oldBus)
-		if hasHub and not hadHub then
-			result.hubPlaced = true
-			-- the hub's stop is one of the button's count (model.toPlaceCount):
-			-- a stop of the plan made the hub, or the station's street stop
-			result.placed = result.placed + 1
-		end
 		done(result)
 	end)
 end
@@ -3018,6 +3101,10 @@ end
 --             catenary (model.consistWire): only then is a hub with tram track
 --             but no catenary rebuilt with it,
 --           noteBuy = fn(group, k, row, ok, why, info) after each purchase,
+--           farOk = fn(line, depot) -> true when the player said yes to buying
+--             for the line at that far depot; the vehicles of a line with
+--             another far one are not bought but left in result.held (absent:
+--             nobody is asked, they are bought),
 --           plannedLegs = fn(group, k) -> the legs line k was planned on
 --             ({fromName, toName, source}: model.traceLegs, the record's
 --             build.legs), for the values of the problems' warn,
@@ -3118,7 +3205,8 @@ function build.run(ctx, done)
 		pcall(trace.add, "build.done", { new = r.new, rebuilt = r.rebuilt, bought = r.bought,
 			boughtTrams = r.boughtTrams, missingBuses = r.missingBuses, missingTrams = r.missingTrams,
 			otherKind = r.otherKind, reason = r.reason, tramReason = r.tramReason, failedStop = r.failedStop,
-			skippedTrams = r.skippedTrams, hubTrack = r.hubTrack, buyError = r.buyError }, { level = "info" })
+			skippedTrams = r.skippedTrams, hubTrack = r.hubTrack, buyError = r.buyError,
+			held = r.held and #r.held or nil }, { level = "info" })
 		-- the slow searches of the build (the lines' ways): one line
 		if read.slowReport then pcall(read.slowReport, "build") end
 		-- the build's failures into the save data now (the logging policy:
@@ -3378,6 +3466,7 @@ function build.run(ctx, done)
 									"answered " .. tostring(ok))
 								return stopSub("lineupdate")
 							end
+							if ctx.wroteLine then ctx.wroteLine("update", old, seq) end
 							lines[k] = old
 							g.lines = g.lines or {}
 							g.lines[k] = old
@@ -3437,6 +3526,7 @@ function build.run(ctx, done)
 									ok and ("no line in the answer: " .. tostring(line)) or ("answered " .. tostring(ok)))
 								return stopSub("linecreate")
 							end
+							if ctx.wroteLine then ctx.wroteLine("create", line, seq) end
 							lines[k] = line
 							-- kept at once: should a later step fail, the next build
 							-- rewrites this line instead of making a second one
@@ -3472,10 +3562,17 @@ function build.run(ctx, done)
 								end
 							end, { what = "vehicleSetLine", vehicle = v, line = to, from = extra })
 						end
+						if ctx.wroteLine then
+							ctx.wroteLine("vehicles", to)
+							-- (empty now: it stays so when its delete is refused)
+							ctx.wroteLine("vehicles", extra)
+							ctx.wroteLine("destroy", extra)
+						end
 						send(api.cmd.makeLineDestroyCmd(extra), function(_, okD)
 							if okD ~= true then
 								failed("linedestroy:" .. tostring(extra), "makeLineDestroyCmd (the line the group no longer has)",
 									{ line = extra, group = g.id }, "answered " .. tostring(okD))
+								if ctx.wroteLine then ctx.wroteLine("destroyRefused", extra) end
 							end
 						end, { what = "lineDestroy", line = extra, group = g.id })
 					end
@@ -3580,62 +3677,37 @@ function build.run(ctx, done)
 					local _, other = build.lineVehicleCount(line, kind)
 					result.otherKind = result.otherKind + other
 					local want = consistMod.buyCount(g.veh, oldLines, k, firstHad)
-					local seqLen = #route.lineStops(g.kind, gh, orders[k], g.noHub)
-					local n = 0
-					local function short(why)
-						local missing = want - n
-						if kind == "tram" then
-							result.missingTrams = result.missingTrams + missing
-							result.tramReason = result.tramReason or build.buyReason(kind, why)
-						else
-							result.missingBuses = result.missingBuses + missing
-							result.reason = result.reason or why
-						end
-						nextSub()
+					if want <= 0 then return nextSub() end
+					if not row then
+						build.missing(result, kind, want, kind == "tram" and "none" or "nobus")
+						return nextSub()
 					end
-					local function buyNext()
-						if n >= want then return nextSub() end
-						if not row then return short(kind == "tram" and "none" or "nobus") end
-						-- a consist that needs the catenary on a group whose streets
-						-- lack it: not bought (spec 3.7, 4.5), another is not taken
-						if kind == "tram" and row.needsWire and ctx.wireBlock and ctx.wireBlock(g) then
-							result.noWire = result.noWire or {}
-							if not result.noWire[g.id] then
-								result.noWire[g.id] = true
-								result.noWire[#result.noWire + 1] = planMod.groupName(g)
-							end
-							-- told by its own sentence (BHP_WHY_NOWIRE), not counted with
-							-- the trams a missing depot left unbought
-							return nextSub()
+					-- a consist that needs the catenary on a group whose streets
+					-- lack it: not bought (spec 3.7, 4.5), another is not taken
+					if kind == "tram" and row.needsWire and ctx.wireBlock and ctx.wireBlock(g) then
+						result.noWire = result.noWire or {}
+						if not result.noWire[g.id] then
+							result.noWire[g.id] = true
+							result.noWire[#result.noWire + 1] = planMod.groupName(g)
 						end
-						ctx.progress(kind == "tram" and "BHP_PROGRESS_TRAM" or "BHP_PROGRESS_BUS", { name = planMod.groupName(g) }, g)
-						-- spread the vehicles over the line
-						local startStop = math.floor(n * seqLen / math.max(want, 1))
-						-- a group that does not stop at the hub: at its first stop
-						local at = (g.noHub and orders[k][1]) or gh
-						build.buyConsist(kind, line, row, startStop, at.x, at.y, function(ok, why, info)
-							-- the game's answer comes outside the chain's own pcall:
-							-- an error here would leave the build running for ever
-							-- (only this answer's own work: the steps after it run
-							-- outside, so their errors are not taken for the purchase's)
-							local okCb, err = pcall(function()
-								if ctx.noteBuy then ctx.noteBuy(g, k, row, ok, why, info) end
-								if ok then
-									n = n + 1
-									if kind == "tram" then result.boughtTrams = result.boughtTrams + 1 end
-									result.bought = result.bought + 1
-								end
-							end)
-							if not okCb then
-								read.log("buy:" .. tostring(err), "buying stopped on an error: " .. tostring(err))
-								result.buyError = tostring(err)
-								return stopSub("error")
-							end
-							if not ok then return short(why) end
-							buyNext()
-						end, buyFails)
+						-- told by its own sentence (BHP_WHY_NOWIRE), not counted with
+						-- the trams a missing depot left unbought
+						return nextSub()
 					end
-					buyNext()
+					-- a group that does not stop at the hub: at its first stop
+					local from = (g.noHub and orders[k][1]) or gh
+					local o = { g = g, name = planMod.groupName(g), k = k, kind = kind, line = line, row = row, want = want,
+						seqLen = #route.lineStops(g.kind, gh, orders[k], g.noHub), x = from.x, y = from.y,
+						at = build.depotCheck(kind, line, from.x, from.y) }
+					-- a far depot the player has not said yes to: the line stays
+					-- without its vehicles, asked about once after the build
+					-- (spec 11.83; model.askFar, build.buyHeld)
+					if o.at.far and ctx.farOk and not ctx.farOk(line, o.at.depot) then
+						result.held = result.held or {}
+						result.held[#result.held + 1] = o
+						return nextSub()
+					end
+					build.buyLine(o, ctx, result, buyFails, nextSub, stopSub)
 				end
 			end
 			-- a tram line's stops the game finds no way to (track missing)
@@ -3739,6 +3811,23 @@ function build.run(ctx, done)
 
 	chain(steps, function(reason)
 		result.reason = reason or result.reason
+		done(result)
+	end)
+end
+
+-- Buys the vehicles a build held back (result.held) at the depots it found,
+-- once the player said yes (spec 11.83). ctx: progress, noteBuy as
+-- build.run's. done(result): { bought, boughtTrams, missingBuses,
+-- missingTrams, reason, tramReason, buyError } as a build's.
+function build.buyHeld(held, ctx, done)
+	local result = { bought = 0, boughtTrams = 0, missingBuses = 0, missingTrams = 0 }
+	local fails, steps = {}, {}
+	for i, o in ipairs(held) do
+		steps[i] = function(next, stop) build.buyLine(o, ctx, result, fails, next, stop) end
+	end
+	chain(steps, function(reason)
+		result.reason = reason or result.reason
+		pcall(build.reportBuyFailures, fails)
 		done(result)
 	end)
 end

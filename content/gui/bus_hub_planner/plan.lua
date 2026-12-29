@@ -147,15 +147,14 @@ end
 -- The stop of the plan that is the hub: the stop chosen as the hub, or
 -- the plan's stop at a station hub's station group (a terminal is a stop
 -- of the plan since 2026-11-30: all alike but the hub,
--- terminal or street stop) or at the street stop it got (busStop: one kept
--- from an earlier hub there is a stop of the plan too). nil when none.
+-- terminal or street stop). nil when none.
 function plan.hubStopId(state)
 	local h = state and state.hub
 	if not h then return nil end
 	if h.kind == "stop" then return h.id end
 	if h.kind == "cand" then
 		for _, s in ipairs(state.stops or {}) do
-			if s.phys and s.entity ~= nil and (s.entity == h.id or (h.busStop ~= nil and s.entity == h.busStop)) then
+			if s.phys and s.entity ~= nil and s.entity == h.id then
 				return s.id
 			end
 		end
@@ -520,6 +519,93 @@ function plan.status(state, g)
 		return "built"
 	end
 	return "changed"
+end
+
+-- The plan's one group with no lines that nobody made by hand (spec 11.82:
+-- the first group of a town with no lines), as the open left it; nil when
+-- there is none. plan.unbuilt sets the group against it. hasLines as in
+-- plan.fresh.
+function plan.firstMark(state, hasLines)
+	for _, g in ipairs(type(state) == "table" and state.groups or {}) do
+		if plan.status(state, g) == "new" then
+			local order = nil
+			if type(g.order) == "table" then
+				order = {}
+				for i, id in ipairs(g.order) do order[i] = id end
+			end
+			local mark = { id = g.id, kind = g.kind, kindAuto = g.kindAuto, mode = plan.mode(g),
+				route = plan.routeKey(g), name = g.customName, color = plan.colorText(g.gameColor),
+				veh = g.veh, noHub = g.noHub == true, start = type(g.start) == "table" and g.start.group or nil,
+				order = order, hubStop = plan.hubStopId(state),
+				-- a stop that comes into the plan later joins this group by itself
+				joins = plan.newStopGroup(state, hasLines) == g.id, stops = {} }
+			for _, s in ipairs(state.stops or {}) do
+				if not s.excluded then mark.stops[s.id] = plan.inGroup(s, g.id) == true end
+			end
+			return mark
+		end
+	end
+	return nil
+end
+
+-- A colour of the game's as a text, "" for none
+function plan.colorText(c)
+	if type(c) ~= "table" then return "" end
+	return string.format("%.3f,%.3f,%.3f", tonumber(c[1]) or 0, tonumber(c[2]) or 0, tonumber(c[3]) or 0)
+end
+
+-- What the plan has on the lines tab that no line of the game has, and
+-- that reading the game's lines again would lose (spec 11.82): "changed" (a
+-- built group changed), "new" (a group made by hand), or the part of the
+-- first group (mark: plan.firstMark's) that is not as the open made it;
+-- nil when there is nothing. The stops tab's work (the option, the stops
+-- added, moved, deleted, excluded) is not among it, nor the stops the first
+-- group has more or fewer by it: the save keeps that. A built group whose
+-- lines went from the game is none either: its status stays "built".
+function plan.unbuilt(state, mark)
+	if type(state) ~= "table" then return nil end
+	local g = nil
+	for _, x in ipairs(state.groups or {}) do
+		local st = plan.status(state, x)
+		if st == "changed" then return "changed" end
+		if st == "new" then
+			if type(mark) ~= "table" or x.id ~= mark.id then return "new" end
+			g = x
+		end
+	end
+	if not g then return nil end
+	-- (while the kind follows the stops it is nobody's choice; one chosen
+	-- by hand is a change only when it is not what the stops give)
+	if not g.kindAuto and g.kind ~= (mark.kindAuto and plan.autoKindOf(state, g) or mark.kind) then return "kind" end
+	if plan.mode(g) ~= mark.mode then return "mode" end
+	if plan.routeKey(g) ~= mark.route then return "route" end
+	if g.customName ~= mark.name then return "name" end
+	if plan.colorText(g.gameColor) ~= mark.color then return "color" end
+	if g.veh ~= mark.veh then return "veh" end
+	if (g.noHub == true) ~= mark.noHub then return "noHub" end
+	if (type(g.start) == "table" and g.start.group or nil) ~= mark.start then return "start" end
+	-- the stops put in or taken out by hand. The hub's own stop goes in and
+	-- out with the hub, which the save keeps
+	local hub, here = plan.hubStopId(state), {}
+	for _, s in ipairs(state.stops or {}) do
+		here[s.id] = true
+		if not s.excluded and s.id ~= hub and s.id ~= mark.hubStop then
+			local was = mark.stops[s.id]
+			if was == nil then was = mark.joins and not s.tramOnly end
+			-- (a stop only trams stop at leaves a bus group by itself)
+			if (plan.inGroup(s, g.id) == true) ~= was and not (s.tramOnly and mark.stops[s.id] == nil) then return "stops" end
+		end
+	end
+	if (type(g.order) == "table") ~= (mark.order ~= nil) then return "order" end
+	if mark.order then
+		local a, b, inA, inB = {}, {}, {}, {}
+		for _, id in ipairs(mark.order) do inA[id] = true end
+		for _, id in ipairs(g.order) do inB[id] = true end
+		for _, id in ipairs(mark.order) do if inB[id] and here[id] then a[#a + 1] = id end end
+		for _, id in ipairs(g.order) do if inA[id] and here[id] then b[#b + 1] = id end end
+		if table.concat(a, ",") ~= table.concat(b, ",") then return "order" end
+	end
+	return nil
 end
 
 -- Whether the group's lines run as planned apart from its route (plan.
@@ -1037,9 +1123,52 @@ function plan.canJoin(state, id)
 	return plan.group(state, state.current) ~= nil
 end
 
+-- A stop whose first group (s.group) is gone from the plan: the first in the
+-- list of the groups it is still in (alsoIn) takes the place, as plan.leave
+-- does it. Returns whether it has a group of the plan.
+local function firstGroup(state, s)
+	if plan.group(state, s.group) then return true end
+	local gid = plan.groupsOf(state, s)[1]
+	if gid == nil then return false end
+	s.group = gid
+	s.alsoIn[gid] = nil
+	if next(s.alsoIn) == nil then s.alsoIn = nil end
+	return true
+end
+
+-- The menu's "also add to the current group" (spec 11.80): the stop joins
+-- the current group and stays in the ones it is in, as a stop two game lines
+-- share is read (alsoIn). Only the current group's kind is the player's from
+-- now on (kindAuto): the others keep their stops, so nothing of them changes,
+-- not even what the build would make. Its place in the line:
+-- plan.tidyOrders, as join's.
+function plan.share(state, id)
+	if not plan.canShare(state, id) or plan.joinRefused(state, id) then return false end
+	local s = plan.stop(state, id)
+	plan.group(state, state.current).kindAuto = nil
+	firstGroup(state, s)
+	if type(s.alsoIn) ~= "table" then s.alsoIn = {} end
+	s.alsoIn[state.current] = true
+	plan.pruneEmpty(state)
+	return true
+end
+
+-- Whether plan.share would change stop id (the menu shows its entry only
+-- then): one join would take (plan.canJoin) that is in another group and not
+-- in the current one. Not an excluded one (canJoin takes it: join puts it
+-- back into the plan), nor the stop the current group's lines start at:
+-- they stop there already.
+function plan.canShare(state, id)
+	local s = plan.stop(state, id)
+	if not s or s.excluded or not plan.canJoin(state, id) then return false end
+	local g = plan.group(state, state.current)
+	if plan.inGroup(s, g.id) or s.id == plan.groupHubId(state, g) then return false end
+	return #plan.groupsOf(state, s) > 0
+end
+
 -- Whether stop id cannot be put into the current group because only trams
 -- stop there and the group is a bus group (spec 11.75). The menu keeps its
--- entry (plan.canJoin), whose press tells the player why.
+-- entries (plan.canJoin, plan.canShare), whose press tells the player why.
 function plan.joinRefused(state, id)
 	local s = plan.stop(state, id)
 	return s ~= nil and s.tramOnly == true and plan.mode(plan.group(state, state.current)) ~= "tram"
@@ -1315,7 +1444,7 @@ function plan.inGame(s)
 end
 
 -- The deletion taken back: the stop as it was, in its group at its place in
--- the order (as plan.restore).
+-- the order (as plan.restore, its group gone too).
 -- Also with its street taken when force.
 function plan.unerase(state, id, hasLines, streetOf, force)
 	local s = plan.stop(state, id)
@@ -1323,7 +1452,7 @@ function plan.unerase(state, id, hasLines, streetOf, force)
 	local was = s.erase
 	s.erase = nil
 	s.excluded, s.kept, s.cargoOut, s.lineIn = was.excluded == true, was.kept, was.cargoOut, was.lineIn
-	if s.group ~= nil and not plan.group(state, s.group) then s.group = plan.newStopGroup(state, hasLines) end
+	if s.group ~= nil and not firstGroup(state, s) then s.group = plan.newStopGroup(state, hasLines) end
 	plan.settleTramOnly(state, s)
 	plan.pruneEmpty(state)
 	return true
@@ -1416,7 +1545,8 @@ end
 -- click on the map since spec 11.13). The stop goes back to the group it was
 -- in when that group is still there, at its place in the group's hand order
 -- (plan.keepsPlace), or, with no place there (excluded before its line was
--- built), as any stop that comes in (plan.tidyOrders). Else it joins as a
+-- built), as any stop that comes in (plan.tidyOrders). That group gone, it is
+-- in the others it was in (firstGroup). In none of them, it joins as a
 -- stop new to the plan (plan.newStopGroup). The stops tab has no current
 -- group to put it in. A tram-only stop comes back into tram groups only
 -- (plan.settleTramOnly). Refused with another stop on its street
@@ -1425,7 +1555,7 @@ function plan.restore(state, id, hasLines, streetOf)
 	local s = plan.stop(state, id)
 	if not s or not s.excluded or marked(s) or plan.restoreRefused(state, id, streetOf) then return false end
 	backIn(s)
-	if s.group == nil or not plan.group(state, s.group) then s.group = plan.newStopGroup(state, hasLines) end
+	if not firstGroup(state, s) then s.group = plan.newStopGroup(state, hasLines) end
 	plan.settleTramOnly(state, s)
 	plan.pruneEmpty(state)
 	return true
@@ -1456,7 +1586,7 @@ function plan.excludeCargo(state, cargo, hasLines)
 			s.cargoOut = nil
 			if s.excluded then
 				s.excluded = false
-				if s.group == nil or not plan.group(state, s.group) then s.group = plan.newStopGroup(state, hasLines) end
+				if not firstGroup(state, s) then s.group = plan.newStopGroup(state, hasLines) end
 				plan.settleTramOnly(state, s)
 				n = n + 1
 			end
@@ -1466,30 +1596,18 @@ function plan.excludeCargo(state, cargo, hasLines)
 	return n
 end
 
--- The bus stop placed for a station that buses cannot use is kept per
--- station (state.hubStops) when the hub moves on, so going back to that
--- station uses it again.
-function plan.keepHubStop(state)
-	state.hubStops = type(state.hubStops) == "table" and state.hubStops or {}
-	local old = state.hub
-	if old and old.kind == "cand" and old.busStop then
-		local found = false
-		for _, r in ipairs(state.hubStops) do
-			if r.station == old.id then r.stop, found = old.busStop, true end
-		end
-		if not found then state.hubStops[#state.hubStops + 1] = { station = old.id, stop = old.busStop } end
-	end
-end
-
 -- hub = {kind = "cand", id = station group} or {kind = "stop", id = stop id}.
 -- A stop that becomes the hub keeps its group but drops out of the group's
 -- lines (every line starts there); it is back in them when the hub moves
 -- on, at its place (plan.keepsPlace) or where a stop that comes in goes.
 -- A tram-only stop is no hub (spec 11.75: the bus groups' lines could not
--- stop there), named as the stop or as its station.
-function plan.setHub(state, hub)
+-- stop there), named as the stop or as its station. Nor is a train station
+-- (stationKind "rail", the kind of a "cand" as the window reads it; spec
+-- 11.84), also one of a mod that buses could stop at.
+function plan.setHub(state, hub, stationKind)
 	if type(hub) ~= "table" or (hub.kind ~= "cand" and hub.kind ~= "stop") then return false end
 	if state.hub and state.hub.kind == hub.kind and state.hub.id == hub.id then return false end
+	if hub.kind == "cand" and stationKind == "rail" then return false end
 	if hub.kind == "stop" then
 		local s = plan.stop(state, hub.id)
 		if not s or s.excluded or marked(s) then return false end
@@ -1499,15 +1617,7 @@ function plan.setHub(state, hub)
 			return false
 		end
 	end
-	plan.keepHubStop(state)
-	-- street: a train station whose street stop is the hub, chosen by the
-	-- list of 2026-11-30 or by the player (model.open does not choose again)
-	state.hub = { kind = hub.kind, id = hub.id, street = hub.kind == "cand" and hub.street == true or nil }
-	if hub.kind == "cand" then
-		for _, r in ipairs(state.hubStops) do
-			if r.station == hub.id then state.hub.busStop = r.stop end
-		end
-	end
+	state.hub = { kind = hub.kind, id = hub.id }
 	plan.pruneEmpty(state)
 	return true
 end

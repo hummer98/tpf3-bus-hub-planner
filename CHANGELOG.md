@@ -7,6 +7,39 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+### Added
+- A stop can be in more than one group: right-click it on the map and choose "Also add to".
+  It stays in its own group and joins the selected one, so the lines of both stop there.
+  "Move to" still takes it out of its own group.
+- The right-click menus on the map now have icons and show which groups the stop is in.
+- Passenger harbours and airports are marked on the map, like train stations, with their
+  names when you point at them. A yellow mark means the station, harbour or airport is not
+  connected to a road. The planner does not choose a hub near a train station
+  that has no road connection.
+- Lines changed in the game while the planner is open (stops added, removed or reordered
+  in the line manager, lines created or deleted) now show in the planner after a few
+  seconds, without closing it. If you have changes you have not built yet, they are kept:
+  the Lines tab says "Lines have changed", and Reload reads the lines and drops those
+  changes. Reading the lines again clears the Undo history.
+- Before buying buses or trams at a depot 2 km or more from the line, the planner now
+  tells you how far it is and asks whether to buy there, in case you forgot to build a
+  depot in town. Build lines makes the lines first and asks once at the end; until you
+  agree, those lines have no vehicles. If you agree, it does not ask again for the same
+  line and depot until you close the planner. Replacing vehicles does not ask.
+
+### Changed
+- A train station can no longer be the hub, as no bus or tram can stop there. In a town
+  with no bus terminal and no stop near its station, the planner adds a stop to place on
+  the street by the station and makes it the hub. It is a stop like the others: "Place
+  stops" builds it, and you can move it before that. A plan you saved with a train station
+  as the hub is corrected when you open the planner: the terminal or stop its lines use
+  becomes the hub, and the lines in the game stay as they are.
+
+### Fixed
+- With a train station as the hub whose lines used a terminal beside it, tram groups on
+  the "Custom" route found no way to the hub, so their lines could not be built and no
+  trams bought. The terminal was missing from the map too.
+
 ## [1.7.1] - 2026-12-28
 
 ### Fixed

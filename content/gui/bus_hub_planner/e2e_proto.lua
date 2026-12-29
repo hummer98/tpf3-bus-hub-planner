@@ -152,7 +152,7 @@ function KINDS.listn(v)
 end
 KINDS.missedsort = enum({ "centre", "far", "cap", "gap" })
 KINDS.coverset = enum({ "plan", "now" })
-KINDS.item = enum({ "join", "leave", "exclude", "restore", "erase", "unerase", "unmove", "newgroup", "hub", "close" })
+KINDS.item = enum({ "join", "share", "leave", "exclude", "restore", "erase", "unerase", "unmove", "newgroup", "hub", "close" })
 -- a place on the map in metres (the town's own coordinates)
 function KINDS.metres(v)
 	if type(v) ~= "number" or v ~= v or v < -1e6 or v > 1e6 then return nil, "a number of metres" end
@@ -298,7 +298,7 @@ proto.COMMANDS = {
 		description = "a double click on a stop: its first click (as click), then on the lines tab the double click's new group (one Undo step); on the stops tab nothing (spec 11.42)" },
 	menu = { tag = "changes", planner = true,
 		args = { stop = { kind = "stop", required = true }, item = { kind = "item" } },
-		description = "a right click on a stop (opens its menu), and with item the entry. Stops tab: exclude / restore, erase (refused for the hub's and one lines stop at), for a marked stop only unerase or unmove, close. Lines tab: join (into the current group, unless it is in that group alone), leave (out of the current group only), newgroup, hub, close" },
+		description = "a right click on a stop (opens its menu), and with item the entry. Stops tab: exclude / restore, erase (refused for the hub's and one lines stop at), for a marked stop only unerase or unmove. Lines tab: join (into the current group alone, unless it is that already), share (into the current group too, a stop of other groups only), leave (out of the current group only), newgroup, hub. close: the menu's x, on either tab (not in menu.items). state menu: docs/e2e.md" },
 	handmode = { tag = "changes", planner = true, args = { on = { kind = "onoff", required = true } },
 		description = "the stops tab's Add stops toggle on or off (the mouse's function). Answers changed and hand (state.hand)" },
 	handhold = { tag = "changes", planner = true, args = { stop = { kind = "stop", required = true } },
@@ -349,6 +349,8 @@ proto.COMMANDS = {
 		description = "spec 11.72: closes the vehicle row's menu (its own key only). Answers changed (one was open), vehMenu" },
 	dialogclose = { tag = "changes", args = {},
 		description = "closes the planner's failure dialog (a press that failed or did only part), as its Close button: the e2e cannot click it. Answers changed (false when none was open). state.dialog.open says whether one is up" },
+	fardepot = { tag = "changes", planner = true, args = { ok = { kind = "flag", required = true } },
+		description = "spec 11.83: the answer to the question about a far depot (state.farDepot with shown true), as its buttons: ok true Buy from there (the vehicles are bought: busy in state until it ends, then state.lastBuy), false Cancel. Answers changed (false when it is not up), started" },
 	tab = { tag = "changes", planner = true, args = { tab = { kind = "tab", required = true } },
 		description = "a click on a tab of the right side: stops (the placement options, the excluded stops, Place stops) or lines (the hub, the groups, Build lines); the map's clicks and menu follow the tab" },
 	ranges = { tag = "changes", planner = true, args = { show = { kind = "onoff" } },
@@ -358,6 +360,8 @@ proto.COMMANDS = {
 	place = { tag = "changes", planner = true, args = {},
 		description = "the stops tab's Place stops button: places the plan's stops not in the game (and the hub's stop), no line, no vehicle (answers once started; busy in state until it ends)" },
 	undo = { tag = "changes", planner = true, args = {}, description = "the Undo button" },
+	linesreread = { tag = "changes", planner = true, args = {},
+		description = "spec 11.82: the lines tab's Reload button (beside \"Lines have changed\"), also when it is not shown: the town and its lines read again under the open window, as closing and opening it would; what is not built yet is lost, the Undo history too. Answers changed, why; disabled while a build or a purchase runs. state lineWatch" },
 	redo = { tag = "changes", planner = true, args = {}, description = "the Redo button" },
 	current = { tag = "changes", planner = true, args = { group = { kind = "group", required = true } },
 		description = "a click on a group's name: it becomes the current group" },
@@ -671,6 +675,7 @@ function proto.answer(rep)
 	if rep.op == "groupedit" and type(rep.nameEdit) == "table" then
 		out.nameEdit = { group = rep.nameEdit.group, text = rep.nameEdit.text }
 	end
+	if rep.op == "linesreread" then out.why = rep.why end
 	-- hover's: the stop under the "mouse" after it (nil: none)
 	if rep.op == "hover" then out.hover, out.hoverHub = rep.hover, rep.hoverHub end
 	-- nohub's: the group's toggle after it
@@ -740,7 +745,7 @@ function proto.answer(rep)
 	-- a line row's button cannot be pressed; replace's: what its dialog
 	-- says (spec 3.7 11.11)
 	if rep.op == "consist" then out.chosen = rep.chosen end
-	if rep.op == "addconsist" or rep.op == "replace" then out.why = rep.why end
+	if rep.op == "addconsist" or rep.op == "replace" or rep.op == "fardepot" then out.why = rep.why end
 	-- drop's: where the stop went (before, after the row) and why nothing
 	-- moved (spec 11.23)
 	if rep.op == "drop" then out.place, out.why = rep.place, rep.why end
@@ -840,6 +845,21 @@ end
 -- Returns the answer (plain tables).
 function proto.state(input)
 	local array = input.array or function(t) return t end
+	-- a right-click menu of the map (e2e_bridge menuState), its lists
+	-- marked
+	local function mapMenu(menu)
+		local copy = {}
+		for k, v in pairs(menu) do copy[k] = v end
+		local function list(l)
+			for _, x in ipairs(l or {}) do
+				if type(x) == "table" and x.rgb then x.rgb = array(x.rgb) end
+			end
+			return array(l or {})
+		end
+		copy.items = list(menu.items)
+		if type(copy.head) == "table" then copy.head.groups = list(copy.head.groups) end
+		return copy
+	end
 	local p, ui = input.plan, input.ui
 	local out = { town = input.town, name = input.name, windowOpen = ui ~= nil and ui.open == true,
 		planSaved = input.saved == true }
@@ -880,8 +900,7 @@ function proto.state(input)
 			openTimes = mp.openTimes, firstDraw = mp.firstDraw, liveMs = mp.liveMs, liveSteps = mp.liveSteps,
 			liveGroups = mp.liveGroups, liveCounts = mp.liveCounts,
 			-- the range discs of the toggle placed and the toggle; the marks of stops to
-			-- place and Place stops' number (that also counts the hub
-			-- station's street stop to place, which has no mark)
+			-- place and Place stops' number
 			ranges = mp.ranges, rangesOn = mp.rangesOn, planned = mp.planned, toPlaceCount = mp.toPlaceCount,
 			-- the stops' rectangles' series and their Charts (spec 11.8: 1
 			-- while there is one to draw, 0 when none; no blinking second)
@@ -893,6 +912,13 @@ function proto.state(input)
 			readAreas = array(type(mp.readAreas) == "table" and mp.readAreas or {}) }
 	end
 	if ui then out.showRanges = ui.showRanges == true end
+	-- the game's lines against the plan's (e2e_bridge lineWatchState)
+	if ui and type(ui.lineWatch) == "table" then
+		local w = ui.lineWatch
+		out.lineWatch = { changed = array(type(w.changed) == "table" and w.changed or {}), pending = w.pending == true,
+			pendingWhy = w.pendingWhy, waiting = w.waiting, rereads = w.rereads, lastMs = w.lastMs, last = w.last,
+			shown = w.shown == true, reads = w.reads, unread = w.unread }
+	end
 	-- the stops tab's excluded list's rows as last drawn (no
 	-- "...", the tag under the name when the whole name
 	-- does not fit beside it): [{ stop, room, width, beside, lines,
@@ -1041,14 +1067,22 @@ function proto.state(input)
 	out.toPlace = array(idsOf(plan.toPlace(p)))
 	out.option = p.option
 	out.current = (ui and ui.current ~= nil) and ui.current or p.current
-	if p.hub then out.hub = { kind = p.hub.kind, id = p.hub.id, name = ui and ui.hubName or nil } end
+	-- entity: the station group its lines start at, nil while its stop is to
+	-- place
+	if p.hub then
+		local s = p.hub.kind == "stop" and plan.stop(p, p.hub.id) or nil
+		local entity = nil
+		if p.hub.kind == "cand" then entity = p.hub.id elseif s then entity = s.entity end
+		out.hub = { kind = p.hub.kind, id = p.hub.id, entity = entity, name = ui and ui.hubName or nil }
+	end
 	-- how the window chose the hub (window only; e2e_bridge's hubPick)
 	if ui and type(ui.hubPick) == "table" then
 		local hp = ui.hubPick
 		out.hubPick = { rule = hp.rule, from = hp.from, hub = hp.hub, station = hp.station, stop = hp.stop,
-			stationDist = hp.stationDist, nearestStop = hp.nearestStop,
+			stationDist = hp.stationDist, nearestStop = hp.nearestStop, noStreet = hp.noStreet,
 			terminals = array(type(hp.terminals) == "table" and hp.terminals or {}),
-			stations = array(type(hp.stations) == "table" and hp.stations or {}) }
+			stations = array(type(hp.stations) == "table" and hp.stations or {}),
+			apart = array(type(hp.apart) == "table" and hp.apart or {}) }
 	end
 	if ui and type(ui.options) == "table" then
 		local opts = {}
@@ -1557,6 +1591,11 @@ function proto.state(input)
 		local d = ui.dialog
 		out.dialog = { kind = d.kind, text = d.text, seq = d.seq, shown = d.shown, why = d.why, open = d.open == true }
 	end
+	-- the question about a far depot (e2e_bridge farDepotState)
+	if ui and type(ui.farDepot) == "table" then
+		local f = ui.farDepot
+		out.farDepot = { from = f.from, shown = f.shown == true, text = f.text, items = array(f.items or {}) }
+	end
 	if ui and type(ui.sideScroll) == "table" then
 		local sc = ui.sideScroll
 		out.sideScroll = { whole = sc.whole == true, need = sc.need, room = sc.room, rows = sc.rows }
@@ -1702,9 +1741,7 @@ function proto.state(input)
 	if ui and type(ui.onewayHover) == "table" then out.onewayHover = ui.onewayHover end
 	-- the base game's warnings of the built lines, as the groups show them
 	if ui and type(ui.warnings) == "table" then out.warnings = array(ui.warnings) end
-	if ui and type(ui.menu) == "table" then
-		out.menu = { stop = ui.menu.stop, items = array(ui.menu.items or {}) }
-	end
+	if ui and type(ui.menu) == "table" then out.menu = mapMenu(ui.menu) end
 	-- the waypoint marks the lines tab's map drew last
 	-- (model.waypointMarks; window only): { group, stop (the
 	-- list's row it is under or follows), index (wpdeleteone's and
@@ -1714,15 +1751,12 @@ function proto.state(input)
 	-- list row has the mouse), shown, sizePx, tooltip, look, planned (BHP's
 	-- planned waypoint, spec 3.6 11.36), menu (a right click opens its
 	-- menu: the live ones) }; a mark's open menu wpMenu = { group, wp,
-	-- line, visit, q, items }; the waypoint row the mouse is on wpRowHover
+	-- line, visit, q } and what menu has (docs/e2e.md); the waypoint row the mouse is on wpRowHover
 	-- = { group, wp }; the last waypoint taken off wpDelete = { group,
 	-- line, k, stop, q, wp, state, at }
 	if ui and type(ui.waypointMarks) == "table" then out.waypointMarks = array(ui.waypointMarks) end
 	if ui and type(ui.wpRowHover) == "table" then out.wpRowHover = { group = ui.wpRowHover.group, wp = ui.wpRowHover.wp } end
-	if ui and type(ui.wpMenu) == "table" then
-		out.wpMenu = { group = ui.wpMenu.group, wp = ui.wpMenu.wp, line = ui.wpMenu.line, visit = ui.wpMenu.visit,
-			q = ui.wpMenu.q, items = array(ui.wpMenu.items or {}) }
-	end
+	if ui and type(ui.wpMenu) == "table" then out.wpMenu = mapMenu(ui.wpMenu) end
 	if ui and type(ui.wpDelete) == "table" then
 		local d = ui.wpDelete
 		out.wpDelete = { group = d.group, line = d.line, k = d.k, stop = d.stop, q = d.q, wp = d.wp, state = d.state, at = d.at }
@@ -1847,12 +1881,11 @@ function proto.linestops(input)
 		return nil, "no group " .. tostring(input.group) .. " (groups: " .. table.concat(ids, ", ") .. ")"
 	end
 	-- the station groups the plan's ids stand for: the hub (a candidate's
-	-- station group, the street stop it got, or the stop that is the hub)
+	-- station group, or the stop that is the hub)
 	-- and the plan's stops in the game
 	local hubGroups = {}
 	if p.hub and p.hub.kind == "cand" then
 		if p.hub.id ~= nil then hubGroups[p.hub.id] = true end
-		if p.hub.busStop ~= nil then hubGroups[p.hub.busStop] = true end
 	elseif p.hub and p.hub.kind == "stop" then
 		local s = plan.stop(p, p.hub.id)
 		if s and s.entity ~= nil then hubGroups[s.entity] = true end
