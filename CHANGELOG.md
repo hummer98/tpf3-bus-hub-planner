@@ -7,6 +7,8 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-29
+
 ### Added
 - A stop can be in more than one group: right-click it on the map and choose "Also add to".
   It stays in its own group and joins the selected one, so the lines of both stop there.
