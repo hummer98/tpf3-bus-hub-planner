@@ -163,6 +163,9 @@ KINDS.button = enum({ "right", "left" })
 KINDS.kind = enum({ "p2p", "loop1", "loop" })
 KINDS.mode = enum({ "bus", "tram" })
 KINDS.segname = enum({ "mode", "kind" })
+-- the planner's settings (settings.lua ITEMS; "all" with "default": put back)
+KINDS.settingkey = enum({ "fardepot", "grow", "turn", "all" })
+KINDS.settingvalue = enum({ "1", "2", "5", "none", "loop1", "p2p", "cw", "ccw", "default" })
 -- the lines tab's Buttons the e2e presses through the click's function
 -- (buttonpress, BHP-88)
 KINDS.pressbutton = enum({ "add", "replace", "build" })
@@ -351,6 +354,8 @@ proto.COMMANDS = {
 		description = "closes the planner's failure dialog (a press that failed or did only part), as its Close button: the e2e cannot click it. Answers changed (false when none was open). state.dialog.open says whether one is up" },
 	fardepot = { tag = "changes", planner = true, args = { ok = { kind = "flag", required = true } },
 		description = "spec 11.83: the answer to the question about a far depot (state.farDepot with shown true), as its buttons: ok true Buy from there (the vehicles are bought: busy in state until it ends, then state.lastBuy), false Cancel. Answers changed (false when it is not up), started" },
+	fardepotshow = { tag = "changes", planner = true, args = { index = { kind = "positive", required = true } },
+		description = "spec 11.91: Show depot of row index of the question about a far depot, as its button: the game's camera goes to that depot, the question stays up and nothing is bought. Answers changed, why (none, waiting, noitem, gone, noplace, error), shownDepot (state.farDepot.shownDepot)" },
 	tab = { tag = "changes", planner = true, args = { tab = { kind = "tab", required = true } },
 		description = "a click on a tab of the right side: stops (the placement options, the excluded stops, Place stops) or lines (the hub, the groups, Build lines); the map's clicks and menu follow the tab" },
 	ranges = { tag = "changes", planner = true, args = { show = { kind = "onoff" } },
@@ -381,14 +386,23 @@ proto.COMMANDS = {
 	consist = { tag = "changes", planner = true,
 		args = { kind = { kind = "vkind", required = true }, key = { kind = "consistkey", required = true } },
 		description = "choose the consist to buy in the lines tab's bus or tram list (key as state.consists lists it). Buys nothing, no Undo step, the plan unchanged. Answers changed and chosen" },
+	consistadd = { tag = "changes", planner = true, args = { kind = { kind = "vkind", required = true } },
+		description = "spec 11.85: the + beside the bus or tram list: base's vehicle store at the player's depot nearest the hub, some frames later (state.consistAdd.open). Answers changed, why (nodepot, busy, farDepot, unread, error)" },
+	consistgot = { tag = "changes", planner = true, args = { vehicle = { kind = "entity", required = true } },
+		description = "spec 11.85: a vehicle just bought in a depot, handed over as the store opened by consistadd hands it: its consist goes to its kind's list and is chosen, and the vehicle is SOLD, only when it is the player's, on no line, in its depot and bought within a day. Test maps only. Answers changed (listed), key, sold (the game answered already), why; state.consistAdd" },
+	settings = { tag = "changes", planner = true, args = { open = { kind = "onoff" } },
+		description = "spec 11.90: the planner's settings window: on (the default) opens it by the gear's function, off closes it by its x's. Answers changed, open (state.settings.window)" },
+	setting = { tag = "changes", planner = true, args = { key = { kind = "settingkey", required = true },
+			value = { kind = "settingvalue", required = true } },
+		description = "spec 11.90: one of the planner's settings changed by its window's function, kept in the save (test maps only): fardepot 1, 2, 5 (km), none; grow loop1, p2p; turn cw, ccw; all default puts all back. Answers changed, values, why (busy: a build, a purchase or a question is up)" },
 	addconsist = { tag = "changes", planner = true,
 		args = { group = { kind = "group", required = true }, lane = { kind = "lane" } },
 		description = "a line row's 1 編成増やす (lane cw / ccw for a loop both ways): a tram group's hub track and extras first, then one vehicle of the consist chosen on that line (answers once started; busy in state until it ends; state.lastBuy then)" },
 	replace = { tag = "changes", planner = true,
 		args = { group = { kind = "group", required = true }, lane = { kind = "lane" }, confirm = { kind = "flag" } },
 		description = "a line row's 入れ替え: without confirm, what its dialog says (n, label, cost, costKind) and nothing changes; with confirm true, as 入れ替える in the dialog: each vehicle of another consist replaced by the one chosen, and with the lifespan shown each of the consist chosen past it (answers once started). The same values are in state.groups[].lineRows[].replace with --read-only, with other and aged: of n, another consist's and the consist's own past their lifespan" },
-	build = { tag = "changes", planner = true, args = { skipFirst = { kind = "flag" } },
-		description = "the Build lines button (answers once started; busy in state until it ends). skipFirst true (tests only): the tram lines are made without the waypoints worked out before, so the one rewrite after it (built.lines[].refix) puts them" },
+	build = { tag = "changes", planner = true, args = { skipFirst = { kind = "flag" }, switch = { kind = "flag" } },
+		description = "the Build lines button (answers once started; busy in state until it ends). skipFirst true (tests only): the tram lines are made without the waypoints worked out before (built.lines[].refix puts them). switch: the answer to the question before buses and trams are switched (true: vehicles are bought and SOLD), of the one up, else of the one this press asks; without it asked: true, nothing started (state.switch.dialog). refused: a group cannot be switched (state.message)" },
 	move = { tag = "changes", planner = true,
 		args = { group = { kind = "group", required = true }, stop = { kind = "stop", required = true },
 			delta = { kind = "delta", required = true } },
@@ -424,8 +438,9 @@ proto.COMMANDS = {
 	numberbadge = { tag = "changes", args = { image = { kind = "onoff", required = true } },
 		description = "on (the default): the stops' number badges (spec 11.24: the open stop lists' rows, the current group's stops on the lines tab's map) are base's line editor pictures tinted the group's colour; off: a plain square of the colour (the fallback), to tell from a frame whether the pictures draw. series stopNumber's look says which was drawn. Every planner of this Lua state, in no save; on again when the UI is read again. Answers changed and image" },
 	mode = { tag = "changes", planner = true,
-		args = { group = { kind = "group", required = true }, mode = { kind = "mode", required = true } },
-		description = "a group's bus / tram buttons (a tram group's streets are reserved for track, laid by build)" },
+		args = { group = { kind = "group", required = true }, mode = { kind = "mode", required = true },
+			switch = { kind = "flag" } },
+		description = "a group's bus / tram buttons, also while its lines run vehicles (a tram group's streets are reserved for track, laid by build; build asks before it switches the vehicles, spec 11.87). switch: answers that question if it is up (answered)" },
 	route = { tag = "changes", planner = true,
 		args = { group = { kind = "group", required = true }, mode = { kind = "routemode" }, turn = { kind = "level" },
 			homes = { kind = "level" }, hub = { kind = "level" }, track = { kind = "level" } },
@@ -682,10 +697,11 @@ function proto.answer(rep)
 	if rep.op == "nohub" then out.noHub = rep.noHub == true end
 	-- setcolor's: the group's colour after it, the lines the command went to
 	if rep.op == "setcolor" then out.rgb, out.sent = rep.rgb, rep.sent end
-	-- mode's: the kind the group's running vehicles lock it to ("bus",
-	-- "tram"; nil: either), why a mode other than it changed nothing;
-	-- blocked: the bus refused for a tram-only stop in it (spec 11.75)
-	if rep.op == "mode" then out.locked, out.blocked = rep.locked, rep.blocked == true or nil end
+	-- mode's: the bus refused for a tram-only stop in it (spec 11.75), and
+	-- whether a switch's question was up and answered (11.87); build's: it
+	-- asked, or a group could not be switched
+	if rep.op == "mode" then out.blocked, out.answered = rep.blocked == true or nil, rep.answered end
+	if rep.op == "build" then out.asked, out.refused = rep.asked, rep.refused end
 	-- kind's: true when the group's first line runs on a one-way street,
 	-- why "loop" changed nothing (spec 11.28)
 	if rep.op == "kind" then out.blocked = rep.blocked == true or nil end
@@ -745,7 +761,11 @@ function proto.answer(rep)
 	-- a line row's button cannot be pressed; replace's: what its dialog
 	-- says (spec 3.7 11.11)
 	if rep.op == "consist" then out.chosen = rep.chosen end
-	if rep.op == "addconsist" or rep.op == "replace" or rep.op == "fardepot" then out.why = rep.why end
+	if rep.op == "addconsist" or rep.op == "replace" or rep.op == "fardepot" or rep.op == "consistadd" then out.why = rep.why end
+	if rep.op == "fardepotshow" then out.why, out.shownDepot = rep.why, rep.shownDepot end
+	if rep.op == "settings" then out.open = rep.open == true end
+	if rep.op == "setting" then out.values = rep.values end
+	if rep.op == "consistgot" then out.key, out.sold, out.why = rep.key, rep.sold, rep.why end
 	-- drop's: where the stop went (before, after the row) and why nothing
 	-- moved (spec 11.23)
 	if rep.op == "drop" then out.place, out.why = rep.place, rep.why end
@@ -864,6 +884,9 @@ function proto.state(input)
 	local out = { town = input.town, name = input.name, windowOpen = ui ~= nil and ui.open == true,
 		planSaved = input.saved == true }
 	if ui and ui.error then out.error = ui.error end
+	-- the planner's settings (spec 11.90): values, stored (whether the save's
+	-- entry was read), defaults, window (whether its window is up)
+	if ui and type(ui.settings) == "table" then out.settings = ui.settings end
 	-- the last press of a line, vehicle or station window's planner button
 	-- (jump.press): kind, entity, line, town, action, group, list, k, why
 	if ui and type(ui.jump) == "table" then out.jump = ui.jump end
@@ -918,6 +941,14 @@ function proto.state(input)
 		out.lineWatch = { changed = array(type(w.changed) == "table" and w.changed or {}), pending = w.pending == true,
 			pendingWhy = w.pendingWhy, waiting = w.waiting, rereads = w.rereads, lastMs = w.lastMs, last = w.last,
 			shown = w.shown == true, reads = w.reads, unread = w.unread }
+	end
+	-- the plan's stops deleted in the game (e2e_bridge goneWatchState)
+	if ui and type(ui.goneWatch) == "table" then
+		local w, l = ui.goneWatch, ui.goneWatch.last
+		out.goneWatch = { waiting = w.waiting, seen = array(type(w.seen) == "table" and w.seen or {}), dropped = w.dropped,
+			rest = type(w.rest) == "table" and array(w.rest) or nil,
+			last = type(l) == "table" and { ids = array(l.ids or {}), stops = array(l.stops or {}), hub = l.hub == true,
+				by = l.by } or nil }
 	end
 	-- the stops tab's excluded list's rows as last drawn (no
 	-- "...", the tag under the name when the whole name
@@ -1140,7 +1171,6 @@ function proto.state(input)
 	local cardsDrawn, cardsCurrent = set(ui and ui.cardsDrawn), set(ui and ui.cardsCurrent)
 	local routes = ui and type(ui.routes) == "table" and ui.routes or {}
 	local paths = ui and type(ui.paths) == "table" and ui.paths or {}
-	local modeLocks = ui and type(ui.modeLocks) == "table" and ui.modeLocks or {}
 	local plannedWaypoints = ui and type(ui.plannedWaypoints) == "table" and ui.plannedWaypoints or {}
 	local lineWaypoints = ui and type(ui.lineWaypoints) == "table" and ui.lineWaypoints or {}
 	local expectWaypoints = ui and type(ui.expectWaypoints) == "table" and ui.expectWaypoints or {}
@@ -1163,8 +1193,33 @@ function proto.state(input)
 	local buildBlocks = ui and type(ui.buildBlocks) == "table" and ui.buildBlocks or {}
 	-- (spec 8, 11.52: the rows of its planned ways, by group)
 	local routeNotes = ui and type(ui.routeNotes) == "table" and ui.routeNotes or {}
+	-- (spec 11.89: a better way for a built group, by group)
+	local routeUpdates = ui and type(ui.routeUpdates) == "table" and ui.routeUpdates or {}
+	local function routeUpdateOf(gid)
+		local u = routeUpdates[tostring(gid)]
+		u = type(u) == "table" and u or {}
+		local update, same = nil, nil
+		if type(u.update) == "table" then
+			update = { lines = {} }
+			for i, l in ipairs(u.update.lines or {}) do
+				update.lines[i] = { k = l.k, line = l.line, legs = array(l.legs or {}),
+					cost = { now = l.cost.now, calc = l.cost.calc }, length = { now = l.length.now, calc = l.length.calc },
+					newTrack = l.newTrack }
+			end
+			array(update.lines)
+		elseif type(u.same) == "table" then
+			same = { why = u.same.why }
+			if type(u.same.legs) == "table" then
+				same.legs = {}
+				for i, l in ipairs(u.same.legs) do same.legs[i] = { k = l.k, i = l.i, why = l.why } end
+				array(same.legs)
+			end
+		end
+		return update, same
+	end
 	local groups, built, lines = {}, {}, {}
 	for _, g in ipairs(p.groups or {}) do
+		local routeUpdate, routeSame = routeUpdateOf(g.id)
 		local route = routes[tostring(g.id)]
 		local path = paths[tostring(g.id)]
 		local gl = {}
@@ -1213,8 +1268,8 @@ function proto.state(input)
 			-- its number in the save's order of the groups (orderstore.lua; the
 			-- groups are listed by it), nil none yet
 			orderNo = g.orderNo,
-			-- its kind follows its stops (spec 11.64: the first group of a
-			-- town with no lines, till the player chooses or builds); nil none
+			-- its kind follows its stops (spec 11.64, 11.86: plan.lua's
+			-- kindAuto); nil none
 			kindAuto = kindAutos[tostring(g.id)] == true or nil,
 			buildable = plan.buildable(p, g), stops = array(idsOf(plan.groupStops(p, g.id))),
 			route = type(route) == "table" and array(route) or nil, veh = g.veh, lines = array(gl),
@@ -1243,15 +1298,11 @@ function proto.state(input)
 					plannedWaypoints = plannedWaypoints[tostring(g.id)], lineWaypoints = lineWaypoints[tostring(g.id)],
 					expectWaypoints = expectWaypoints[tostring(g.id)] }
 			end)(),
-			-- "bus" / "tram": the only kind its running vehicles let it have
-			-- (spec 3.6, 11.7, model.modeLock); nil: either (window only)
-			modeLock = modeLocks[tostring(g.id)],
 			-- a tram-only stop is among its stops (spec 11.75,
-			-- plan.hasTramOnly), and why its bus button is grey: "vehicles"
-			-- (trams run, modeLock) or "tramonly"; window only
+			-- plan.hasTramOnly), and why its bus button is grey:
+			-- "tramonly"; window only
 			tramOnly = plan.hasTramOnly(p, g) or nil,
-			busBlocked = modeLocks[tostring(g.id)] == "tram" and "vehicles"
-				or (plan.mode(g) == "tram" and plan.hasTramOnly(p, g) and "tramonly") or nil,
+			busBlocked = plan.mode(g) == "tram" and plan.hasTramOnly(p, g) and "tramonly" or nil,
 			-- the one-way streets of its first line (spec 11.28, model.oneWay:
 			-- its legs' and its waypoints' streets; [] none) and whether they
 			-- keep "両回りループ" from being chosen; window only
@@ -1283,6 +1334,11 @@ function proto.state(input)
 			-- lines' short rows of their problems ({ {k, kind, from, to, more,
 			-- legs, text} }, [] none) (spec 3.3, 6.1, 8, 11.50); window only
 			trackCut = trackCuts[tostring(g.id)],
+			-- 路線を作る would give its built lines a better way ({ lines = {
+			-- {k, line, legs, cost = { now, calc } (s), length = { now, calc }
+			-- (m), newTrack} } }), else why not (routeSame { why, legs };
+			-- neither: not built, or on 標準) (spec 11.89); window only
+			routeUpdate = routeUpdate, routeSame = routeSame,
 			-- why the build leaves it out ({ why = "noTrack" | "wait" |
 			-- "noSearch", legs = { {k, i, from, to} } }, nil: it does not; a
 			-- tram group on 標準, spec 4.5 8 11.51); window only
@@ -1572,6 +1628,11 @@ function proto.state(input)
 		relay = {}
 		for _, gid in ipairs(ui.relay) do relay[gid] = true end
 	end
+	-- (and those rewritten for a better way, spec 11.89; ui.updates)
+	if ui and type(ui.updates) == "table" then
+		relay = relay or {}
+		for _, gid in ipairs(ui.updates) do relay[gid] = true end
+	end
 	-- (the tram groups on 標準 the build leaves out are not counted, as the
 	-- button, spec 4.5 11.51; ui.buildBlocks: their ids)
 	local skip = nil
@@ -1594,7 +1655,14 @@ function proto.state(input)
 	-- the question about a far depot (e2e_bridge farDepotState)
 	if ui and type(ui.farDepot) == "table" then
 		local f = ui.farDepot
-		out.farDepot = { from = f.from, shown = f.shown == true, text = f.text, items = array(f.items or {}) }
+		out.farDepot = { from = f.from, shown = f.shown == true, text = f.text, items = array(f.items or {}),
+			shownDepot = f.shownDepot }
+	end
+	-- buses and trams switched on running lines (e2e_bridge switchState)
+	if ui and type(ui.switch) == "table" then
+		local s = ui.switch
+		out.switch = { groups = array(s.groups), lines = array(s.lines), dialog = s.dialog }
+		for _, l in ipairs(s.lines) do l.sell = array(l.sell) end
 	end
 	if ui and type(ui.sideScroll) == "table" then
 		local sc = ui.sideScroll
@@ -1701,8 +1769,10 @@ function proto.state(input)
 				failed = #(t.lastRun.failed or {}), cost = t.lastRun.cost } or nil }
 	end
 	-- the consists the planner buys (spec 3.5 6: bus and tram, each list
-	-- { key, models, label, capacity, count, newest, noise }, chosen, why,
-	-- group, candidates { id, noise, capacity, from } with why "quietest";
+	-- { key, models, label, capacity, count, newest, noise, added }, chosen,
+	-- why, group, none (no passenger consist of the kind runs), current (lit:
+	-- the current group buys it), candidates {
+	-- id, noise, capacity, from } when none runs;
 	-- readErr { n, first }) and the last purchase or replacement (spec 3.7:
 	-- action, items { group, k, consist, ok, why, depot, vehicle, line,
 	-- sent, error }, dialog); window only
@@ -1712,8 +1782,18 @@ function proto.state(input)
 		for _, kind in ipairs({ "bus", "tram" }) do
 			local k = type(c[kind]) == "table" and c[kind] or {}
 			out.consists[kind] = { list = array(type(k.list) == "table" and k.list or {}), chosen = k.chosen, why = k.why,
-				group = k.group, candidates = type(k.candidates) == "table" and array(k.candidates) or nil }
+				group = k.group, none = k.none, current = k.current, candidates = type(k.candidates) == "table" and array(k.candidates) or nil }
 		end
+	end
+	-- base's store opened to add a consist (spec 11.85): { open, phase, why,
+	-- kind, depot, depots (found now, by kind), got (remembered), sold, kept
+	-- (not sold, why), replay (base's replace store that came over mine,
+	-- asked for again: { phase, why, sent }) }, the vehicles { vehicle, kind, key, by, listed, value,
+	-- why }, the newest last
+	if ui and type(ui.consistAdd) == "table" then
+		local c = ui.consistAdd
+		out.consistAdd = { open = c.open == true, phase = c.phase, why = c.why, kind = c.kind, depot = c.depot,
+			depots = c.depots, replay = c.replay, got = array(c.got or {}), sold = array(c.sold or {}), kept = array(c.kept or {}) }
 	end
 	if ui and type(ui.lastBuy) == "table" then out.lastBuy = ui.lastBuy end
 	-- the stop rows' drags while the window is open (spec 11.23,

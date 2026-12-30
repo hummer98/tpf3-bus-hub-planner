@@ -90,6 +90,21 @@ function read.comp(entity, name)
 	return nil
 end
 
+-- Whether the game has a stop's or a station's group: its component, with a
+-- station in it. The group of a stop deleted stays with none for 20..30 days
+-- of the game [計測], and a line sent to it is refused. Not entityExists: true
+-- for a group long gone too. A list that cannot be read is taken for one that
+-- is there, so a read that fails takes nothing off the plan.
+function read.stands(group)
+	local sg = read.comp(group, "STATION_GROUP")
+	if sg == nil then return false end
+	local ok, n = pcall(function() return #sg.stations end)
+	if ok and type(n) == "number" then return n > 0 end
+	read.log("stands", "a station group's stations not read, taken as there: " .. tostring(n), "warn",
+		{ what = "read.stands", group = group, got = tostring(n) })
+	return true
+end
+
 function read.exists(entity)
 	if type(entity) ~= "number" or entity < 0 then return false end
 	local ok, r = pcall(api.engine.entityExists, entity)
@@ -703,6 +718,61 @@ function read.depotCenter(depot)
 	return x, y, con
 end
 
+-- the transport modes a depot has to have for a vehicle of the kind
+-- (game_build DEPOT_SEARCH's)
+local DEPOT_MODES = { bus = { "BUS" }, tram = { "TRAM", "ELECTRIC_TRAM" } }
+
+-- The player's depot of each kind nearest to a place, on the whole map: {
+-- bus = depot, tram = depot }, a kind with none left out. A depot is the
+-- player's by its construction or itself (base asks its construction,
+-- maintenance_station.tl 30-32 [ソース]); one for trucks alone has not the
+-- mode, and one with no way in or out sells nothing (base's
+-- getDepotTransportModes gives none for it [ソース]). Main thread only: it
+-- walks the depots, and asks where only those that will do are.
+function read.nearestDepots(x, y)
+	local out, best = {}, {}
+	local ct = ctype("VEHICLE_DEPOT")
+	local okP, player = pcall(read.player)
+	if not ct or not okP or player == nil then return out end
+	local function on(modes, kind)
+		for _, name in ipairs(DEPOT_MODES[kind]) do
+			local v = enum("TransportMode." .. name)
+			local ok, set = pcall(function() return v ~= nil and modes[v] end)
+			if ok and (set == true or set == 1) then return true end
+		end
+		return false
+	end
+	local function owned(e)
+		local c = read.comp(e, "PLAYER_OWNED")
+		local ok, p = pcall(function() return c.player end)
+		return ok and p == player
+	end
+	local list = {}
+	local ok, err = pcall(api.engine.forEachEntityWithComponent, function(e) list[#list + 1] = e end, ct)
+	if not ok then
+		read.log("neardepots", "depots not read: " .. tostring(err), "warn", { what = "looking for a depot to add a consist",
+			got = tostring(err) })
+		return out
+	end
+	for _, e in ipairs(list) do
+		local d = read.comp(e, "VEHICLE_DEPOT")
+		local okD, modes, ways = pcall(function() return d.transportModes, #d.inNodes + #d.outNodes end)
+		if okD and modes ~= nil and ways > 0 then
+			local bus, tram = on(modes, "bus"), on(modes, "tram")
+			if bus or tram then
+				local dx, dy, con = read.depotCenter(e)
+				if dx and (owned(con) or owned(e)) then
+					local far = (dx - x) ^ 2 + (dy - y) ^ 2
+					for kind, has in pairs({ bus = bus, tram = tram }) do
+						if has and (best[kind] == nil or far < best[kind]) then best[kind], out[kind] = far, e end
+					end
+				end
+			end
+		end
+	end
+	return out
+end
+
 -- Whether the entity is a depot now (one pulled down since it was asked for
 -- is not: its id may be gone, or another thing's).
 function read.isDepot(depot)
@@ -725,9 +795,29 @@ function read.lineStopPoints(line)
 	return out
 end
 
+-- Whether the depot is known to have no way in or out: base's road
+-- maintenance station is a VEHICLE_DEPOT with the trams' modes too, but no
+-- vehicle is sold there or leaves it [ソース 40464: road_maint_station
+-- .script.lua gives no nodes] (BHP-140). Nodes that do not read say nothing.
+local function noWayOut(d)
+	local ok, ways = pcall(function() return #d.inNodes + #d.outNodes end)
+	return ok and ways == 0
+end
+
+-- What makes a depot the trams' (isTramDepot's carrier and modes).
+local function tramKinds()
+	local modes = {}
+	for _, name in ipairs({ "TransportMode.TRAM", "TransportMode.ELECTRIC_TRAM" }) do
+		local v = enum(name)
+		if v ~= nil then modes[#modes + 1] = v end
+	end
+	return enum("Carrier.TRAM"), modes
+end
+
 -- The tram depots near the town (isTramDepot; any company's, as the base
--- game's depot search takes them [推測]), within DEPOT_EXTRA of the town's
--- circle: { {id, x, y, nodes, all, net} }.
+-- game's depot search takes them [推測]; not one with no way out,
+-- noWayOut), within DEPOT_EXTRA of the town's circle: { {id, x, y, nodes,
+-- all, net} }.
 -- net: the NodeIds of the depot's and its own streets' transport network
 -- (networkNodes), where read.tramPath starts.
 -- nodes: the ends of the depot's own streets (its construction's
@@ -738,12 +828,7 @@ end
 function read.tramDepots(shape)
 	local out = {}
 	local ct = ctype("VEHICLE_DEPOT")
-	local tram = enum("Carrier.TRAM")
-	local modes = {}
-	for _, name in ipairs({ "TransportMode.TRAM", "TransportMode.ELECTRIC_TRAM" }) do
-		local v = enum(name)
-		if v ~= nil then modes[#modes + 1] = v end
-	end
+	local tram, modes = tramKinds()
 	if not ct or (tram == nil and #modes == 0) or type(shape) ~= "table" then return out end
 	local list = {}
 	local ok, err = pcall(api.engine.forEachEntityWithComponent, function(e) list[#list + 1] = e end, ct)
@@ -754,7 +839,7 @@ function read.tramDepots(shape)
 	local reach = (shape.radius or 0) + read.DEPOT_EXTRA
 	for _, e in ipairs(list) do
 		local d = read.comp(e, "VEHICLE_DEPOT")
-		if isTramDepot(d, tram, modes) then
+		if isTramDepot(d, tram, modes) and not noWayOut(d) then
 			-- where it is, first: a depot past the reach is dropped before
 			-- its streets are walked and its network asked (networkNodes),
 			-- the costly part, as the map may hold many far depots
@@ -789,6 +874,48 @@ function read.tramDepots(shape)
 	end
 	table.sort(out, function(a, b) return a.id < b.id end)
 	return out
+end
+
+-- Whether what a depot is for reads (isTramDepot takes one that does not for
+-- none of the trams').
+local function kindRead(d)
+	for _, k in ipairs({ "transportModes", "carrier" }) do
+		local ok, v = pcall(function() return d[k] end)
+		if ok and v ~= nil then return true end
+	end
+	return false
+end
+
+-- Whether the town has a tram depot now, one read.tramDepots would list:
+-- true, false, or nil and why when it cannot be told: the depots do not
+-- read, or none was found and one of them does not (it may be the town's; its
+-- id third). Not an empty read.tramDepots, which is "none" and "not read"
+-- alike. Main thread only: it walks the depots.
+function read.townHasTramDepot(shape)
+	local ct = ctype("VEHICLE_DEPOT")
+	local tram, modes = tramKinds()
+	if not ct then return nil, "no type of depots" end
+	if tram == nil and #modes == 0 then return nil, "no kind of trams" end
+	if type(shape) ~= "table" or type(shape.x) ~= "number" or type(shape.y) ~= "number" then return nil, "no place of the town" end
+	local list = {}
+	local ok, err = pcall(api.engine.forEachEntityWithComponent, function(e) list[#list + 1] = e end, ct)
+	if not ok then return nil, tostring(err) end
+	local reach = (shape.radius or 0) + read.DEPOT_EXTRA
+	local why, unread = nil, nil
+	for _, e in ipairs(list) do
+		local d = read.comp(e, "VEHICLE_DEPOT")
+		if isTramDepot(d, tram, modes) then
+			if not noWayOut(d) then
+				local x, y = read.depotCenter(e)
+				if not x then why, unread = why or "a depot's place", unread or e
+				elseif (x - shape.x) ^ 2 + (y - shape.y) ^ 2 <= reach * reach then return true end
+			end
+		elseif not kindRead(d) then
+			why, unread = why or "a depot", unread or e
+		end
+	end
+	if why then return nil, why, unread end
+	return false
 end
 
 -- Whether a tram can go from one of the nodes from to one of the nodes to
@@ -2255,6 +2382,32 @@ function read.vehicleCarrier(v, tv)
 	return "other"
 end
 
+-- What decides whether a vehicle may be sold for the switch between buses and
+-- trams (spec 11.87): { mine (the player's), passenger (it has seats), kind
+-- ("bus", "tram", nil for any other carrier or one not read) }, nil when it is
+-- no vehicle any more. Not read.vehicleCarrier: that one takes what it cannot
+-- read for a bus, and a sale cannot be taken back.
+function read.vehicleFacts(v)
+	local tv = read.comp(v, "TRANSPORT_VEHICLE")
+	if not tv then return nil end
+	local out = { mine = false, passenger = false }
+	-- (the line it is on, nil when that does not read)
+	pcall(function() out.line = present.num(tv.line) end)
+	local ok, c = pcall(function() return tv.carrier end)
+	for kind, name in pairs({ bus = "ROAD", tram = "TRAM" }) do
+		local value = enum("Carrier." .. name)
+		if ok and c ~= nil and ((value ~= nil and c == value) or tostring(c) == name) then out.kind = kind end
+	end
+	local pax = read.passengerCargo()
+	pcall(function() out.passenger = (present.num(tv.config.capacities[pax + 1]) or 0) > 0 end)
+	pcall(function()
+		-- (-1: the player not read, and what a vehicle of nobody may hold)
+		local player = read.player()
+		out.mine = player ~= -1 and read.comp(v, "PLAYER_OWNED").player == player
+	end)
+	return out
+end
+
 -- What the terminal a line stop is given takes: { bus = BUS, tram = TRAM
 -- or ELECTRIC_TRAM } (stationGroupSystem.getCarriers for that terminal, as
 -- read.takesTrams asks for the group), {} when the game gives no modes.
@@ -2425,17 +2578,18 @@ end
 -- Whether a load config carries passengers: its cargoEntry.cargoTypeSet
 -- holds the passenger cargo type (api.res.cargoTypeRep.forEachCargoType,
 -- as remote_probe's models command reads it). false when the set cannot be
--- read: a seat count must not take a cargo load for passengers (BHP-7).
+-- read: a seat count must not take a cargo load for passengers (BHP-7);
+-- second, whether it was read.
 local function carriesPassengers(entry, pax)
 	local found = false
-	pcall(function()
+	local ok = pcall(function()
 		local set = entry.cargoTypeSet
-		if set == nil then return end
+		if set == nil then error("no cargo types") end
 		api.res.cargoTypeRep.forEachCargoType(set, function(id)
 			if tonumber(id) == pax then found = true end
 		end)
 	end)
-	return found
+	return found, ok
 end
 
 -- Seats of a vehicle model: in each compartment the largest passenger
@@ -2443,8 +2597,11 @@ end
 -- time, as the vehicle store adds it up), summed. Load configs for goods
 -- count nothing: the e2e (BHP-7) found a horse tram car 4313 whose seven
 -- places were all grain, coal and the like, chosen over the 6-seat car.
+-- Second: false when none were found and something was not read, so 0 is not
+-- "no passengers".
 function read.modelCapacity(modelId)
 	local pax = read.passengerCargo()
+	local known = true
 	local ok, cap = pcall(function()
 		local tv = api.res.modelRep.get(modelId).metadata.transportVehicle
 		local n = 0
@@ -2452,15 +2609,18 @@ function read.modelCapacity(modelId)
 			local best = 0
 			for _, lc in ipairs(c.loadConfigs or {}) do
 				local e = lc.cargoEntry
-				if e and type(e.capacity) == "number" and carriesPassengers(e, pax) then
-					best = math.max(best, e.capacity)
+				if e and type(e.capacity) == "number" then
+					local carries, readable = carriesPassengers(e, pax)
+					if carries then best = math.max(best, e.capacity) end
+					known = known and readable
 				end
 			end
 			n = n + best
 		end
 		return n
 	end)
-	return ok and cap or 0
+	if not ok then return 0, false end
+	return cap, known or cap > 0
 end
 
 -- Every vehicle model with its metadata: fn(id, fileName, metadata).
@@ -2648,7 +2808,9 @@ function read.modelInfo(id)
 	end
 	local file = nil
 	pcall(function() file = api.res.modelRep.getName(id) end)
-	local info = { id = id, name = titleOf(md, file), capacity = read.modelCapacity(id), topSpeed = topSpeedOf(md) }
+	local cap, known = read.modelCapacity(id)
+	-- (capacity nil: the seats were not read)
+	local info = { id = id, name = titleOf(md, file), capacity = known and cap or nil, topSpeed = topSpeedOf(md) }
 	pcall(function()
 		local p = md.cost.price
 		if type(p) == "number" then info.price = p end
@@ -2667,7 +2829,8 @@ function read.modelInfo(id)
 	else
 		info.electricOnly = false
 	end
-	infoCache[id] = info
+	-- (asked again next time when the seats were not read)
+	if known then infoCache[id] = info end
 	return info
 end
 
@@ -2732,6 +2895,69 @@ function read.consistVehicles(player)
 			got = tostring(errs.first) })
 	end
 	return out, errs
+end
+
+-- One vehicle just bought in base's store, all that is asked before it is
+-- remembered and sold (spec 11.85): { entity, kind ("bus", "tram", "other"),
+-- models, reversed, groups, mu (read.consistVehicles'), purchase, oldest
+-- (the newest and the oldest part's purchase; both nil when one part's is
+-- not read), player (its owner), line (-1: none), inDepot, value (what its
+-- sale brings), err }. A field that does not read is nil, never a guess
+-- (read.vehicleCarrier's "bus" is one): what is not known is not sold.
+function read.boughtVehicle(v)
+	local out = { entity = v, models = {}, reversed = {} }
+	local tv = read.comp(v, "TRANSPORT_VEHICLE")
+	if tv == nil then
+		out.err = "no vehicle there"
+		return out
+	end
+	local function get(fn)
+		local ok, r = pcall(fn)
+		if ok then return r end
+		return nil
+	end
+	local tram, road = enum("Carrier.TRAM"), enum("Carrier.ROAD")
+	local c = get(function() return tv.carrier end)
+	if c ~= nil and tram ~= nil and road ~= nil then out.kind = c == tram and "tram" or c == road and "bus" or "other" end
+	local ok, err = pcall(function()
+		local cfg = tv.transportVehicleConfig
+		local newest, oldest, all = nil, nil, true
+		for i, part in ipairs(cfg.vehicles) do
+			out.models[i] = part.part.modelId
+			out.reversed[i] = part.part.reversed == true
+			local t = part.purchaseTime
+			if type(t) == "number" then
+				newest, oldest = math.max(newest or t, t), math.min(oldest or t, t)
+			else
+				all = false
+			end
+		end
+		if all then out.purchase, out.oldest = newest, oldest end
+	end)
+	if not ok then out.err = tostring(err) end
+	local groups, mu = {}, {}
+	pcall(function() for i, n in ipairs(tv.transportVehicleConfig.vehicleGroups) do groups[i] = n end end)
+	pcall(function() for i, f in ipairs(tv.transportVehicleConfig.muFileNames) do mu[i] = f end end)
+	out.groups, out.mu = #groups > 0 and groups or nil, #mu > 0 and mu or nil
+	out.line = get(function() return tv.line end)
+	local inDepot, state = enum("TransportVehicleState.IN_DEPOT"), get(function() return tv.state end)
+	if inDepot ~= nil and state ~= nil then out.inDepot = state == inDepot end
+	out.player = get(function() return read.comp(v, "PLAYER_OWNED").player end)
+	local value = get(function() return api.engine.util.vehicle.getDepreciatedValue(v) end)
+	out.value = type(value) == "number" and value or nil
+	return out
+end
+
+-- A model's file name, nil when not read; and the model of a file name, nil
+-- when the game has none (find gives -1 then [ソース]).
+function read.modelFile(id)
+	local ok, name = pcall(function() return api.res.modelRep.getName(id) end)
+	return ok and type(name) == "string" and name ~= "" and name or nil
+end
+function read.modelId(file)
+	if type(file) ~= "string" then return nil end
+	local ok, id = pcall(function() return api.res.modelRep.find(file) end)
+	return ok and type(id) == "number" and id >= 0 and id or nil
 end
 
 -- Trams on sale this year that the planner can buy (track.tramChoices), and
@@ -3388,6 +3614,36 @@ function read.moveCamera(x, y)
 	end)
 	if not ok then out.error = tostring(err) end
 	return out
+end
+
+-- The ground under a point of the screen (px): x, y; nil and why: "nohit"
+-- (the sky, past the map), else what failed. Over water it is the sea bed's
+-- [計測, tf3-kb terrain]. Main thread only.
+function read.groundAt(px, py)
+	local ok, x, y = pcall(function()
+		local cam = api.gui.camera
+		local p = cam.traceToTerrain(cam.screen2World(api.type.Vec3f.new(px, py, 0)),
+			cam.screen2World(api.type.Vec3f.new(px, py, 1)), 0, 30)
+		if p == nil then return nil, "nohit" end
+		if p.x ~= p.x or p.y ~= p.y then return nil, "not a number" end
+		return p.x, p.y
+	end)
+	if not ok then return nil, tostring(x) end
+	return x, y
+end
+
+-- The screen's size (px) and the camera's distance (m): { w, h, z }, nil and
+-- why. Main thread only.
+function read.cameraView()
+	local ok, v = pcall(function()
+		local size = api.gui.camera.getSize()
+		return { w = size.x, h = size.y, z = api.gui.camera.getCameraData().z }
+	end)
+	if not ok then return nil, tostring(v) end
+	for _, k in ipairs({ "w", "h", "z" }) do
+		if type(v[k]) ~= "number" then return nil, "no number for " .. k end
+	end
+	return v
 end
 
 -- Seconds of real time on one api.type.Clock (only differences mean

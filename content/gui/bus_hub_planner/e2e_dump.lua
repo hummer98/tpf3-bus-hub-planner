@@ -422,6 +422,16 @@ function dump.paths(m, args)
 						end
 						-- a built group's leg the game tells a problem of, and
 						-- whether its track is cut (spec 3.3, 8, 11.50)
+						-- (a built line's: BHP's way by the settings now, which
+						-- 路線を作る would make it on, spec 11.89)
+						if type(lg.calc) == "table" then
+							local ways = {}
+							for _, e in ipairs(lg.calc.bhpEdges or {}) do ways[#ways + 1] = e.id end
+							leg.calc = { source = lg.calc.source, edges = ways, missWhy = lg.calc.missWhy,
+								cost = type(lg.calc.cost) == "table" and type(lg.calc.cost.total) == "number"
+									and r1(lg.calc.cost.total) or nil,
+								newTrack = lg.calc.newTrack and copyList(lg.calc.newTrack) or nil }
+						end
 						leg.problem = legProblems[k] and legProblems[k][i] or nil
 						leg.cut = cutLegs[k .. ":" .. i] or nil
 						-- its planned waypoints ({ entity, lane, param }, in the
@@ -522,9 +532,14 @@ function dump.paths(m, args)
 				-- how a loop's automatic order was chosen (BHP-112,
 				-- route.evalRecord): method all / twoOpt / angle, n, count,
 				-- order, cost, dir (the way it runs: cw, or nearFirst when
-				-- nearly on one line with one end clearly nearer the hub),
-				-- dirWhy (near, round, even, single: route.orient), flat, top (the best orders and their rounds), pairs
-				-- (each pair's cost, est: guessed), est. nil for an
+				-- nearly on one line with one end clearly nearer the hub;
+				-- farFirst: such a one turned for its cost),
+				-- dirWhy (near, round, even, single: route.orient; cost: the
+				-- other way round is clearly shorter), flat, top (the best orders and their rounds), pairs
+				-- (each pair's cost, est: guessed), est, ways (a loop one
+				-- way's: asked and back, its round the way route.orient set
+				-- and the other, unit s or m; why when they were not
+				-- compared). nil for an
 				-- out-and-back and a fixed order (hand, built)
 				orderEval = info.orderEval,
 				-- where the last stop joined to the group's line went

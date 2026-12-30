@@ -357,6 +357,29 @@ function geometry.rectUi(r, scale)
 	return geometry.rect(r.x0 / scale, r.y0 / scale, r.x1 / scale, r.y1 / scale)
 end
 
+-- The point beside a rectangle over the screen's middle that is free of it
+-- (spec 11.91 3), at the middle's height: BESIDE UI px past its edge on the
+-- wider free side, half way to the screen's edge when that is off the screen.
+-- Not the free side's middle: on a 16:9 screen that is under the town window.
+-- rect: screen px, view: { w, h } the screen's, scale: screen px per UI px.
+-- { x, y, side }, or nil and why: "clear" (the middle is not covered),
+-- "narrow" (less than BESIDE_MIN free), "rect", "view", "scale" (not known).
+geometry.BESIDE, geometry.BESIDE_MIN = 160, 100
+function geometry.besideRect(rect, view, scale)
+	if type(rect) ~= "table" or not (num(rect.x0) and num(rect.y0) and num(rect.x1) and num(rect.y1)) then return nil, "rect" end
+	if type(view) ~= "table" or not num(view.w) or not num(view.h) then return nil, "view" end
+	local cx, cy = view.w / 2, view.h / 2
+	if cx < rect.x0 or cx > rect.x1 or cy < rect.y0 or cy > rect.y1 then return nil, "clear" end
+	if not num(scale) or scale <= 0 then return nil, "scale" end
+	local left, right = rect.x0, view.w - rect.x1
+	local side = left > right and "left" or "right"
+	local room = math.max(left, right)
+	if room < geometry.BESIDE_MIN * scale then return nil, "narrow" end
+	local off = geometry.BESIDE * scale
+	if off >= room then off = room / 2 end
+	return { x = side == "left" and rect.x0 - off or rect.x1 + off, y = cy, side = side }
+end
+
 -- Whether a section (card) lies within the list's scroll (list), both in
 -- screen px, half a pixel of play: inScroll = all of it; topInScroll = its
 -- top within the list and above its bottom edge (a section taller than

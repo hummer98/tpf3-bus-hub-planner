@@ -21,7 +21,7 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 - ウィンドウの側は、町ウィンドウかプランナーが開いている間、0.25 秒ごとに依頼を読み、ボタンや地図と同じ関数（`controls.lua`）で実行する。押せない状態なら何もせず `disabled: true` を返す。
 - 変える命令を送ると、そのあと 10 分は、ウィンドウが状態を毎秒書く。読むだけの命令は、これを始めない。
 - 5 秒以内にだれも依頼を取らなければエラー（町ウィンドウもプランナーも開いていない）。`state` と `linestops` は 2 秒で、セーブの計画とゲームの値だけで答える。
-- `build`・`place`・`addconsist`・`replace` は、始まったところで `started: true` を返す。終わりは `state` の `busy` で見る。車庫が遠いと、買わずに確認が出て `busy` が終わる（`state` の `farDepot`。下の「遠い車庫の確認」）。
+- `build`・`place`・`addconsist`・`replace` は、始まったところで `started: true` を返す。終わりは `state` の `busy` で見る。車庫が遠いと、買わずに確認が出て `busy` が終わる（`state` の `farDepot`。下の「遠い車庫の確認」）。車両が走っているグループのバスとトラムを替える `build` は、始まる前に確認が出て `asked: true` を返す（下の「バスとトラムの切り替え」）。
 - 答えが `queued: true` のときは、`result '{"seq": N}'` であとから読む。
 - 問い合わせの枠は 1 つなので、読むだけの命令を同時に 2 つ打つと、あとの命令がすぐ「another read (…) is in progress」のエラーで返る（先の命令はそのまま続く）。先の命令が終わってから打ち直す。終わらないまま 10 秒を過ぎた問い合わせ（途中で切れた命令）は、次の命令の邪魔をしない。
 
@@ -37,7 +37,7 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `result` | `seq*` | 前の命令の報告を seq で読む（答えが `queued: true` だったとき） |
 | `errors` | なし | 捕まえた失敗（新しい 50 件）と、ウィンドウを開く段の印 `marks`。UI が読み直される前のものも残る |
 | `series` | `group`、`kind`、`limit`、`points` | 地図に描いた線と印（下から順）。`kind` は下の「series」 |
-| `paths` | `group`、`k`、`points` | グループの路線ごとの経路: 停留所の順、区間の道・長さ・出どころ、道との結び付き |
+| `paths` | `group`、`k`、`points` | グループの路線ごとの経路: 停留所の順、区間の道・長さ・出どころ、道との結び付き。`orderEval` は自動の順のループの決め方（`method`・`order`・`cost` ほか。往復と、手で並べた順・作成済みの順では無い）。`dir` は実際に回る向き（`cw`・`ccw`、ほぼ一直線で近い端から = `nearFirst`、それを費用で逆にした = `farFirst`）、`dirWhy` はその理由（`round`・`even`・`near`・`single`、費用で逆にした = `cost`）。片回りだけ `ways`: `asked`（設定などの決まりの向きの 1 周）・`back`（その逆の 1 周）・`unit`（カスタム = `s`、標準 = `m`）。`back` が 5 % を超えて小さいと逆に回る。選んだ向きの数は、その路線の区間の合計と同じ（カスタムは `legs[].cost.total`）。比べなかったときは `why` だけ: `single`（回り方が 1 つ）・`pending`（まだ調べていない）・`noSearch`（ゲームの経路の探索が使えない）・`bhpMiss`・`none`・`self`・`noLength`（経路か長さの無い区間がある）・`tooMany`・`tooManyAll`・`noRound`（乗り場の選び方がそろわない）・`error`（探索の失敗。`warn` 1 回）。`trace` の `route.order` にも同じ `ways` が出る |
 | `reach` | `stop*` | 1 つの停留所の範囲に数えた建物と、数えた円 |
 | `coverstat` | `bands`、`list`、`set`（plan・now）、`sort`（centre・far・cap・gap） | カバー率を 3 通り（建物の数・収容人数・住宅だけ）で数えた値と、届かない建物 |
 | `linestops` | `group`、`town` | 作成済みの路線の、ゲームの停留所の並びと、計画の並びの比べ |
@@ -66,6 +66,7 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `jump` | `kind*`（line・vehicle・station）、`entity*` | 路線・車両・停留所のウィンドウの「プランナーを開く」を 1 回押す（ボタンと同じ関数。そのウィンドウが開いていなくてよい）。町ウィンドウかプランナーが開いている必要がある（路線・車両・停留所のウィンドウだけでは届かない）。下の「ウィンドウのボタン」 |
 | `dialogclose` | なし | 失敗のダイアログを閉じる |
 | `fardepot` | `ok*`（true・false） | 遠い車庫の確認に答える。`true` は「この車庫で購入」（車両を買う。終わりは `busy`）、`false` は「やめる」。答えに `changed`、`true` なら `started`。確認が出ていなければ `disabled` と `why`（`waiting` ほかのダイアログが閉じるのを待っている・`none` 確認が無い） |
+| `fardepotshow` | `index*`（1 から） | 遠い車庫の確認の `index` 行目の「車庫を見る」を押す（ボタンと同じ関数）。ゲームのカメラがその車庫へ動く。確認は出たままで、何も買わない。答えに `changed`・`shownDepot`、動かなければ `why`（`none` 確認が無い・`waiting`・`noitem` その行が無い・`gone` 車庫がもう無い・`noplace` 位置が読めない・`error` カメラが受け付けない） |
 | `tab` | `tab*`（stops・lines） | タブのクリック |
 | `resize` | `dh`、`dw`、`off` | 開いたときより `dw`・`dh`（UI px）大きいウィンドウとして描く。`off` で戻す |
 | `option` | `option*`（1・2・3） | 停留所タブの目標カバー率（1 = 60%、2 = 80%、3 = 95%） |
@@ -90,7 +91,7 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `panbutton` | `button*`（right・left） | 地図を動かすマウスのボタン |
 | `zoom` | `steps*` | 地図の拡大・縮小 |
 | `current` | `group*` | 操作中のグループを替える |
-| `mode` | `group*`、`mode*`（bus・tram） | バス・トラム。答えは `changed` と、変わらなかった理由（`locked`: 走っている車両の種類、`blocked: true`: トラム専用の停留所があるのでバスにできない） |
+| `mode` | `group*`、`mode*`（bus・tram）、`switch`（true・false） | バス・トラム。車両が走っていても替わる（計画だけ）。答えは `changed` と、変わらなかった理由（`blocked: true`: トラム専用の停留所があるのでバスにできない）。`switch` を付けると、出ている切り替えの確認に答える（`answered`: 確認があったか） |
 | `kind` | `group*`、`kind*`（p2p・loop1・loop） | 往復・片回り・両回り |
 | `kindhover` | `group*`、`on*`（on・off） | 「両回りループ」のボタンにマウスを乗せる |
 | `nohub` | `group*`、`on`（on・off） | 「ハブに停車」のボタン |
@@ -110,7 +111,11 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `redo` | なし | やり直す |
 | `linesreread` | なし | 路線タブの「読み直す」（「路線が変更されています」の横）。ボタンが出ていなくても、町と路線を読み直す。作成前の変更と Undo の履歴は消える。作成・購入の途中は `disabled`。答えに `changed`、失敗のときは `why` |
 | `consist` | `key*`、`kind*`（bus・tram） | 買う編成を選ぶ（`state.consists` の `key`） |
-| `build` | `skipFirst` | 「路線を作る」。始まると答え、終わりは `state.busy` で見る。`skipFirst` は試験用 |
+| `consistadd` | `kind*`（bus・tram） | 編成の一覧の横の「＋」を押す（ボタンと同じ関数）。開いている車両の購入ウィンドウを閉じ、数フレームあとに開く（`state.consistAdd.open` で見る）。答えに `changed` と、開かない理由 `why`（`nodepot`・`busy`・`farDepot`・`unread`・`error`）。下の「編成の追加」 |
+| `consistgot` | `vehicle*` | 車庫にある購入したばかりの車両を、「＋」の購入ウィンドウから届いたのと同じように受け取らせる。**一覧に追加したあと、その車両を売る**（試験用の地図だけ）。下の「編成の追加」 |
+| `settings` | `open`（on・off） | 「プランナーの設定」のウィンドウを開く（on。歯車のボタンと同じ関数）・閉じる（off）。何も付けなければ on。答えに `changed` と `open` |
+| `setting` | `key*`（fardepot・grow・turn・all）、`value*` | プランナーの設定を 1 つ替える（ウィンドウのボタンと同じ関数。ウィンドウは開いていなくてよい）。**セーブに残る**（試験用の地図だけ）。`fardepot` は `1`・`2`・`5`（km）・`none`、`grow` は `loop1`・`p2p`、`turn` は `cw`・`ccw`。`all` と `default` で「初期設定に戻す」。値は文字列で書く。答えに `changed`・`values` と、替えられない理由 `why: busy`（作成・購入の途中、遠い車庫と切り替えの確認の間）。替えるたびに `trace` の `settings.change`（info）に 1 件（`key`・`from`・`to`・`by` = set か reset・`saved`） |
+| `build` | `skipFirst`、`switch`（true・false） | 「路線を作る」。始まると答え、終わりは `state.busy` で見る。`skipFirst` は試験用。`switch` は、バスとトラムの切り替えの確認への答え（`true` は「切り替える」で、**車両を売る**。`false` は「やめる」）。確認が出ていればそれに、無ければこの命令で出た確認に答える。付けないと、確認が要るときは `asked: true` で止まる。切り替えられないグループがあると `refused: true`（理由は `state.message`） |
 | `buttonpress` | `button*`（add・replace・build）、`group`、`lane`（cw・ccw） | 路線タブのボタン（1 編成増やす・入れ替え・路線を作る）を、最後に描いたとおりに押す |
 | `addconsist` | `group*`、`lane`（cw・ccw） | 「1 編成増やす」 |
 | `replace` | `group*`、`confirm`、`lane`（cw・ccw） | 「入れ替え」。`confirm` なしはダイアログの中身を答えるだけ、`true` で入れ替える |
@@ -171,7 +176,7 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `stops` | 停留所ごとの位置・範囲・グループ・除外・ゲームにあるか |
 | `stops[].tramOnly` | トラムだけが停まれる停留所（バニラの Underground Stop など）で `true`。ほかでは無い |
 | `groups[].tramOnly` | グループにトラム専用の停留所があるか（`true`。無ければ無い）。手で除外した停留所も、ゲームの路線が停まっていれば数える |
-| `groups[].busBlocked` | トラムのグループの「バス」を押せない理由。`vehicles`（トラムが走っている）・`tramonly`（トラム専用の停留所がある）。両方なら `vehicles`。押せるときは無い |
+| `groups[].busBlocked` | トラムのグループの「バス」を押せない理由。`tramonly`（トラム専用の停留所がある）。押せるときは無い |
 | `excluded`・`loose`・`unsorted`・`toPlace` | 除外した停留所、グループに入っていない停留所、まだ置いていない停留所 |
 | `stops[].hand`・`edge`・`param` | 手で追加・移動した設置予定（`true`）と、その道の id・道の上の割合（0〜1、`node0` から）。ほかの停留所では無い。設置すると無くなる |
 | `stops[].erase` | 削除の印がある（`true`） |
@@ -180,15 +185,21 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `avoid` | 自動の案が避ける場所 `[{x, y}]`（除外した設置予定と、手で削除した設置予定の場所） |
 | `skipped` | グループにしなかった町の路線と、その理由 |
 | `lines` | 路線ごとの車両・編成・乗車率・色 |
-| `consists` | 買う編成の一覧と、選んでいるもの |
+| `consists` | 買う編成の一覧と、選んでいるもの。`<種類>.list[].added` は「＋」で追加した編成（走っている編成と同じなら、その行に付く）、`<種類>.none` はその種類の旅客用の編成が 1 つも走っていない。`<種類>.current` は、選択中のグループが購入する方で、画面でハイライトされている（true。されていなければ欄が無い。グループのバス／トラムの選択で決まり、走っている車両にはよらない） |
+| `consistAdd` | 「＋」で開いた車両の購入ウィンドウと、受け取った車両。下の「編成の追加」 |
+| `settings` | プランナーの設定。`values` = 今の値（`fardepot`・`grow`・`turn`）、`defaults` = 初期設定、`stored` = セーブから読めたか（読めない・知らない形なら `false` で、上書きしない）、`window` = 設定のウィンドウが開いているか。プランナーが開いていなくても読める |
 | `track`・`built`・`lastBuy` | 線路・最後の「路線を作る」・最後の購入のまとめ |
 | `track` の命令の `groups.<グループ id>.depot.by`（`state` の `track` は本数だけ） | 車庫からの道が何で決まったか: `path`（ゲームの探索で、もう届いている。駅の通り抜けも）・`track`（読んだ道の線路で、もう届いている。このときゲームには聞かない）・`lay`（届かないので、`edges` の道に線路を敷く）。`path`・`track` の `edges` は、架線だけを足しうる道。どの車庫も届かないときは `depot` が無く `depotNoWay`。作るときと「1 編成増やす」の答えは、変わったときだけ `trace` の `log`（`key` が `depotway:<グループ id>`、`by`・`asks` = ゲームに聞いた回数）に 1 行 |
 | `track` の命令の `groups.<グループ id>.waitHub` | トラム専用の停留所とまだ置いていないハブの間の区間があり、敷く道の数が決まっていない（カードは「–」） |
 | `map.readAreas` | 道を読んだ円（1 つ目は町の円）: `r`（半径）と、足した円は何のためか（`hub`・`depot`・`stop` = トラム専用の停留所の停留所グループの id） |
 | `groups[].path.tooFar`（`paths` の命令では `groups[].tooFar`） | 町から遠すぎて道を読んでいない、トラム専用の停留所の id（この停留所の区間の相手は `noRoad` に入らない） |
+| `groups[].routeUpdate` | 作成済みで変更の無い「カスタム」のグループで、いまの設定で計算した経路のほうが、路線が走る経路より良いとき: `lines[]` に `k`・`line`・`legs`（違う区間の番号）・`cost`（1 周の秒。`now` = いま走る経路、`calc` = 計算した経路）・`length`（1 周の m、同じ 2 つ）・`newTrack`（線路を敷く区間の数）。`toBuild.rebuild` に数える。無いときは `routeSame` |
+| `groups[].routeSame` | 知らせない理由 `why`: `same`（同じ道）・`tie`（差が 0.1 % 以内）・`worse`（計算した経路のほうが高い）・`cut`（線路が切れている。作り直しは `trackCut` の側）・`unread`（読めない・道の図に無い区間がある。`legs[]` に `k`・`i`・`why`。停車や乗り場が読めないときは `i` が無い）・`tried`（作った直後もまだ違った。停車・設定・町の道が変わるか、プランナーを閉じるまで知らせない）。未作成・変更あり・「標準」のグループには、どちらの欄も無い |
 | `undo`・`redo` | 戻せる・やり直せる数 |
 | `lineWatch` | 開いている間にゲームの路線が変わったか。下の「路線の変更の読み直し」 |
+| `goneWatch` | 開いている間にゲームで撤去された停留所。下の「撤去された停留所」 |
 | `farDepot` | 遠い車庫の確認。無ければ欄が無い。下の「遠い車庫の確認」 |
+| `switch` | 車両が走っているグループの、バスとトラムの切り替え。無ければ欄が無い。下の「バスとトラムの切り替え」 |
 | `buttons`・`dialog`・`busy` | 下の大きなボタンの字と押せるか、失敗のダイアログ、処理の途中か |
 | `recRead` | ウィンドウが最後に読んだ運行記録 |
 | `aom` | 耐用期限を見せるか（仕様 11.67）。下の「耐用期限」 |
@@ -284,7 +295,7 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 |---|---|
 | `changed` | 最後の読みで変わっていた路線の id（空なら変化なし） |
 | `pending` | 作成前の変更があるか。`pendingWhy` はその種類（`changed` 作成済みのグループの変更、`new` 手で作ったグループ、ほかは最初のグループの `kind`・`mode`・`route`・`name`・`color`・`veh`・`noHub`・`start`・`stops`・`order`） |
-| `waiting` | 読み直しを待っている理由。`busy`・`wayCheck`・`mapDrag`・`rowDrag`・`hold`（停留所をつかんでいる）・`name`（名前の入力中）・`menu`（地図のメニュー）・`terminal`（乗り場の選択）・`dialog`（入れ替え）・`farDepot`（遠い車庫の確認と、その前の失敗のダイアログ）など。無ければ待っていない |
+| `waiting` | 読み直しを待っている理由。`busy`・`wayCheck`・`mapDrag`・`rowDrag`・`hold`（停留所をつかんでいる）・`name`（名前の入力中）・`menu`（地図のメニュー）・`terminal`（乗り場の選択）・`dialog`（入れ替え）・`farDepot`（遠い車庫の確認と、その前の失敗のダイアログ）・`switch`（バスとトラムの切り替えの確認）など。無ければ待っていない |
 | `rereads` | このウィンドウで読み直した回数 |
 | `lastMs`・`last` | 最後の読み直しの ms と、きっかけ（`auto`・`button`） |
 | `shown` | 路線タブに「路線が変更されています」が出ているか |
@@ -292,9 +303,29 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 
 読み直しは、`trace` の `lines.reread`（`by`・`lines` 変わった路線・`ms`・`before` と `groups` 前後のグループの数・`steps` モデルの段ごとの ms）に残る。失敗したときはログに warn が 1 行出て、画面は今のまま。読み直しはゲームの路線に何も書かない。ハブに停まるのに先頭がハブでないループは、次にプランナーを開いたときに回す（それまで `groups[].rotated` は `state` が `skipped`、`why` が `reread`）。比べる時間は `map.liveMs` に入る。
 
+### 撤去された停留所
+
+プランナーは、2 秒ごとの読みで、計画の停留所のうちゲームにあるはずのもの（移動の印の付いたものは元の停留所）、ハブのターミナル、グループの始まりの停留所が、ゲームにあるかを見る。駅グループの部品が無いか、駅が 0 なら「無い」（撤去のあともしばらく、駅が 0 の駅グループが残る）。駅の一覧が読めなかったときは「ある」とし、ログに warn が 1 行出る。2 回続けて「無い」と読めたら計画から外し、それがハブなら選び直す（`hubPick.from` が `gone`）。ほかの停留所と、作成前の変更は残る。「元に戻す」の履歴は空になる。外したあとの後始末（道の読み直し、ハブの選び直し、セーブなど）のうち、送る路線の中身を決める段が失敗したら、次の読みでその段から続ける（同じ失敗の warn は 1 行だけ）。ほかの段は、失敗しても warn を残して次へ進む。`dropped` は後始末が終わったときに増える。
+
+「路線を作る」と「停留所を設置」は、送る前に、残っている後始末を済ませ、1 回読み、無いものを先に外す。後始末が残った回は何も送らず、失敗のダイアログ（`dialog`）を出す。ハブが替わったときと、外したら押せない状態になったときは、何も送らない（替わったハブでよければ、もう一度押す）。
+
+`state` の `goneWatch`（読むだけ）:
+
+| 欄 | 中身 |
+|---|---|
+| `seen` | 「無い」と読めて、まだ外していない駅グループの番号 |
+| `waiting` | 外すのを待っている理由。`lineWatch` の `waiting` と同じ。無ければ待っていない |
+| `dropped` | このウィンドウで外した駅グループの数 |
+| `rest` | 残っている後始末の段の名前を順に。先頭が失敗した段: `hubs`（ハブの一覧から外す）・`streets`（道の読み直し）・`hub`（ハブの選び直し）・`settle`（案の当て直し）・`order`（順の整え）・`marks`（印と履歴）・`stopLines`（停留所の路線）・`options`（案の数字）・`save`。`settle`・`stopLines`・`options`・`save` は、失敗しても止まらず次へ進む。残っていなければ欄が無い |
+| `last` | 最後に外したもの: `ids`（駅グループの番号）・`stops`（計画の停留所の id）・`hub`（ハブだったか）・`by`（`live` 2 秒ごとの読み、`build` 「路線を作る」、`place` 「停留所を設置」） |
+
+外したことは、`trace` の `stops.gone`（`ids`・`stops`・`groups` 停まっていたグループ・`hub`・`by`、ハブだったら `newHub` と `rule`）に残る。画面に知らせる文は出ない。
+
 ### 遠い車庫の確認
 
-「1 編成増やす」と「路線を作る」は、買う直前にゲームが選んだ車庫が、路線のいちばん近い停留所から直線で 2000 m（`game_build.lua` の `build.DEPOT_FAR`）以上なら、買わずに確認のダイアログを出す。トラムは線路と架線を敷いたあとに測る。「路線を作る」は、遠い路線の車両だけを残し、作り終わって失敗のダイアログが閉じたあとに 1 回だけ聞く。「この車庫で購入」を選んだ路線と車庫の組は、プランナーを閉じるまで聞かない。「入れ替え」と「この車両を買い替え」は聞かない。
+「1 編成増やす」と「路線を作る」は、買う直前にゲームが選んだ車庫が、路線のいちばん近い停留所から直線で「プランナーの設定」の距離（`state.settings.values.fardepot`、初期設定は 2 km。`none` なら聞かない）以上なら、買わずに確認のダイアログを出す。トラムは線路と架線を敷いたあとに測る。「路線を作る」は、遠い路線の車両だけを残し、作り終わって失敗のダイアログが閉じたあとに 1 回だけ聞く。「この車庫で購入」を選んだ路線と車庫の組は、プランナーを閉じるまで聞かない。「入れ替え」と「この車両を買い替え」は聞かない。
+
+ダイアログには、路線ごと（5 本まで）に車庫の名前と「車庫を見る」の行が出る。車庫は、プランナーが画面の真ん中を覆っていなければ画面の真ん中に、覆っていればプランナーの左右の広いほうの、端から 160 UI px 外に来る。この確認は外側のクリックでは閉じない。確認の間は、計画を変える操作・停留所の設置・「入れ替え」・元に戻す・やり直す・買う編成の選択を、作成中と同じく受けない（`mode` などの命令は `disabled`。`addconsist` と `replace` は `why` も付く）。タブ・地図・マウスを乗せるのは受ける。確認のウィンドウだけが外から外されたときは「やめる」になる。
 
 `state` の `farDepot`（読むだけ。答えるまでの間だけある）:
 
@@ -302,8 +333,9 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 |---|---|
 | `from` | `add`（1 編成増やす）・`build`（路線を作る） |
 | `shown` | ダイアログが出ているか。`false` は、失敗のダイアログなどが閉じるのを待っている |
-| `text` | ダイアログの本文（出ているとき） |
-| `items[]` | 残している路線ごとに `line`・`depot`（車庫の entity）・`m`（直線の距離）・`group`・`n`（買う数） |
+| `text` | ダイアログの行と本文をつないだ全部の文（出ているとき） |
+| `shownDepot` | 最後の「車庫を見る」。押していなければ無い。`depot`・`at`（車庫の位置）・`camera`（送った値と読み返した値、失敗なら `error`）・`shifted`（ずらしたとき `side`・`px`・`py` 狙った画面の点・`dx`・`dy` 地面での差 m、ずらさなければ `false`）・`why`（ずらさなかった理由: `clear` 覆っていない・`narrow` 空きが 100 UI px 未満・`scale` 倍率がまだ分からない・`toofar` 差がカメラの距離の 2 倍を超える・`nohit` 地面に当たらない・`unread` 読めない = ログに warn） |
+| `items[]` | 残している路線ごとに `line`・`depot`（車庫の entity）・`name`（ダイアログに出る車庫の名前。読めなければ無い）・`m`（直線の距離）・`group`・`n`（買う数） |
 
 `state` の `lastBuy`:
 
@@ -313,7 +345,43 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `items[].why` | 「1 編成増やす」で買わずに聞いたとき `asked`、答えのあとは `no`（やめる）・`nodialog`（ダイアログを出せなかった）・`busy`（ほかの作成や購入の途中だった）。「この車庫で購入」なら購入の結果に替わる |
 | `held[]`・`heldAnswer` | 「路線を作る」が残した路線（`line`・`depot`・`depotM`・`group`・`k`・`n`）と、その答え（`yes`・`no`・`nodialog`・`busy`）。買った分は `items` の後ろに足される |
 
-`trace` の `buy.farDepot` に、聞くことになったとき（`answer` が `asked`）と答えたとき（`yes`・`no`・`closed` プランナーが閉じた・`nodialog`・`busy`）の `from`・`lines`・`depots`・`m` が残る。残した分を買い終わると `buy.held` に台数と理由が残る。距離が読めないときと、ダイアログを出せないときは、ログに warn が 1 行出る（前は今までどおり買い、後は買わない）。
+`trace` の `buy.farDepot` に、聞くことになったとき（`answer` が `asked`）と答えたとき（`yes`・`no`・`closed` プランナーが閉じた・`nodialog`・`busy`）の `from`・`lines`・`depots`・`m` が残る。残した分を買い終わると `buy.held` に台数と理由が残る。「車庫を見る」は `buy.farDepotShow` に `depot`・`line`・`shifted`・`why`・`error` が残る。距離が読めないときと、ダイアログを出せないときは、ログに warn が 1 行出る（前は今までどおり買い、後は買わない）。
+
+### バスとトラムの切り替え
+
+車両が走っているグループの種類を替えて「路線を作る」を押すと、何も変える前に確認のダイアログが出る。「切り替える」のあと、路線ごとに「1 編成買い、路線に入ったら前の種類を 1 台売る」をくり返す。バス → トラムは路線を先に、トラム → バスは最後に書き直す。町（円の外 300 m まで）に出入口のあるトラム車庫が無いときは、確認の本文の上に黄色の警告が出る（「切り替える」は押せる）。車庫は確認を出すときに読み直す。読めなければ警告は出ず、ログに warn が 1 行出る。途中で止まったグループは `status` が `changed` のまま残り、もう一度 `build` すると残りだけを続ける。確認のウィンドウだけが外から外されたときは「やめる」になる。
+
+`state` の `switch`（読むだけ）:
+
+| 欄 | 中身 |
+|---|---|
+| `groups[]` | `group`・`to`（bus・tram）・`targets`（路線の目標の台数。1 本目、2 本目。始めたときの台数に、あとから加わったか売れるようになって確認に出た前の種類の車両の数を足したもの。売れる前の種類の車両がいて新しい種類がいない路線は 1 以上で、足りないもう 1 本から移すか、1 台多く買う）。確認が出ている間は聞いているグループ、そのあとは途中で止まっているグループ |
+| `lines[]` | 路線ごとに `group`・`line`・`from`・`to`・`sell`（売る車両の entity。確認が出ている間だけ）・`bought`・`sold`・`left`（残り）・`why`（止まった理由）。確認が終わったあとは、最後の `build` の結果 |
+| `dialog` | 確認を待っている間だけ。`shown`（出ているか。`false` はほかのダイアログが閉じるのを待っている）・`text`（本文）・`warn`（本文の上の黄色の警告。町にトラム車庫が無いままトラムを買う切り替えのときだけ。無ければ欄が無い） |
+
+`why`: `nodepot`（車庫がつながっていない）・`sell`（売却を断られた）・`setline`（買った車両が路線に付かない）・`move`（消える 2 本目からの移動を断られた）・`nowire`・`notrack`・`noway`（架線・線路・経路が無い）・`nopath`（路線に問題がある）・`hub`（ハブがトラムを受けない）・`far`（遠い車庫で「やめる」）・`changed`（待つ間に計画が変わった）・`unsold`（売却できない車両だけが残った）・`late`（確認で了承されていない前の種類の車両がある: あとから加わったか、途中で売れるようになった。今回は売らず、次の `build` の確認に出て、同じ数だけ新しい種類を買ってから売る）・`last`（新しい種類の車両が路線に 1 台も無いので、前の種類の最後の 1 台を売らなかった）・`unasked`（確認を通っていないグループ。何もしない）・`unread`、そのほか購入の失敗の理由。
+
+`trace` には、確認の `build.switchAsk`（`answer` は `asked`・`refused`・`yes`・`no`・`changed`・`closed`・`nodialog`・`busy`。`noTownDepot` は、町にトラム車庫が無いと警告したか。車庫が読めなかったときと `refused` には無い）と、終わったあとに路線ごとの `build.switch`（`line`・`from`・`to`・`sold`・`bought`・`left`・`why`・`unsold`）が残る。
+
+### 編成の追加
+
+バス・トラムの編成の一覧の横の「＋」は、ハブにいちばん近い自分の車庫（その種類の車両を出せて、出入り口があるもの）で、ゲームの車両の購入ウィンドウを開く。買われた車両の編成を一覧に追加して選び、車両はすぐ売る。追加した編成はセーブに 1 つの一覧で残り（モデルはファイル名で持つ）、どの町のプランナーでも出る。
+
+`state` の `consistAdd`（読むだけ）:
+
+| 欄 | 中身 |
+|---|---|
+| `open` | 自分が開いた購入ウィンドウが開いているか |
+| `phase` | `waiting`（開くのを数フレーム待っている）・`open`・`closed`・`dropped`（待つ間にやめた）・`failed`。まだ押していなければ無い |
+| `why` | 閉じた・やめた理由: `onClose`（ウィンドウの ×）・`bought`（受け取った）・`planner`（プランナーを閉じた・開き直した）・`nodepot`（待つ間に車庫が無くなった）・`replaced`（ゲームの「車両の置き換え」のウィンドウに取って代わられた）・`replaceVehicles`・`modifyVehicles`・`buyVehicles`（待つ間に、ゲームのそのイベントで別の購入ウィンドウが開かれた） |
+| `replay` | 「＋」のウィンドウの上に開かれた「車両の置き換え」を、中身が混ざらないように外して、数フレームあとに開き直す記録。まだ起きていなければ無い。`phase` は `waiting`・`sent`（開き直した）・`dropped`（やめた）・`failed`、`why` はやめた理由（`replaceVehicles` = 別の置き換えに差し替え・`modifyVehicles`・`buyVehicles`・`plus` = 「＋」を押した・`planner`・`error`）、`sent` は開き直した回数の合計 |
+| `kind`・`depot` | 開いた種類と車庫 |
+| `depots` | 見つかっている車庫（`bus`・`tram`）。無い種類は「＋」が灰色。10 秒ごとと、「＋」を押したときに読む |
+| `got[]` | 一覧に追加した車両（新しい順は後ろ。最後の 20 件） |
+| `sold[]` | 売った車両。`value` は売った額 |
+| `kept[]` | 売らずに車庫に残した車両と `why`: `unread`（編成を読めない）・`owner`（自分の車両でない）・`line`（路線に入っている）・`notindepot`（車庫にいない）・`notime`（買った時刻を読めない）・`old`（買ってから 1 日より経っている）・売却の失敗の理由 |
+
+受け取るたびに、`trace` の `consist.add` に 1 件（`by` は `store` か `consistgot`、`vehicle`・`kind`・`models`・`listed`・`sold`・`value`・`why`）、購入ウィンドウの開閉は `consist.store` に残る（置き換えのウィンドウの開き直しは、`phase` の代わりに `replay` と `why`）。e2e では購入ウィンドウの中のボタンを押せないので、`consistadd` でウィンドウの開閉を見て、受け取りは車庫で買った車両を `consistgot` に渡して見る。作成・購入の途中や遠い車庫の確認の間に届いた編成は、一覧に追加して売るが、選んでいるものは変えない。
 
 ### 重さの記録
 
@@ -334,6 +402,7 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `trace` の `streets.reload` | 道の読み直し 1 回ごと: `why`（だれが: `track`・`placed`・`depots`・`hubtrack`・`waypoints`・`cut`・`e2e`）・`ms`・`streets`（道の数）・`same`（今の道と同じで、何も捨てなかった）・`ifChanged`（同じなら捨てない読み方か） |
 | `trace` の `otherways` | ほかの路線の経路を探したとき 1 回（`otherWays` と同じ欄） |
 | `trace` の `ways.reuse` | カスタムのグループの経路を、前に開いたときの答えから使ったか、探して残したとき、経路の用意 1 回につき 1 件: `town`・`groups`・`lines`・`legs`（前の答えを使ったグループ・路線・区間の数）・`searchedGroups`・`searchedLines`（探したグループ・路線の数）・`kept`（探して残した路線の数）・`why`（前の答えと何が違ったか: `none` 残したものが無い・`streets` 道・`lanes` レーンの読み。同じなら無し。`noLanes` レーンの読みが無く残さない）・`homes`（住民の数が違い、住民を重み付けするグループの答えを捨てた: `homes`）・`checkMs`（前の答えと同じかを比べた ms） |
+| `trace` の `ways.platforms` | 標準のバスのグループの経路を探したとき、グループ 1 つにつき 1 件: `group`・`platforms`（`mode`・`lines`・`ms`・`searches`（一周で乗り場を選ぶのに掛かった ms と探索の数）・`round`・`greedy`（選んだ 1 周と、前から順に選んだ 1 周）・`changed`・`capped`・`why` ほか。どれも描く線の分）。片回りの向きを比べるために探し、描かなかった向きの分は `otherMs`・`otherSearches` に分けて出す。遅いときの 1 行 `routesearchslow` の ms には両方を足す |
 
 `trace` の `log` に、開くのが `OPEN_SLOW_MS`（500 ms）以上のとき `openslow`、走行中の読みが `LIVE_SLOW_MS`（200 ms）以上のとき `liveslow` が 1 行（`liveslow` は、同じ行が直前の記録 20 件の中にあるときだけ、その行に数えて足す）。どちらも info で、MOD の設定「操作と作成の記録をログに出力」がオンのときだけ stdout.txt に出る。`openslow` の行と欄には、モデルの遅い段（`steps`・`restMs`）・経路の用意の段（`ways`）・開くときの走行中の読みの段（`live`。遅いときだけ）、`liveslow` の行と欄には、段（`steps`）と遅いグループ（`slowest`）も入る。
 
@@ -504,7 +573,9 @@ python3 tf3ctl.py mod hummer_bus_hub_planner lmjump
 
 ### paths
 
-`groups[].lines[]` に、`stops`（並ぶ順）・`length`（1 周の m）・`legs`。`legs[]` は `from`・`to`・`road`（道でつながるか）・`length`・`edges`（通る道）・`xy`・`source`（`vanilla`・`bus` = ゲームの探索、`bhp` = カスタムの重みの探索、`line` = ゲームの路線の乗り場と通過点から、`none`・`self` = 道が見つからない）。`platformChoice` は乗り場の選び方の記録で、`lenUnread`・`lenGuessed` は長さを読めなかった・見積もった区間の数。`points: false` で点を省く。
+`groups[].lines[]` に、`stops`（並ぶ順）・`length`（1 周の m）・`legs`。`legs[]` は `from`・`to`・`road`（道でつながるか）・`length`・`edges`（通る道）・`xy`・`source`（`vanilla`・`bus` = ゲームの探索、`bhp` = カスタムの重みの探索、`line` = ゲームの路線の乗り場と通過点から（作成済みで変更の無いカスタムの全部の区間）、`lineBhp` = その区間がゲームで読めないとき、今の乗り場の間のカスタムの探索、`none`・`self` = 道が見つからない）。`platformChoice` は乗り場の選び方の記録で、`lenUnread`・`lenGuessed` は長さを読めなかった・見積もった区間の数。作成済みで変更の無いカスタムの区間には `calc`（いまの設定で計算した経路。`source`・`edges`・`cost`（秒）・`newTrack`・`missWhy`）も付く。`points: false` で点を省く。
+
+`trace` の `route.update` は、計算した経路との比べの答え（`groups[].routeUpdate`・`routeSame`）が変わったときだけ 1 行。`build.legs` の `update: true` はそのための作り直しで、`skipped` があれば、押したときに違いが無くなっていた（その理由）。
 
 ### trace
 

@@ -9,7 +9,9 @@
 -- Loop: the order whose round (hub, stops, back to the hub) costs least,
 -- turned clockwise (seen from above: with traffic on the right, the turns
 -- round a block are right turns), or, a round nearly on one line, from the
--- stop nearer the hub (route.orient). With up to route.ALL_MAX stops every
+-- stop nearer the hub (route.orient); a loop one way the other way round
+-- when that is clearly shorter on the lanes (route.WAY_GAP). With up to
+-- route.ALL_MAX stops every
 -- order is counted (BHP-112); with more, the stops by their angle
 -- around the hub, shortened by 2-opt on the distance function. A loop both
 -- ways ("loop") also runs the same stops in reverse, so a stop is never
@@ -64,6 +66,15 @@ route.FLAT = 0.01
 -- are no nearer one than the other; Whittlesey group 4's ends are n6 at
 -- 146 m and n12 at 689 m (79 % short).
 route.NEAR_GAP = 0.2
+-- A loop one way runs the other way round than route.orient set it when
+-- that round costs less by more than this part of it. The order is weighed
+-- by the mean of a leg's two ways, which hides what only one way round has:
+-- a hub whose platforms run one way is entered from the wrong side, and the
+-- line crosses itself to come round. Such a detour is tens of seconds or
+-- hundreds of metres; the same streets the other way round differ by the
+-- turns' lanes, about 2 % [推測], which must not turn a line each time the
+-- residents or the vehicle change a little.
+route.WAY_GAP = 0.05
 
 local function euclid(a, b)
 	local dx, dy = a.x - b.x, a.y - b.y
@@ -143,6 +154,13 @@ function route.flatness(hub, order)
 	return math.abs(route.signedArea(hub, order)) / 2 / (L * L)
 end
 
+-- The order run the way given: route.clockwise, or its other way round for
+-- "ccw" (one with no area: as it is for either).
+local function wound(hub, order, way)
+	if way ~= "ccw" then return route.clockwise(hub, order) end
+	return route.signedArea(hub, order) >= 0 and order or reversed(order)
+end
+
 -- The way a round runs: nearly on one line (route.flatness under
 -- route.FLAT) with one end clearly nearer the hub (route.NEAR_GAP, the
 -- straight line from the hub to its first and its last stop), from that
@@ -152,10 +170,15 @@ end
 -- one line, no end clearly nearer: clockwise), "single" (one stop or none:
 -- no way to choose, as given). linegroups reads a built loop's two lines
 -- by the same rule.
-function route.orient(hub, order)
+-- way "ccw" (spec 11.90, the player's setting for the automatic order of a
+-- loop one way; those who read the game's lines give none): anticlockwise
+-- (its way "ccw") where it is clockwise else; an end clearly nearer goes
+-- first all the same.
+function route.orient(hub, order, way)
+	way = way == "ccw" and "ccw" or "cw"
 	order = order or {}
 	local n = #order
-	if n < 2 then return order, "cw", false, "single" end
+	if n < 2 then return order, way, false, "single" end
 	if route.flatness(hub, order) < route.FLAT then
 		local a, b = euclid(hub, order[1]), euclid(hub, order[n])
 		local far = math.max(a, b)
@@ -163,11 +186,11 @@ function route.orient(hub, order)
 			if b < a then return reversed(order), "nearFirst", true, "near" end
 			return order, "nearFirst", false, "near"
 		end
-		local cw = route.clockwise(hub, order)
-		return cw, "cw", cw ~= order, "even"
+		local to = wound(hub, order, way)
+		return to, way, to ~= order, "even"
 	end
-	local cw = route.clockwise(hub, order)
-	return cw, "cw", cw ~= order, "round"
+	local to = wound(hub, order, way)
+	return to, way, to ~= order, "round"
 end
 
 -- 2-opt with the hub fixed at both ends, on list in place.
@@ -200,6 +223,14 @@ local function twoOpt(hub, list, dist)
 	return list
 end
 
+-- The order the choice starts from: the angle's turned clockwise, for "ccw"
+-- its reverse (also when it has no area, so the two settings give each
+-- other's reverse there too).
+local function startOrder(hub, list, way)
+	local cw = route.clockwise(hub, list)
+	return way == "ccw" and reversed(cw) or cw
+end
+
 -- Every order of the n stops of list (3 <= n <= route.ALL_MAX). An order
 -- that runs anticlockwise is left out: route.clockwise turns it into its
 -- reverse, which is counted itself (one with no area, the stops on one
@@ -217,12 +248,14 @@ end
 -- first (the angle's order comes first) stays, so the answer does not
 -- hang on the order of the stops given. Returns the best order, its
 -- record's candidates (route.TOP, best first), the pairs' costs and how
--- many orders were counted.
-local function allOrders(hub, list, dist)
+-- many orders were counted. way "ccw" (route.orient): the orders that run
+-- anticlockwise are the ones counted, each as it runs.
+local function allOrders(hub, list, dist, way)
+	local sign = way == "ccw" and -1 or 1
 	-- counted from the angle's order turned clockwise: the first order
 	-- counted is the one the code before BHP-112 gave without 2-opt (a
 	-- square of stops round the hub keeps its order)
-	list = route.clockwise(hub, list)
+	list = startOrder(hub, list, way)
 	local n = #list
 	-- the costs once: node 0 the hub, i the stop list[i]; est[i][j]: dist
 	-- said it guessed (a pair its table does not have)
@@ -319,7 +352,7 @@ local function allOrders(hub, list, dist)
 			area = area + px * qy - qx * py
 			px, py = qx, qy
 		end
-		area = area + px * Y[0] - X[0] * py
+		area = (area + px * Y[0] - X[0] * py) * sign
 		-- clockwise or no area only (route.clockwise keeps those)
 		if area <= 0 then
 			-- the way it runs (route.orient: nearly on one line from the
@@ -463,11 +496,13 @@ end
 -- cost, back (the other way, when it differs), est (dist guessed: a pair
 -- its table does not have)} } (every pair for "all", the round's legs
 -- otherwise), est (how many pairs are guessed), dir (how the way it runs
--- was set, route.orient: "cw" clockwise, "nearFirst" nearly on one line,
+-- was set, route.orient: "cw" clockwise, "ccw" anticlockwise, "nearFirst" nearly on one line,
 -- from the stop nearer the hub), dirWhy (route.orient's why: near, round,
--- even), flat (route.flatness of the round) }.
+-- even), flat (route.flatness of the round) }. A loop one way turned for
+-- its cost since: route.turnBack.
 -- dist(a, b) may give a second value, true when it guessed the cost.
-function route.loopEval(hub, stops, dist)
+-- way: route.orient's, nil clockwise.
+function route.loopEval(hub, stops, dist, way)
 	dist = dist or euclid
 	local list = byAngle(hub, stops)
 	local n = #list
@@ -475,18 +510,18 @@ function route.loopEval(hub, stops, dist)
 	local order
 	if n >= 3 and n <= route.ALL_MAX then
 		local cands, pairsOut, count
-		order, cands, pairsOut, count = allOrders(hub, list, dist)
+		order, cands, pairsOut, count = allOrders(hub, list, dist, way)
 		ev.method, ev.count, ev.pairs = "all", count, pairsOut
 		ev.top = {}
-		for k, c in ipairs(cands) do ev.top[k] = { order = idsOf((route.orient(hub, c.order))), cost = c.cost } end
+		for k, c in ipairs(cands) do ev.top[k] = { order = idsOf((route.orient(hub, c.order, way))), cost = c.cost } end
 	else
-		local start = route.clockwise(hub, list)
+		local start = startOrder(hub, list, way)
 		local startIds = idsOf(start)
 		local startCost = tourLength(hub, start, dist)
 		if n >= 3 then
 			local shortened = {}
 			for i, s in ipairs(list) do shortened[i] = s end
-			order = route.clockwise(hub, twoOpt(hub, shortened, dist))
+			order = startOrder(hub, twoOpt(hub, shortened, dist), way)
 			ev.method, ev.count = "twoOpt", nil
 		else
 			order = start
@@ -500,7 +535,7 @@ function route.loopEval(hub, stops, dist)
 	-- the way it runs (route.orient): the candidates were weighed as rounds,
 	-- the way is set here; the record's first is the order as it runs
 	local dir, _, why = nil, nil, nil
-	order, dir, _, why = route.orient(hub, order)
+	order, dir, _, why = route.orient(hub, order, way)
 	ev.dir, ev.dirWhy = dir, why
 	ev.flat = route.flatness(hub, order)
 	ev.order = idsOf(order)
@@ -635,8 +670,33 @@ function route.evalRecord(ev)
 	end
 	local flat = type(ev.flat) == "number" and math.floor(ev.flat * 10000 + 0.5) / 10000 or nil
 	return { method = ev.method, n = ev.n, count = ev.count, order = text(ev.order), cost = r1(ev.cost),
-		dir = ev.dir, dirWhy = ev.dirWhy, flat = flat, top = top, pairs = pairsOut, est = ev.est }
+		dir = ev.dir, dirWhy = ev.dirWhy, flat = flat, top = top, pairs = pairsOut, est = ev.est,
+		-- (the two ways round of a loop one way, route.turnBack)
+		ways = type(ev.ways) == "table" and { asked = r1(ev.ways.asked), back = r1(ev.ways.back), unit = ev.ways.unit,
+			why = ev.ways.why } or nil }
 end
+
+-- Whether a loop one way runs back, the other way round than asked: its
+-- round costs less by more than route.WAY_GAP of the one asked (exactly
+-- that part, up to the sums' rounding, is not more).
+function route.shorterBack(asked, back)
+	if type(asked) ~= "number" or type(back) ~= "number" then return false end
+	return asked - back > route.WAY_GAP * asked + 1e-9 * math.abs(asked)
+end
+
+-- A loop one way's order and record (route.loopEval's, changed) the other
+-- way round, for its cost: dir the way it runs now ("farFirst": a round
+-- nearly on one line from the end farther from the hub), dirWhy "cost". The
+-- costs stay those the order was chosen by, the same round's.
+function route.turnBack(order, ev)
+	local back = reversed(order)
+	ev.order = idsOf(back)
+	if ev.top and ev.top[1] then ev.top[1].order = ev.order end
+	ev.dir = ({ cw = "ccw", ccw = "cw", nearFirst = "farFirst" })[ev.dir] or ev.dir
+	ev.dirWhy = "cost"
+	return back, ev
+end
+
 -- Twice the signed area of the round hub -> stops -> hub: below 0 when it
 -- runs clockwise (world y grows to the north), 0 when it has no area.
 function route.signedArea(hub, order)
@@ -680,11 +740,12 @@ end
 -- Returns { order } for p2p and loop1 and { clockwise, anticlockwise } for
 -- a loop both ways; each order lists the stops after the hub. Empty when
 -- the group has no stops. The second value, for a loop: how its order was
--- chosen (route.loopEval's record).
-function route.orders(kind, hub, stops, dist)
+-- chosen (route.loopEval's record). way: a loop1's (route.orient); a loop
+-- both ways always has the clockwise one first.
+function route.orders(kind, hub, stops, dist, way)
 	if type(stops) ~= "table" or #stops == 0 or type(hub) ~= "table" then return {} end
 	if kind == "p2p" then return { route.outward(hub, stops, dist) } end
-	local loop, ev = route.loopEval(hub, stops, dist)
+	local loop, ev = route.loopEval(hub, stops, dist, kind == "loop1" and way or nil)
 	-- (loopEval's order runs as it should already: clockwise, or from the
 	-- nearer stop when nearly on one line, route.orient)
 	local fwd = loop

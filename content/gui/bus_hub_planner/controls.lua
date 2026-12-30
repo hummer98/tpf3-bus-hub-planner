@@ -7,6 +7,7 @@
 local model = require "hummer_bus_hub_planner::/gui/bus_hub_planner/model.lua"
 local planMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/plan.lua"
 local hand = require "hummer_bus_hub_planner::/gui/bus_hub_planner/handstop.lua"
+local consistadd = require "hummer_bus_hub_planner::/gui/bus_hub_planner/consistadd.lua"
 local geometry = require "hummer_bus_hub_planner::/gui/bus_hub_planner/geometry.lua"
 local present = require "hummer_bus_hub_planner::/gui/bus_hub_planner/present.lua"
 local section = require "hummer_bus_hub_planner::/gui/bus_hub_planner/section.lua"
@@ -513,7 +514,7 @@ function controls.setAddMode(m, on)
 	return model.setAddMode(m, on == true)
 end
 
-function controls.canAdd(m) return m.tab == "stops" and not model.isBusy(m) end
+function controls.canAdd(m) return m.tab == "stops" and not model.editBlocked(m) end
 
 -- Takes up a stop (a click on its mark, model.holdStop). The mouse's place
 -- then is kept: a stop follows it only past SLOP_PX, so a click that shakes
@@ -585,7 +586,7 @@ end
 -- (the stops tab): while adding, with a stop held, else what the marks
 -- there take. {} for nothing to say (no stop, a run going on).
 function controls.guide(m)
-	if m.tab ~= "stops" or model.isBusy(m) then return {} end
+	if m.tab ~= "stops" or model.editBlocked(m) then return {} end
 	local mode = model.handMode(m)
 	if mode == "add" then return { "BHP_HAND_G_ADD", "BHP_HAND_G_END" } end
 	if mode == "hold" then return { "BHP_HAND_G_PUT", "BHP_HAND_G_CANCEL" } end
@@ -596,7 +597,7 @@ function controls.guide(m)
 end
 
 function controls.canErase(m, id)
-	return model.eraseRefused(m, id) == nil and not model.isBusy(m)
+	return model.eraseRefused(m, id) == nil and not model.editBlocked(m)
 end
 
 -- The menu's delete (the e2e's erase).
@@ -608,12 +609,12 @@ end
 -- The menu's "do not delete" and "do not move" (the e2e's unerase, unmove).
 function controls.unerase(m, id)
 	local s = planMod.stop(m.state, id)
-	if not s or not s.erase or model.isBusy(m) or model.unmarkRefused(m, id) then return false end
+	if not s or not s.erase or model.editBlocked(m) or model.unmarkRefused(m, id) then return false end
 	return model.unerase(m, id)
 end
 function controls.unmove(m, id)
 	local s = planMod.stop(m.state, id)
-	if not s or not s.from or model.isBusy(m) or model.unmarkRefused(m, id) then return false end
+	if not s or not s.from or model.editBlocked(m) or model.unmarkRefused(m, id) then return false end
 	return model.unmove(m, id)
 end
 
@@ -1114,7 +1115,7 @@ end
 -- The placement options can be chosen again with lines in the game too:
 -- the stops of the game stay, the new ones join no group.
 function controls.canChooseOption(m)
-	return not model.isBusy(m)
+	return not model.editBlocked(m)
 end
 
 function controls.chooseOption(m, i)
@@ -1139,7 +1140,7 @@ end
 -- (model.toPlaceCount), to move
 -- (model.toMoveCount) or to delete (model.toDeleteCount).
 function controls.canPlace(m)
-	return model.toPlaceCount(m) + model.toMoveCount(m) + model.toDeleteCount(m) > 0 and not model.isBusy(m)
+	return model.toPlaceCount(m) + model.toMoveCount(m) + model.toDeleteCount(m) > 0 and not model.editBlocked(m)
 end
 
 -- Its words and tooltip: what it adds, moves and deletes; one kind has a
@@ -1157,9 +1158,28 @@ function controls.placeWords(m)
 	return T("BHP_PLACE_MIXED", { parts = table.concat(parts, T("BHP_PLACE_SEP")) }), tip
 end
 
+-- At a press, before anything is sent: the stops deleted in the game since
+-- the last read go off the plan (model.pressGone). Returns whether the press
+-- goes on. Not with another hub than the one on the screen: every group that
+-- stops there would be written with it, so the player sees it first and
+-- presses again. Nor when it failed: the dialog says so, as of a build or a
+-- placing that stops on an error. can: the button's own question, asked
+-- again without them.
+local function withoutGone(m, by, refresh, can)
+	local out = model.pressGone(m, by)
+	if not out or (not out.failed and not out.hub and can(m)) then return true end
+	if out.failed then
+		if by == "place" then model.say(m, T("BHP_PLACE_WHY_ERROR"), "stops", "fail")
+		else model.say(m, T("BHP_WHY_ERROR"), "lines", "fail") end
+	end
+	refresh()
+	return false
+end
+
 -- Changes the stops only: no line, no vehicle (model.placeStops). refresh
 -- is called as it goes and when it ends.
 function controls.place(m, buildMod, refresh)
+	if model.editBlocked(m) or not withoutGone(m, "place", refresh, controls.canPlace) then return false end
 	if not controls.canPlace(m) then return false end
 	model.placeStops(m, buildMod, refresh)
 	return true
@@ -1171,9 +1191,9 @@ end
 
 -- With a stop held Undo only lets it go: also with no step to undo.
 function controls.canUndo(m)
-	return (planMod.canUndo(m.history) or model.handHeld(m) ~= nil) and not model.isBusy(m)
+	return (planMod.canUndo(m.history) or model.handHeld(m) ~= nil) and not model.editBlocked(m)
 end
-function controls.canRedo(m) return planMod.canRedo(m.history) and not model.isBusy(m) end
+function controls.canRedo(m) return planMod.canRedo(m.history) and not model.editBlocked(m) end
 
 function controls.undo(m)
 	if not controls.canUndo(m) then return false end
@@ -1206,7 +1226,7 @@ end
 -- becomes changed. on: true / false, nil switches it as the button does.
 function controls.setNoHub(m, gid, on)
 	local g = planMod.group(m.state, gid)
-	if not g or model.isBusy(m) then return false end
+	if not g or model.editBlocked(m) then return false end
 	if on == nil then on = not g.noHub end
 	return model.setNoHub(m, gid, on == true)
 end
@@ -1216,7 +1236,7 @@ end
 -- group's lines take it in the game at once. Returns whether it changed,
 -- and how many lines the command went to.
 function controls.canSetColor(m, gid)
-	return planMod.group(m.state, gid) ~= nil and not model.isBusy(m)
+	return planMod.group(m.state, gid) ~= nil and not model.editBlocked(m)
 end
 
 function controls.setColor(m, buildMod, gid, rgb)
@@ -1269,7 +1289,7 @@ end
 -- made by, plan.routeUsed: a tram group's 標準｜カスタム), vanillaBlocked (a
 -- tram group's grey 標準: model.vanillaBlocked's { why, legs } and tip, its
 -- reason's line; nil when it can be pressed), enabled (the switch and rows
--- can be pressed: no build or purchase runs, model.isBusy), nameEdit (the
+-- can be pressed: no build or purchase runs, model.editBlocked), nameEdit (the
 -- name's field open: model's m.nameEdit, nil when not). No group, the
 -- stops tab, no plan: nothing shown.
 function controls.routeBar(m)
@@ -1278,7 +1298,7 @@ function controls.routeBar(m)
 	local g = planMod.group(m.state, m.state.current)
 	if not g then return out end
 	out.shown, out.group = true, g.id
-	out.enabled = not model.isBusy(m)
+	out.enabled = not model.editBlocked(m)
 	-- the name's field in place of the name (model.startNameEdit)
 	if m.nameEdit and m.nameEdit.group == g.id then out.nameEdit = m.nameEdit end
 	local r = planMod.routeUsed(g)
@@ -1312,7 +1332,7 @@ end
 
 function controls.canVehPlus(m, gid)
 	local g = planMod.group(m.state, gid)
-	return g ~= nil and not model.hasLineRows(g) and not model.isBusy(m)
+	return g ~= nil and not model.hasLineRows(g) and not model.editBlocked(m)
 end
 
 function controls.vehPlus(m, gid)
@@ -1326,6 +1346,19 @@ end
 function controls.chooseConsist(m, kind, key)
 	if kind ~= "bus" and kind ~= "tram" then return false end
 	return model.chooseConsist(m, kind, key)
+end
+
+-- The "+" beside a consist list (spec 11.85): base's vehicle store at the
+-- player's depot nearest the hub, looked for again now; what is bought there
+-- comes to the list (consistadd.lua). Main thread. Returns whether the store
+-- will open, and why not (model.canAddConsist's, "error").
+function controls.openConsistStore(m, kind, gameCtx)
+	if kind ~= "bus" and kind ~= "tram" then return false, "kind" end
+	model.refreshAddDepots(m, true)
+	local can, why = model.canAddConsist(m, kind)
+	if not can then return false, why end
+	local x, y = model.addPlace(m)
+	return consistadd.open(kind, x, y, gameCtx)
 end
 
 -- "1 編成増やす" of line k of a group with lines (spec 3.7): buys at once
@@ -1360,7 +1393,7 @@ end
 -- first and the last stop cannot go further; the hub rows have none.
 function controls.canMoveStop(m, gid, stopId, delta)
 	local g = planMod.group(m.state, gid)
-	if not g or model.isBusy(m) or (delta ~= 1 and delta ~= -1) then return false end
+	if not g or model.editBlocked(m) or (delta ~= 1 and delta ~= -1) then return false end
 	local ids = model.orderIds(m, g)
 	for i, id in ipairs(ids) do
 		if id == stopId then return ids[i + delta] ~= nil end
@@ -1416,7 +1449,7 @@ end
 function controls.dropCheck(m, gid, stopId, ontoId)
 	local g = planMod.group(m.state, gid)
 	if not g then return false, "no group " .. tostring(gid) end
-	if model.isBusy(m) then return false, "busy" end
+	if model.editBlocked(m) then return false, "busy" end
 	local ids = model.orderIds(m, g)
 	local i = listIndex(ids, stopId)
 	if not i then return false, "stop " .. tostring(stopId) .. " is not in the group's list" end
@@ -1435,7 +1468,7 @@ end
 function controls.canGrabStop(m, gid, stopId)
 	local g = planMod.group(m.state, gid)
 	if not g then return false, "no group " .. tostring(gid) end
-	if model.isBusy(m) then return false, "busy" end
+	if model.editBlocked(m) then return false, "busy" end
 	if not listIndex(model.orderIds(m, g), stopId) then
 		return false, "stop " .. tostring(stopId) .. " is not in the group's list"
 	end
@@ -1809,6 +1842,36 @@ function controls.kindLeaveStep(m)
 	return before > 0
 end
 
+-- The mouse entering (on) or leaving the notice of a better way of group
+-- gid (spec 11.89): the map draws the way it would be made on while it is on
+-- (model.updateDrawn). The leave waits for the next step (updateLeaveStep)
+-- as kindHover's, for the same reason. Returns whether the map is to be
+-- drawn again.
+function controls.updateHover(m, gid, on)
+	if type(m) ~= "table" then return false end
+	if on then
+		m.updateLeaving = nil
+		if m.updateHover == gid then return false end
+		local before = model.updateDrawn(m)
+		m.updateHover = gid
+		return before ~= nil or model.updateDrawn(m) ~= nil
+	end
+	if m.updateHover == gid then m.updateLeaving = gid end
+	return false
+end
+
+-- The leave updateHover left for the step, unless the mouse entered the row
+-- since. Returns whether the map is to be drawn again.
+function controls.updateLeaveStep(m)
+	if type(m) ~= "table" or m.updateLeaving == nil then return false end
+	local leaving = m.updateLeaving
+	m.updateLeaving = nil
+	if m.updateHover ~= leaving then return false end
+	local before = model.updateDrawn(m)
+	m.updateHover = nil
+	return before ~= nil
+end
+
 -- state.onewayHover: the group whose button the mouse is on (nil: none),
 -- whether the map draws its one-way streets now (shown, the count of
 -- them), and the enters and leaves counted
@@ -1822,7 +1885,7 @@ end
 -- group with a hand order (game or hand, spec 3.6) can press it.
 function controls.canAutoOrder(m, gid)
 	local g = planMod.group(m.state, gid)
-	return g ~= nil and g.order ~= nil and not model.isBusy(m)
+	return g ~= nil and g.order ~= nil and not model.editBlocked(m)
 end
 
 function controls.autoOrder(m, gid)
@@ -1926,7 +1989,7 @@ function controls.terminalPress(m, gid, stop, visit, x, y)
 	local function ctxOf(v, i)
 		return { line = v.line, k = v.k, stopIndex = v.stopIndex, stopNumber = v.stopNumber, stopCount = v.stopCount,
 			stationGroup = v.stationGroup, kind = kind, group = gid, row = stop, visit = i,
-			busy = function() return model.isBusy(m) end }
+			busy = function() return model.editBlocked(m) end }
 	end
 	if visit ~= nil or #row.visits == 1 then
 		local i = visit or 1
@@ -2071,11 +2134,18 @@ function controls.canBuild(m)
 	return new + rebuild > 0 and planMod.unplacedInBuild(m.state) == 0 and not model.isBusy(m)
 end
 
+-- "Show depot" of the question about a far depot (model.showFarDepot).
+-- planner(): the planner's rectangle on the screen now.
+function controls.showFarDepot(m, index, planner)
+	return model.showFarDepot(m, index, planner)
+end
+
 function controls.build(m, buildMod, refresh, opts)
 	-- (a far depot asked about: its question first, model.askFar)
-	if not controls.canBuild(m) or m.farAsk then return false end
-	model.build(m, buildMod, refresh, opts)
-	return true
+	-- (nor a switch between buses and trams, model.askSwitch)
+	if model.isBusy(m) or model.asking(m) or not withoutGone(m, "build", refresh, controls.canBuild) then return false end
+	if not controls.canBuild(m) then return false end
+	return true, model.build(m, buildMod, refresh, opts)
 end
 
 ------------------------------------------------------------------------
@@ -2100,14 +2170,15 @@ function controls.rereadWait(m, dialog)
 	-- (a far depot to be asked about, also while a failure's dialog is up
 	-- before it: what waits for the answer is the model's)
 	if m.farAsk then return "farDepot" end
+	if m.switchAsk then return "switch" end
 	return nil
 end
 
 -- "読み直す" beside "路線が変更されています": not while a build or a
--- purchase runs, nor before its lines are checked, nor while a far depot is
--- asked about.
+-- purchase runs, nor before its lines are checked, nor while a question waits
+-- (a far depot, a switch between buses and trams).
 function controls.canReread(m)
-	return not model.isBusy(m) and m.wayCheck == nil and m.farAsk == nil
+	return not model.isBusy(m) and m.wayCheck == nil and not model.asking(m)
 end
 
 ------------------------------------------------------------------------
@@ -2317,7 +2388,7 @@ controls.TRACED = { "clickStop", "doubleClickStop", "openMenu", "pickMenu",
 	"openWpMenu", "pickWpMenu", "pickHub", "pickHubIndex", "setTab", "setRanges", "chooseOption", "restoreStop",
 	"setAddMode", "holdStop", "eraseStop", "unerase", "unmove",
 	"place", "undo", "redo", "setCurrent", "setKind", "setNoHub", "setColor", "openRename", "renameDone", "renameCancelled", "setMode", "setRoute", "vehMinus",
-	"vehPlus", "chooseConsist", "addConsist", "replaceLine", "toggleStops", "moveStop", "dropStop", "autoOrder",
+	"vehPlus", "chooseConsist", "openConsistStore", "addConsist", "replaceLine", "toggleStops", "moveStop", "dropStop", "autoOrder",
 	"toggleVehicles", "toggleRecord", "openLineManager", "build", "rowLocate", "hubLocate", "exLocate", "zoom" }
 local ONLY_DONE = { closeMenu = true }
 

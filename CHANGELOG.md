@@ -7,6 +7,71 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+### Added
+- Planner settings: the new gear button at the right end of the row with the tabs opens a small
+  window. You can choose how far away a depot must be before the planner asks about buying
+  there (1, 2 or 5 km, or never), whether an out-and-back group becomes a loop when it gets a third stop or stays
+  out-and-back, and whether new one-way loops run clockwise or anticlockwise (unless that way
+  is a detour, see below). Changes apply at once in every town and are kept in the savegame.
+  Lines already built do not change. Where the tabs, the numbers and the gear do not all fit
+  (some languages at a larger font size), the row leaves out its two small icons.
+- When the current settings give a built Custom group a better route than its lines take,
+  for example after the town got a new street, the group now says "A better route is
+  available". Point at it to see that route on the map. "Build lines" then updates the
+  lines. They keep their platforms, stops and vehicles; their waypoints are replaced.
+  Nothing changes until you press it.
+- You can add a consist of your own to the lists of buses and trams to buy, even before one
+  runs on your lines: press the new "+" beside the list, put the consist together in the
+  game's vehicle store and buy it. It joins the list and is chosen, and the vehicle you
+  bought is sold right away. The "+" needs a depot for buses or for trams on the map. Added
+  consists are kept in the savegame and are listed in every town.
+- Of the two lists of consists to buy, the one the selected group buys from is now
+  highlighted: its icon has a blue background and its border is lighter. Both lists work as before.
+- You can switch a group between bus and tram while its vehicles run. Choose the other kind
+  and press "Build lines": the planner first tells you how many vehicles it will sell and
+  buy, and the difference in price. It then buys one new vehicle at a time and sells one old
+  one for it, so the line is never left without vehicles. If the money runs out on the way,
+  the vehicles left keep running where they can; press "Build lines" again to finish the
+  rest, before you close the planner or press "Reload". If the town has no tram depot, the question warns you before any track is paid for.
+  Until now the other kind was grey while vehicles ran.
+- When the planner asks before it buys at a far depot, it now names the depot, and the new
+  "Show depot" button moves the camera there. The question stays open, so you can look first
+  and then decide.
+
+### Changed
+- The map now draws a built Custom group along the route its lines really take, and the
+  length and average speed of a round are for that route. Before, it drew the route the
+  planner would choose now, which could differ from the one in the game.
+- A click outside the question about a far depot no longer closes it. Until you answer, you
+  cannot change the plan or choose another consist to buy; the tabs and the planner's map
+  still work.
+- A one-way loop in the recommended order now runs the other way round when that is clearly
+  shorter (by more than 5 %), for example when the hub's platforms can only be entered from
+  one side and the line would have to loop back to reach them. The planner works out both
+  ways round for new groups and when you press "Reorder as recommended". Lines already built and
+  orders you set yourself stay as they are.
+- The lists of consists to buy are now also grey while vehicles are being bought or lines
+  are being built.
+- An out-and-back group now becomes a loop one way by itself when it gets a third stop
+  (the hub counts). This goes for new groups and for lines already in the game; those
+  change only when you press "Build lines". Groups that already have three or more stops
+  out-and-back stay so, and so does a group you set back to out-and-back yourself.
+  If you take stops away again before building, so that only two are left, the group goes
+  back to out-and-back.
+
+### Fixed
+- Stops you delete in the game while the planner is open now leave the plan after a few
+  seconds. Before, the planner kept them, and "Build lines" could fail. The other stops
+  and the changes you have not built yet stay. If the hub was deleted, the planner chooses
+  another one, as it does when you open it. This clears the Undo history.
+- A Road Maintenance Building no longer counts as a tram depot. In a town with such a building
+  but no tram depot, new groups now start as bus groups, and "Build lines" no longer lays
+  tram track to the building.
+- If another mod closes the "Replace" question, the planner no longer keeps waiting for
+  an answer to it.
+- Amounts of money are now written as in the game's own windows, in your language and with
+  your "Money Number Format" setting. Before, the thousands always had a comma.
+
 ## [1.8.0] - 2026-12-29
 
 ### Added

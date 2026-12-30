@@ -38,23 +38,6 @@ function present.occupancy(passengers, capacity)
 	return math.floor(math.max(0, passengers) / capacity * 100 + 0.5)
 end
 
--- The kind of vehicle a group's lines lock it to (spec 3.6, 11.7: a group
--- whose line is running must not look as if bus or tram could be chosen):
--- "bus" or "tram" when its vehicles (read.lineVehicles: { kind }) are of
--- that kind only, nil when none run (either may be chosen) or both do (a
--- line rebuilt with the other kind by an older version: either, as before).
-function present.modeLock(vehicles)
-	local bus, tram = 0, 0
-	for _, v in ipairs(type(vehicles) == "table" and vehicles or {}) do
-		if type(v) == "table" then
-			if v.kind == "tram" then tram = tram + 1 else bus = bus + 1 end
-		end
-	end
-	if bus > 0 and tram == 0 then return "bus" end
-	if tram > 0 and bus == 0 then return "tram" end
-	return nil
-end
-
 function present.average(list)
 	local n, s = 0, 0
 	for _, v in ipairs(type(list) == "table" and list or {}) do
@@ -104,16 +87,21 @@ function present.km(metres)
 	return string.format("%.1f km", km)
 end
 
--- Money as the build's button writes it, every digit with "," every three
--- ($950, $311,210; the partial
--- build's dialog said "$311k" while the button said "$311,210"); "-"
--- when not a number (the build reports what the game answered, and it
--- may not).
+-- Money as the game's own windows write it: its formatMoney follows the
+-- language and the player's "Money Number Format" (German has $579.258, and
+-- a fixed "," stood beside it, BHP-142). It takes whole numbers, and nil is
+-- money without limit to it, so nothing but a rounded number is given.
+-- Where it cannot be had: every digit with "," every three ($950,
+-- $311,210). "-" when not a number (the build reports what the game
+-- answered, and it may not).
 function present.money(v)
 	v = present.num(v)
 	if not v then return "-" end
-	local sign = v < 0 and "-" or ""
-	return sign .. "$" .. present.thousands(math.abs(v))
+	local n = math.floor(math.abs(v) + 0.5)
+	if v < 0 and n > 0 then n = -n end
+	local ok, s = pcall(function() return api.util.formatMoney(n) end)
+	if ok and type(s) == "string" and s ~= "" then return s end
+	return (n < 0 and "-" or "") .. "$" .. present.thousands(math.abs(n))
 end
 
 -- A count with "," every three digits (1,632), rounded to a whole number:

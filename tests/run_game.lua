@@ -123,7 +123,17 @@ local fakeRead = {}
 package.loaded[P .. "game_read.lua"] = fakeRead
 function fakeRead.log() end
 function fakeRead.exists(e) return type(e) == "number" and alive[e] == true end
-function fakeRead.comp(e, name) return alive[e] and {} or nil end
+-- a stop deleted in the game leaves its group for some weeks, with no
+-- station in it (fakeEmpty[e]); the group of one there has one
+fakeEmpty = {}
+function fakeRead.comp(e, name)
+	if not alive[e] then return nil end
+	return name == "STATION_GROUP" and { stations = fakeEmpty[e] and {} or { e } } or {}
+end
+function fakeRead.stands(e)
+	local sg = fakeRead.comp(e, "STATION_GROUP")
+	return sg ~= nil and not (sg.stations and #sg.stations == 0)
+end
 function fakeRead.name(e) return "Town" .. tostring(e) end
 function fakeRead.player() return 1 end
 -- the player's money (model.build's cost on its button): a test sets
@@ -158,6 +168,13 @@ end
 -- vehicles that are trams (read.vehicleKind); the others are buses
 fakeTramVehicles = {}
 function fakeRead.vehicleKind(v) return fakeTramVehicles[v] and "tram" or "bus" end
+-- what the switch between buses and trams asks (spec 11.87)
+function fakeRead.lineVehicleIds(line)
+	local out = {}
+	for i, v in ipairs(lineVehicles[line] or {}) do out[i] = v end
+	return out
+end
+function fakeRead.vehicleFacts(v) return { mine = true, passenger = true, kind = fakeRead.vehicleKind(v) } end
 function fakeRead.waiting() return 3 end
 -- the buses on sale (read.buses); a test may set fakeBuses
 fakeBuses = { { id = 77, name = "Bus model", capacity = 40, from = 1900, noise = 20 } }
@@ -212,6 +229,18 @@ function fakeRead.modelInfo(id)
 	end
 	return {}
 end
+-- a model's file name and the model of one (read.modelFile, read.modelId):
+-- fakeModelFiles[id], else "m<id>.mdl"; fakeModelIds[file] (false: the
+-- game has it no more)
+fakeModelFiles, fakeModelIds = {}, {}
+function fakeRead.modelFile(id) return fakeModelFiles[id] or ("m" .. id .. ".mdl") end
+function fakeRead.modelId(file)
+	if fakeModelIds[file] ~= nil then return fakeModelIds[file] or nil end
+	return tonumber(file:match("^m(%d+)%.mdl$"))
+end
+-- the player's depot of each kind nearest a place (read.nearestDepots)
+fakeNearDepots = { bus = 600, tram = 601 }
+function fakeRead.nearestDepots() return fakeNearDepots end
 function fakeRead.year() return 1950 end
 -- the streets as the town has them now (model.reloadStreets); a test may
 -- set fakeStreets to what the build left
@@ -275,6 +304,9 @@ function fakeRead.lineColorPalette() return fakeColorPalette end
 -- the town's tram depots (read.tramDepots); a test may set them
 fakeDepots = {}
 function fakeRead.tramDepots() return fakeDepots end
+-- whether the town has one, as asked before a switch to trams (read.
+-- townHasTramDepot); a test may set another
+function fakeRead.townHasTramDepot() return true end
 -- the base game's tram path search (read.tramPath); a test may set
 -- fakeTramPath = fn(from, to) -> true / false / nil and reads the calls
 fakeTramPath = nil
@@ -2742,8 +2774,8 @@ test("spec 11.8: model.orange names the section's values the build would change,
 	truthy(model.setKind(m, g.id, "loop1"))
 	eq(orangeOf(m), "length,kind")
 	model.undo(m)
-	-- bus to tram: only with no vehicle running (spec 11.7, modeLock);
-	-- nothing is bought for it (11.11: "1 編成増やす" buys), no veh
+	-- bus to tram with no vehicle running: nothing is bought for it (11.11:
+	-- "1 編成増やす" buys), no veh
 	m.live.vehicles[g.id] = {}
 	truthy(model.setMode(m, g.id, "tram"))
 	eq(orangeOf(m), "length,mode")
@@ -4371,6 +4403,10 @@ local function newReact()
 	function react.onDragAndDrop(fns) hooks.dnd[#hooks.dnd + 1] = fns end
 	react.onStep = function(fn) hooks.onstep[#hooks.onstep + 1] = fn end
 	react.onStepTimer = function(fn) hooks.steps[#hooks.steps + 1] = fn end
+	react.onEvent = function(name, fn)
+		hooks.events = hooks.events or {}
+		hooks.events[name] = fn
+	end
 	react.enqueueJoin = function(fn) joins[#joins + 1] = fn end
 	react.onUnmount = function(fn) hooks.unmount[#hooks.unmount + 1] = fn end
 	react.onMount = function(fn)
@@ -10816,11 +10852,10 @@ test("vehicle menu: a send whose group changed since the open sends nothing; rep
 		s.pick("sendCurrent")
 		eq(sent[#sent].line, 710)
 	end)
-	-- replace: the line row's own reasons (the quietest consist on sale
-	-- chosen: none the lists take runs), with its tooltip
+	-- replace: the line row's own reasons (none the lists take runs), with
+	-- its tooltip
 	inScene(nil, function(s, m)
-		local row = model.chosen(m, "bus")
-		row.quietest = true
+		m.consists.bus.none = true
 		s.press(82)
 		local by = s.items()
 		local lr
@@ -10830,7 +10865,7 @@ test("vehicle menu: a send whose group changed since the open sends nothing; rep
 		eq(by.replace.tip, model.replaceTip(m, s.A, lr))
 		eq(by.replace.tip, "BHP_TIP_REPLACE_NONE")
 		eq(by.sell.disabled, false)
-		row.quietest = nil
+		m.consists.bus.none = false
 		-- "same" (all run the consist chosen): one vehicle is replaced all
 		-- the same
 		eq(model.lineRows(m, s.A)[1].replace.why, "same")
@@ -11443,7 +11478,8 @@ test("spec 11.26 5b: the UI says 追加 and 設置, never 足す or 置く; Engl
 	for k, v in pairs(ja) do
 		n = n + 1
 		for _, w in ipairs({ "足す", "足し", "足そ", "置く", "置い", "置け", "置き", "置こ", "置か" }) do
-			truthy(not v:find(w, 1, true), "ja " .. k .. " has " .. w .. ": " .. v)
+			-- (置き換わる, to be replaced, is another word)
+			truthy(not v:gsub("置き換", ""):find(w, 1, true), "ja " .. k .. " has " .. w .. ": " .. v)
 		end
 	end
 	truthy(n > 100, "the ja strings were not read")
@@ -13604,13 +13640,19 @@ test("spec 11.14: both tabs show the coverage and the people over the tabs' row,
 	local opened = ui.prepare(42)
 	local m = assert(opened.m)
 	local c = model.coverage(m)
+	-- (the tabs' words as the game has them: their keys are wider than the
+	-- side, and the row leaves its icons out then, spec 11.90)
+	local keepT, en = _, langStrings("en")
+	_ = function(k) return (k == "BHP_TAB_STOPS" or k == "BHP_TAB_LINES") and en[k] or k end
+	local okT, errT = pcall(function()
 	for _, tab in ipairs({ "stops", "lines" }) do
 		m.tab = tab
 		local tree = react.render(ui.Planner{ town = 42, opened = opened })
 		local rows = coverRowOf(tree)
 		eq(#rows, 1, tab .. ": one coverage row")
 		local parts = rows[1].params.layout.params.children
-		eq(#parts, 2)
+		-- (the third: the settings' gear, spec 11.90)
+		eq(#parts, 3); eq(parts[3].widget, "Button")
 		-- the coverage: icon and "n%", its tooltip the coverage's
 		eq(parts[1].params.meta.class, "bhp-value")
 		eq(parts[1].params.meta.tooltip, "BHP_TIP_COVER_PCT")
@@ -13623,8 +13665,8 @@ test("spec 11.14: both tabs show the coverage and the people over the tabs' row,
 		local k2 = parts[2].params.layout.params.children
 		eq(k2[1].params.path, "::/gui/entity_window/icons/symbol_person_multiple.tga")
 		eq(k2[2].params.text, present.thousands(c.people) .. "/" .. present.thousands(c.total))
-		-- shown only: nothing in it can be pressed
-		eq(#widgets(rows[1], "Button") + #widgets(rows[1], "ToggleButton"), 0)
+		-- the numbers are shown only: the gear alone can be pressed
+		eq(#widgets(rows[1], "Button") + #widgets(rows[1], "ToggleButton"), 1)
 		-- the number is in one place only: not in the stops tab's options
 		-- (11.14 (4)) and not in the row under the map (11.14 (1))
 		eq(#texts(tree, "BHP_COVERAGE"), 0)
@@ -13640,6 +13682,9 @@ test("spec 11.14: both tabs show the coverage and the people over the tabs' row,
 	end)
 	section.UNREADABLE.coverage = nil
 	if not okU then error(errU, 0) end
+	end)
+	_ = keepT
+	if not okT then error(errT, 0) end
 end)
 
 test("spec 11.14: the bars round the map and their strings carry no coverage, ja and en", function()
@@ -14821,7 +14866,7 @@ test("regression BHP-4: the map and the row under it on the left, the tabs on th
 		eq(kids[2].params.h, 1)
 		eq(kids[2].params.v, 0)
 		eq(#widgets(kids[2], "TabWidget"), 0)
-		eq(#widgets(kids[2], "Button") + #widgets(kids[2], "ToggleButton"), 0, "the coverage row is not pressable")
+		eq(#widgets(kids[2], "Button") + #widgets(kids[2], "ToggleButton"), 1, "the coverage row: only the settings' gear is pressable")
 		local rules = cssRules()
 		local win = rules["Window!bhp-window"]
 		local pad = rules["Window!bhp-window Window::Content"].padding
@@ -21172,7 +21217,7 @@ do
 		truthy(ok, tostring(err))
 	end)
 
-	test("spec 11.11: a bus group turned tram buys nothing on its lines; the buses left are counted, not sold", function()
+	test("spec 11.87 chain: the lines of a loop both ways turned to trams get as many trams as their buses, not the plan's number", function()
 		local m = tramTown()
 		local g = m.state.groups[1]
 		g.veh = 1
@@ -21182,16 +21227,26 @@ do
 		controls.setMode(m, 0, "tram")
 		eq(planMod.status(m.state, g), "changed")
 		local keepLay, keepTr = build.layTrack, _
-		build.layTrack = function(id, want, done) done(true, nil, 1) end
-		_ = function(k) return k == "BHP_OTHER_KIND" and k .. " n={n}" or k end
+		build.layTrack = function(id, want, done)
+			for _, e in ipairs(fakeStreets) do if e.id == id then e.track, e.tram = want, true end end
+			done(true, nil, 1)
+		end
 		buys = {}
-		model.build(m, build, function() end)
-		build.layTrack, _ = keepLay, keepTr
-		eq(#buys, 0, "switching the kind buys nothing (1 編成増やす buys)")
-		truthy(m.message:find("BHP_OTHER_KIND n=2", 1, true), m.message)
-		local sold = false
-		for _, c in ipairs(sent) do if c.kind == "sell" then sold = true end end
-		eq(sold, false)
+		local keepSell, sold = build.sellVehicle, {}
+		build.sellVehicle = function(v, done, line)
+			sold[#sold + 1] = v
+			for l, vs in pairs({ [9301] = lineVehicles[9301], [9302] = lineVehicles[9302] }) do
+				for i = #vs, 1, -1 do if vs[i] == v then table.remove(lineVehicles[l], i) end end
+			end
+			done(true)
+		end
+		eq(model.build(m, build, function() end), "asked", tostring(m.message))
+		eq(#buys, 0, "bought before the answer")
+		model.switchAnswer(m, "yes")
+		build.layTrack, _, build.sellVehicle = keepLay, keepTr, keepSell
+		eq(#buys, 2); eq(table.concat(sold, ","), "9311,9312")
+		truthy(not m.message:find("BHP_OTHER_KIND", 1, true), m.message)
+		eq(planMod.status(m.state, g), "built")
 	end)
 
 	test("run: a tram group without a tram depot is reported and the build goes on", function()
@@ -22082,6 +22137,141 @@ test("tram track: the way to the nearest depot is reserved with the lines, not d
 	truthy(not idSet(tg.extra)[4404])
 	fakeDepots = {}
 end)
+
+do
+-- What the real read.tramDepots gives for the depots of list ({ id, x, y,
+-- modes (names), inNodes, outNodes, edges (its construction's frozenEdges);
+-- unread: its component does not read; noPlace: where it is does not }).
+-- ask(real): another read than tramDepots; its answers all come back.
+local function readDepots(list, ask)
+	local real = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
+	local E, sc = api.type.enum, api.engine.system.streetConnectorSystem
+	local keep = { api.type.ComponentType, E.Carrier, E.TransportMode, api.engine.forEachEntityWithComponent,
+		api.engine.getComponent, sc.getConstructionEntityForDepot }
+	local MODE = { BUS = 2, TRUCK = 4, TRAM = 5, ELECTRIC_TRAM = 6 }
+	api.type.ComponentType = { VEHICLE_DEPOT = 1, CONSTRUCTION = 2, BASE_EDGE = 3, BOUNDING_VOLUME = 4 }
+	E.Carrier, E.TransportMode = { ROAD = 0, TRAM = 2 }, MODE
+	local depots, cons = {}, {}
+	for _, d in ipairs(list) do
+		local set = {}
+		for _, name in ipairs(d.modes) do set[MODE[name]] = true end
+		-- (userdata: a field it does not have throws)
+		depots[d.id] = setmetatable({}, { __index = function(_, k)
+			if k == "transportModes" then return set end
+			if d[k] == nil then error("no field " .. tostring(k)) end
+			return d[k]
+		end })
+		if d.unread then depots[d.id] = nil end
+		if not d.noPlace then cons[d.id + 100000] = d end
+	end
+	api.engine.forEachEntityWithComponent = function(fn) for _, d in ipairs(list) do fn(d.id) end end
+	sc.getConstructionEntityForDepot = function(e) return e + 100000 end
+	api.engine.getComponent = function(e, t)
+		if t == 1 then return depots[e] end
+		local d = cons[e]
+		if d and t == 2 then return { frozenNodes = {}, frozenEdges = d.edges or {} } end
+		if d and t == 4 then return { bbox = { min = { x = d.x - 5, y = d.y - 5 }, max = { x = d.x + 5, y = d.y + 5 } } } end
+		if t == 3 and e == 4405 then return { node0 = "Z", node1 = "X" } end
+		return nil
+	end
+	local ok, out, why, id = pcall(ask or real.tramDepots, ask and real or { x = 200, y = 0, radius = 500 })
+	api.type.ComponentType, E.Carrier, E.TransportMode, api.engine.forEachEntityWithComponent, api.engine.getComponent,
+		sc.getConstructionEntityForDepot = realUnpack(keep, 1, 6)
+	if not ok then error(out, 0) end
+	return out, why, id
+end
+
+test("spec 11.92 read: whether the town has a tram depot: one read.tramDepots lists, none (also a maintenance station, one too far, a bus depot), or not known", function()
+	local CIRCLE = { x = 200, y = 0, radius = 500 }
+	local function depot(o)
+		local d = { id = 7700, x = 300, y = -230, modes = { "TRAM" }, inNodes = { 1 }, outNodes = { 2 } }
+		for k, v in pairs(o or {}) do d[k] = v end
+		return d
+	end
+	local function has(list, shape) return readDepots(list, function(real) return real.townHasTramDepot(shape or CIRCLE) end) end
+	local MAINT = depot({ id = 7800, modes = { "BUS", "TRUCK", "TRAM", "ELECTRIC_TRAM" }, inNodes = {}, outNodes = {} })
+	local edge = 200 + 500 + readDepots({}, function(real) return real.DEPOT_EXTRA end)
+	for _, c in ipairs({ { "none", {}, false }, { "one", { depot() }, true }, { "electric", { depot({ modes = { "ELECTRIC_TRAM" } }) }, true },
+		{ "maintenance", { MAINT }, false }, { "both", { MAINT, depot() }, true }, { "bus", { depot({ modes = { "BUS" } }) }, false },
+		{ "at the edge", { depot({ x = edge, y = 0 }) }, true }, { "past it", { depot({ x = edge + 1, y = 0 }) }, false } }) do
+		local got, why = has(c[2])
+		eq(got, c[3], c[1]); eq(why, nil, c[1])
+		eq(#readDepots(c[2]) > 0, c[3], c[1] .. ": not as read.tramDepots")
+	end
+	-- the only one does not read: not "none"; with another found it is no matter
+	local unread, lost = depot({ id = 7801, unread = true }), depot({ id = 7802, noPlace = true })
+	for _, d in ipairs({ unread, lost }) do
+		local got, why, id = has({ d })
+		eq(got, nil); truthy(why); eq(id, d.id)
+		eq(has({ d, MAINT }), nil); eq(has({ d, depot() }), true); eq(has({ depot(), d }), true)
+	end
+	-- (a bus depot or a maintenance station somewhere unknown is none of it)
+	eq(has({ depot({ modes = { "BUS" }, noPlace = true }) }), false)
+	eq(has({ depot({ modes = {}, inNodes = {}, outNodes = {}, noPlace = true }) }), false)
+	-- nothing can be asked
+	local function nothing(change)
+		local got, why = readDepots({ depot() }, function(real)
+			change()
+			return real.townHasTramDepot(CIRCLE)
+		end)
+		eq(got, nil); eq(type(why), "string")
+	end
+	nothing(function() api.type.ComponentType = {} end)
+	nothing(function() api.type.enum.Carrier, api.type.enum.TransportMode = {}, {} end)
+	nothing(function() api.engine.forEachEntityWithComponent = function() error("not now") end end)
+	for _, s in ipairs({ false, {}, { radius = 500 } }) do
+		local got, why = readDepots({ depot() }, function(real) return real.townHasTramDepot(s) end)
+		eq(got, nil); eq(type(why), "string")
+	end
+end)
+
+-- Regression (BHP-140): base's road maintenance station is a VEHICLE_DEPOT
+-- with the trams' modes and no node a vehicle could leave by.
+test("BHP-140: a road maintenance station is no tram depot: a town with it alone starts with buses and lays no track to it; beside a real depot only that one counts", function()
+	local MAINT = { id = 7800, x = 300, y = -40, modes = { "BUS", "TRUCK", "TRAM", "ELECTRIC_TRAM" }, inNodes = {}, outNodes = {} }
+	local REAL = { id = 7700, x = 300, y = -230, modes = { "TRAM" }, inNodes = { 1 }, outNodes = { 2 }, edges = { 4405 } }
+	local m, g = tramOut()
+	local ok, err = pcall(function()
+		-- alone
+		fakeDepots = readDepots({ MAINT })
+		eq(#fakeDepots, 0, "taken for a tram depot")
+		model.refreshDepots(m)
+		eq(model.firstMode(m), "bus")
+		local tg = model.track(m).groups[g.id]
+		eq(tg.depot, nil, "track to it"); eq(tg.noDepot, true)
+		-- with the depot
+		fakeDepots = readDepots({ MAINT, REAL })
+		eq(#fakeDepots, 1); eq(fakeDepots[1].id, 7700)
+		model.refreshDepots(m)
+		eq(model.firstMode(m), "tram")
+		tg = model.track(m).groups[g.id]
+		eq(tg.depot.id, 7700); eq(table.concat(tg.depot.edges, ","), "4404")
+		-- one way only is a way
+		REAL.inNodes = {}
+		eq(#readDepots({ REAL }), 1)
+	end)
+	fakeDepots = {}
+	truthy(ok, err)
+end)
+
+test("BHP-140: a tram depot whose nodes do not read, or only one side of them, counts as before", function()
+	local function one(ins, outs)
+		return readDepots({ { id = 7801, x = 300, y = -40, modes = { "ELECTRIC_TRAM" }, inNodes = ins, outNodes = outs } })
+	end
+	eq(#one(nil, nil), 1); eq(#one({}, nil), 1); eq(#one(nil, {}), 1)
+	eq(#one(5, {}), 1, "no list")
+	eq(#one({}, {}), 0)
+	-- what is kept still starts the town with trams
+	local m = tramOut()
+	local ok, err = pcall(function()
+		fakeDepots = one(nil, nil)
+		model.refreshDepots(m)
+		eq(model.firstMode(m), "tram")
+	end)
+	fakeDepots = {}
+	truthy(ok, err)
+end)
+end
 
 test("tram track: an out-and-back turns back at both ends; a loop of either kind does not", function()
 	local m, g = tramOut()
@@ -27121,91 +27311,34 @@ do
 		eq(#groupOf(st, g.id).orange, 0, "Undo: none")
 	end)
 
-	test("spec 11.7: a group whose lines run vehicles can only have their kind; selling them frees it", function()
+	test("spec 11.87 press: with vehicles on its line neither kind is grey; mode and segpress change the plan, and the lines tab draws again when the mix changes", function()
 		freshBridge()
 		local ext = loadExt()
 		local m, g = scene()
 		local ui = require(P .. "ui.lua").get()
-		-- no vehicle: either
-		lineVehicles[901] = {}
-		model.refreshLive(m)
-		eq(model.modeLock(m, g), nil)
-		-- two buses on its line: bus only; tram refused, nothing changes
 		lineVehicles[901] = { 4801, 4802 }
 		model.refreshLive(m)
-		eq(model.modeLock(m, g), "bus")
-		local status = planMod.status(m.state, g)
-		local undo = #m.history.undo
-		eq(model.setMode(m, g.id, "tram"), false)
-		eq(model.setMode(m, g.id, "bus"), false, "already bus")
-		eq(#m.history.undo, undo, "no Undo step")
-		local rep = assert(call(ext, "mode", { group = g.id, mode = "tram" }))
-		eq(rep.changed, false)
-		eq(rep.locked, "bus")
-		eq(planMod.mode(g), "bus")
-		eq(planMod.status(m.state, g), status)
 		frames(newCtx(), 1)
 		local st = assert(call(ext, "state", {}))
-		eq(st.groups[1].modeLock, "bus")
-		eq(st.groups[2].modeLock, nil, "a group with no line")
-		-- the card: tram greyed with its tooltip, bus as it was
+		eq(st.groups[1].modeLock, nil); eq(#st.groups[1].blockedButtons, 0)
 		local tree = react.render(ui.Planner{ town = 43, opened = { serial = 901, m = m } })
 		local segs = find(tree, function(n) return n.widget == "ToggleButtonGroup" and n.params.meta
 			and tostring(n.params.meta.class):find("bhp-seg-mode", 1, true) end)
 		local b1 = segs[1].params.buttons
-		eq(b1[1].meta.enabled, nil)
-		eq(b1[1].meta.tooltip, "BHP_TIP_MODE_BUS")
-		-- BHP-61: enabled (the game shows a disabled one's tooltip not),
-		-- base's class disabled, its icon disabled; a press does nothing
-		eq(b1[2].meta.enabled, nil)
-		eq(b1[2].meta.class, "disabled")
-		eq(b1[2].content.params.meta.enabled, false, "the icon greyed")
-		-- every grey button: its name, then the reason on the next line
-		-- the grey トラム had no name)
-		eq(b1[2].meta.tooltip, "BHP_MODE_TRAM\nBHP_TIP_MODE_LOCKED")
-		eq(b1[1].meta.class, nil, "the pressable one has no class disabled")
-		local undoB = #m.history.undo
-		segs[1].params.onValueChange(2, 1)
-		eq(planMod.mode(g), "bus", "a press of the locked kind changed it")
-		eq(#m.history.undo, undoB)
-		eq(segs[1].params.selected, 1, "the group shows bus")
-		-- the e2e's state: the blocked buttons (as drawn: a frame writes the
-		-- window's snapshot)
-		clock = clock + 100
-		frames(newCtx(), 1)
-		local stB = assert(call(ext, "state", {}))
-		local bb = stB.groups[1].blockedButtons
-		eq(#bb, 1)
-		eq(bb[1].segment, "mode")
-		eq(bb[1].value, "tram")
-		eq(bb[1].tooltip, "BHP_MODE_TRAM\nBHP_TIP_MODE_LOCKED")
-		eq(bb[1].class, "disabled")
-		-- the e2e's segpress: the same handler as the click
+		eq(b1[1].meta.class, nil); eq(b1[2].meta.class, nil)
+		truthy(not tostring(b1[2].meta.tooltip):find("LOCKED", 1, true), b1[2].meta.tooltip)
+		eq(model.setMode(m, g.id, "bus"), false, "already bus")
 		local sp = assert(call(ext, "segpress", { group = g.id, segment = "mode", index = 2 }))
-		eq(sp.pressed, true)
-		eq(sp.blocked, true)
-		eq(sp.changed, false)
-		eq(sp.value, "bus")
-		eq(sp.selected, 1)
-		eq(planMod.mode(g), "bus")
-		local spErr = call(ext, "segpress", { group = g.id, segment = "kind", index = 9 })
-		eq(spErr, nil, "a button past the segment's")
-		-- the other group (no line): both
-		eq(segs[2].params.buttons[2].meta.enabled, nil)
-		-- sold: the next live read frees it
-		lineVehicles[901] = {}
-		local sig = model.refreshLive(m)
-		truthy(sig:find("0:0:nil", 1, true), sig)
-		eq(model.modeLock(m, g), nil)
-		eq(assert(call(ext, "mode", { group = g.id, mode = "tram" })).changed, true)
-		-- trams only: tram; a bus and a tram (rebuilt by an older version): either
-		lineVehicles[901] = { 4803 }
-		fakeTramVehicles[4803] = true
-		model.refreshLive(m)
-		eq(model.modeLock(m, g), "tram")
-		lineVehicles[901] = { 4803, 4804 }
-		model.refreshLive(m)
-		eq(model.modeLock(m, g), nil)
+		eq(sp.pressed, true); truthy(not sp.blocked); eq(sp.changed, true); eq(sp.value, "tram")
+		eq(planMod.mode(g), "tram")
+		local rep = assert(call(ext, "mode", { group = g.id, mode = "bus" }))
+		eq(rep.changed, true); eq(rep.locked, nil); eq(planMod.mode(g), "bus")
+		eq(call(ext, "segpress", { group = g.id, segment = "kind", index = 9 }), nil, "a button past the segment's")
+		-- a bus sold and a tram bought keep the count
+		local before = model.refreshLive(m)
+		lineVehicles[901], fakeTramVehicles[4803] = { 4801, 4803 }, true
+		local after = model.refreshLive(m)
+		truthy(before:find("0:2:0", 1, true), before); truthy(after:find("0:2:1", 1, true), after)
 		lineVehicles[901], fakeTramVehicles[4803] = nil, nil
 	end)
 
@@ -32230,7 +32363,7 @@ test("groups from the game: changed only by what the window changes; Undo back t
 		truthy(controls.setRoute(m, own.id, "mode", "bhp"))
 		truthy(model.join(m, "g300"))
 		own = OWN()
-		truthy(model.setKind(m, own.id, "loop1"))
+		eq(own.kind, "loop1", "by itself, with its third stop (spec 11.86)")
 		eq(planMod.status(m.state, OWN()), "changed")
 		eq(planMod.status(m.state, P2P()), "built", "the other groups are not touched")
 		own.veh = 0
@@ -40550,7 +40683,7 @@ end)
 		list = boxes()
 		eq(list[1].params.meta.enabled, nil)
 		eq(#list[1].params.items, 1)
-		eq(list[1].params.meta.tooltip, m.consists.bus.list[1].label)
+		eq(list[1].params.meta.tooltip, m.consists.bus.list[1].label .. "\nBHP_CONSIST_CURRENT_TIP")
 		eq(m.consists.bus.why, "quietest")
 		list[1].params.onValueChange(1)
 		eq(m.consists.bus.why, "quietest", "the one row is no choice")
@@ -40563,6 +40696,152 @@ end)
 		eq(#list[2].params.items, 1)
 		eq(list[1].params.meta.tooltip, "BHP_NO_BUS_CONSIST")
 		eq(list[2].params.meta.tooltip, "BHP_NO_TRAM_CONSIST")
+	end)
+
+	-- spec 11.93: which of the two rows is drawn as the current group's
+	-- ("bus", "tram", "none"), from the window; the state's answer has to say
+	-- the same. boxes: the two ComboBoxes' params by kind
+	local function drawnCurrent(m, serial)
+		local ui = require(P .. "ui.lua").get()
+		local tree = react.render(ui.Planner{ town = 42, opened = { serial = serial, m = m } })
+		local rows = find(tree, function(n) return n.widget == "Component" and n.params and type(n.params.meta) == "table"
+			and tostring(n.params.meta.class):find("bhp-consist-row", 1, true) end)
+		eq(#rows, 2)
+		local st = proto.state({ town = 42, name = "M", plan = m.state, ui = bridge.snapshot() }).consists
+		local on, boxes, plus = {}, {}, {}
+		for i, kind in ipairs({ "bus", "tram" }) do
+			local lit = tostring(rows[i].params.meta.class):find("bhp-consist-current", 1, true) ~= nil
+			if lit then on[#on + 1] = kind end
+			eq(st[kind].current, lit or nil, kind .. ": the state")
+			boxes[kind] = widgets(rows[i], "ComboBox")[1].params
+			plus[kind] = widgets(rows[i], "Button")[1].params
+			-- the icon in its place, lit or not
+			local place = find(rows[i], function(n) return n.params and type(n.params.meta) == "table"
+				and n.params.meta.class == "bhp-consist-icon" end)
+			eq(#place, 1, kind .. ": the icon's place"); eq(#widgets(place[1], "ImageView"), 1)
+		end
+		truthy(#on < 2, "both")
+		return on[1] or "none", boxes, plus
+	end
+	local TIP = "\nBHP_CONSIST_CURRENT_TIP"
+
+	test("spec 11.93: the consist list of the current group's kind is lit, by its plan and not its vehicles; another group, undo and redo move it, no group none", function()
+		reset()
+		local m, g = linedGroup("p2p", { 744 }, { [744] = { 641 } })
+		m.tab = "lines"
+		bridge.setPlanner({ token = {}, m = m, town = 42, refresh = function() end })
+		eq(drawnCurrent(m, 9713), "bus")
+		-- the plan to trams, its buses still running
+		truthy(controls.setMode(m, g.id, "tram"))
+		eq(planMod.status(m.state, g), "changed"); eq(drawnCurrent(m, 9713), "tram")
+		truthy(controls.undo(m)); eq(drawnCurrent(m, 9713), "bus")
+		truthy(controls.redo(m)); eq(drawnCurrent(m, 9713), "tram")
+		-- another group
+		local id = planMod.newGroupRecord(m.state, "p2p").id
+		m.state.current = id
+		eq(planMod.mode(planMod.group(m.state, id)), "bus"); eq(drawnCurrent(m, 9713), "bus")
+		m.state.current = g.id
+		eq(drawnCurrent(m, 9713), "tram")
+		m.state.current = nil
+		eq(drawnCurrent(m, 9713), "none")
+		m.state.current = 9999
+		eq(drawnCurrent(m, 9713), "none")
+	end)
+
+	test("spec 11.93: the lit list's tooltip has a second line, the other's is as it was; both open, choose and add as before, their classes the same lit or not", function()
+		reset()
+		withNewBus()
+		local m, g = linedGroup("p2p", { 744 }, { [744] = { 641 } })
+		m.tab = "lines"
+		bridge.setPlanner({ token = {}, m = m, town = 42, refresh = function() end })
+		local class = {}
+		for _, kind in ipairs({ "bus", "tram" }) do
+			planMod.setMode(m.state, g.id, kind)
+			local lit, boxes, plus = drawnCurrent(m, 9714)
+			eq(lit, kind)
+			for k, b in pairs(boxes) do
+				eq(b.meta.tooltip, model.chosen(m, k).label .. (k == kind and TIP or ""), k)
+				eq(b.meta.enabled, nil); eq(plus[k].meta.enabled, true, k .. ": +")
+				class[k] = class[k] or b.meta.class
+				eq(b.meta.class, class[k], k .. ": the class sizes it")
+			end
+			local i = m.consists.bus.list[1].key == m.consists.bus.chosen and 2 or 1
+			boxes.bus.onValueChange(i)
+			eq(m.consists.bus.chosen, m.consists.bus.list[i].key); eq(m.consists.bus.why, "user")
+			eq(planMod.mode(g), kind)
+		end
+	end)
+
+	test("spec 11.93: grey while busy, empty, or with none chosen: the same list is lit, the tooltip as before with no second line", function()
+		reset()
+		local m = linedGroup("p2p", { 744 }, { [744] = { 641 } })
+		m.tab = "lines"
+		bridge.setPlanner({ token = {}, m = m, town = 42, refresh = function() end })
+		local keep = model.editBlocked
+		model.editBlocked = function() return true end
+		local ok, err = pcall(function()
+			local lit, boxes = drawnCurrent(m, 9715)
+			eq(lit, "bus")
+			for _, b in pairs(boxes) do eq(b.meta.enabled, false); eq(b.meta.tooltip, "BHP_TIP_BUSY") end
+		end)
+		model.editBlocked = keep
+		if not ok then error(err, 0) end
+		local bus = m.consists.bus
+		m.consists.bus = { list = bus.list, chosen = nil, why = bus.why }
+		local lit, boxes = drawnCurrent(m, 9715)
+		eq(lit, "bus"); eq(boxes.bus.meta.tooltip, "BHP_NO_BUS_CONSIST")
+		m.consists.bus = { list = {}, why = "empty" }
+		lit, boxes = drawnCurrent(m, 9715)
+		eq(lit, "bus"); eq(boxes.bus.meta.enabled, false); eq(boxes.bus.meta.tooltip, "BHP_NO_BUS_CONSIST")
+	end)
+
+	test("spec 11.93: the look: the icon's place 22 lit or not, taken off the list's width (in the scroll too); lit, base's edge hover, kept with the mouse on it, base's own pressed, grey and open; the words in 13 languages", function()
+		local f = assert(loadfile(root .. "/content/gui/bus_hub_planner/bhp.css.lua"))
+		package.loaded["::/gui/main/stylesheetutil.lua"] = { makeAdder = function(r)
+			return function(sel, st) r[#r + 1] = { sel, st } end
+		end }
+		local env = setmetatable({}, { __index = _G })
+		setfenv(f, env)
+		f()
+		local css, at = {}, {}
+		for i, r in ipairs(env.data()) do css[r[1]], at[r[1]] = r[2], i end
+		local sec = require(P .. "section.lua")
+		local place = assert(css["R::Component!bhp-consist-icon"], "no place for the icon")
+		eq(place.size[1], 22); eq(place.size[2], 22); eq(place.backgroundColor1, nil)
+		local pic = css["R::Component!bhp-consist-icon ImageView"]
+		eq(pic.size[1], 18); eq(pic.margin[4], 2)
+		-- the row as wide as before: icon, 4, list, 4, "+"
+		eq(css["ComboBox!bhp-consist"].minSize[1], sec.TAB_INNER - 22 - 4 - sec.SMALL - 4)
+		eq(css["ComboBox!bhp-consist"].maxSize[1], sec.TAB_INNER - 22 - 4 - sec.SMALL - 4)
+		eq(css["ComboBox!bhp-consist-in"].minSize[1], sec.CARD - 22 - 4 - sec.SMALL - 4)
+		eq(css["ComboBox!bhp-consist-in"].maxSize[1], sec.CARD - 22 - 4 - sec.SMALL - 4)
+		local ROW = "R::Component!bhp-consist-row!bhp-consist-current "
+		local function same(c, want, what) for i = 1, 3 do truthy(math.abs(c[i] - want[i]) < 0.005, what) end end
+		local lit = css[ROW .. "R::Component!bhp-consist-icon"]
+		same(lit.backgroundColor1, { 0.294, 0.471, 0.651 }, "AccentMedium")
+		eq(lit.size, nil); eq(lit.minSize, nil); eq(lit.margin, nil); eq(lit.padding, nil)
+		local B = "ComboBox::Button"
+		local order = { ROW .. B, ROW .. B .. ":hover", ROW .. B .. ":active", ROW .. "ComboBox:disabled " .. B,
+			ROW .. B .. "!above", ROW .. B .. "!below" }
+		for i, sel in ipairs(order) do
+			local r = assert(css[sel], sel)
+			-- the edge's colour alone: no width, ground or size
+			for k in pairs(r) do eq(k, "borderColor", sel) end
+			if i > 1 then truthy(at[sel] > at[order[i - 1]], sel .. ": before") end
+			if i <= 2 then same(r.borderColor, { 0x77 / 255, 0xa8 / 255, 0xd9 / 255 }, sel) end
+		end
+		eq(css[order[3]].borderColor[4], 0); eq(css[order[5]].borderColor[4], 0); eq(css[order[6]].borderColor[4], 0)
+		same(css[order[4]].borderColor, { 0.502, 0.502, 0.502 }, "grey")
+		local n, seen = 0, {}
+		for lang, strs in pairs(testJson.read(root .. "/strings.json")) do
+			local v = strs.BHP_CONSIST_CURRENT_TIP
+			truthy(type(v) == "string" and v ~= "" and not v:find("\n", 1, true), lang)
+			truthy(not seen[v], lang .. ": another language's"); seen[v] = true
+			n = n + 1
+		end
+		eq(n, 13)
+		eq(langStrings("ja").BHP_CONSIST_CURRENT_TIP, "選択中のグループで購入する編成です。")
+		eq(langStrings("en").BHP_CONSIST_CURRENT_TIP, "The selected group buys this consist.")
 	end)
 
 	-- The texts the bus, the tram and the hub box show after each draw of
@@ -46795,6 +47074,11 @@ test("fix 5-1: an open stop list's least height: the foot under the list when it
 		local boxes = find(tree, function(n) return n.widget == "ComboBox" and n.params and type(n.params.meta) == "table"
 			and tostring(n.params.meta.class):find("bhp-consist-in", 1, true) ~= nil end)
 		eq(#boxes, 2)
+		-- (the current group's kind lit here too, the boxes' classes alike)
+		eq(boxes[1].params.meta.class, boxes[2].params.meta.class)
+		local lit = find(tree, function(n) return n.widget == "Component" and n.params and type(n.params.meta) == "table"
+			and tostring(n.params.meta.class):find("bhp-consist-current", 1, true) ~= nil end)
+		eq(#lit, 1); eq(widgets(lit[1], "ComboBox")[1], boxes[model.currentKind(m) == "tram" and 2 or 1])
 		-- the e2e's state
 		local st = proto.state({ town = 42, name = "M", plan = m.state, ui = { open = true, sideScroll = m.sideScrollDrawn } })
 		eq(st.sideScroll.whole, true)
@@ -52485,6 +52769,8 @@ test("BHP-115: a stop joined to a built line of BHP's own ways: its place by BHP
 		planMod.stop(m.state, "n3").group = nil
 		g.builtOrder = { "n1", "n2" }
 		g.built = planMod.signature(m.state, g)
+		-- (the player's kind: a third stop leaves it out-and-back, spec 11.86)
+		g.kindAuto = nil
 		g.route = { mode = "bhp", turn = 2, homes = 2, hub = 2 }
 		planMod.markRouteBuilt(g)
 		return m, g, terms, byEntity
@@ -55252,7 +55538,9 @@ test("BHP-126 kept ways: a カスタム group opened again on the same streets a
 		-- searched again by hand: the same as the kept
 		model.forgetWays()
 		local m3 = open()
-		eq(ctl.n, first + 1, "searched with nothing kept")
+		-- (the first open's again: a new loop one way is searched both ways
+		-- round, spec 11.94)
+		eq(first, 2); eq(ctl.n, first * 2, "searched with nothing kept")
 		eq(keptDrawn(m3, m3.state.groups[1]), drawn, "the search again draws the same")
 		-- (the open's search of the ways, its steps)
 		truthy(type(m3.openWaysTimes) == "table" and m3.openWaysTimes.steps ~= nil, "the ways' steps")
@@ -55450,7 +55738,8 @@ test("BHP-126 kept ways: another town's plan does not take this town's ways, and
 		open(47)
 		eq(ctl.n, n, "town 47 opened again unchanged: kept as the last opened, not dropped")
 		open(48)
-		eq(ctl.n, n + 1, "town 48, opened before it, dropped past four towns: searched again")
+		-- (both ways round, spec 11.94)
+		eq(ctl.n, n + 2, "town 48, opened before it, dropped past four towns: searched again")
 		-- (48 dropped 49: kept are 50, 51, 47, 48, the first opened first)
 		-- one more town drops 50, the first of them
 		st.town = 52
@@ -55460,7 +55749,7 @@ test("BHP-126 kept ways: another town's plan does not take this town's ways, and
 		open(51)
 		eq(ctl.n, n, "town 51 kept")
 		open(50)
-		eq(ctl.n, n + 1, "town 50 dropped")
+		eq(ctl.n, n + 2, "town 50 dropped")
 	end)
 end)
 
@@ -58470,6 +58759,46 @@ do
 		end)
 	end)
 
+	test("spec 11.90 turn: a Standard tram group whose legs the other direction leaves without track goes to Custom as after an edit; one whose order does not change stays", function()
+		local settings = require(P .. "settings.lua")
+		for _, own in ipairs({ true, false }) do
+			settings._reset()
+			local w = autoWorld({ g1 = { "n1", "n3", "n2" } })
+			local m = w.m
+			local id = w.g.id
+			local function G() return planMod.group(m.state, id) end
+			local ok, err = pcall(w.run, function()
+				autoAsk(m)
+				if own then
+					-- (off the one line they are on: that keeps its order)
+					local h = model.groupHub(m, G())
+					for i, st in ipairs(planMod.groupStops(m.state, id)) do
+						local d = ({ { 0, 300 }, { 300, 300 }, { 300, 0 } })[i]
+						st.x, st.y = h.x + d[1], h.y + d[2]
+					end
+					truthy(model.autoOrder(m, id))
+					autoAsk(m)
+					eq(model.applyAutoCustom(m), false)
+					eq(planMod.status(m.state, G()), "changed")
+				end
+				eq(model.vanillaBlocked(m, G()), nil)
+				eq(planMod.routeUsed(G()).mode, "vanilla")
+				local was = table.concat(model.orderIds(m, G()), ",")
+				-- no track for any leg from here on
+				w.deny = function() return true end
+				eq(model.setSetting(m, "turn", "ccw"), true)
+				eq(table.concat(model.orderIds(m, G()), ",") ~= was, own, "the order")
+				eq(G().autoCustom, own or nil); eq(G().autoCustomBy, own and "setting" or nil)
+				model.prepareWays(m)
+				eq(model.applyAutoCustom(m) == true, own)
+				eq(planMod.routeUsed(G()).mode, own and "bhp" or "vanilla")
+				w.deny = nil
+			end)
+			settings._reset()
+			if not ok then error(err, 0) end
+		end
+	end)
+
 	-- the stop goes into the line's middle (BHP-115),
 	-- so the legs to judge are the two beside it there
 	local function insertWorld()
@@ -58745,9 +59074,12 @@ do
 				autoDeny(w, c[4], c[5])
 				trace.reset()
 				truthy(c[3](m, g), c[1])
+				-- (an automatic loop one way: judged once its way round is
+				-- searched, spec 11.94)
+				eq(g.autoCustom, c[1] ~= "reorder" and true or nil, c[1] .. ": marked")
+				model.prepareWays(m)
 				eq(g.autoCustom, true, c[1] .. ": marked")
 				eq(g.autoCustomBy, c[1])
-				model.prepareWays(m)
 				truthy(model.applyAutoCustom(m), c[1])
 				eq(planMod.routeUsed(g).mode, "bhp", c[1])
 				truthy(noteKeys(m, g):find("BHP_ROUTE_AUTO_CUSTOM", 1, true), c[1] .. ": " .. noteKeys(m, g))
@@ -59547,7 +59879,10 @@ do
 				game = plan()
 				undo = S.gameLine(w, 9901, function() return game end)
 				S.again(w)
-				for i, lg in ipairs(w.legs()) do eq(lg.source, "bhp", "as made, leg " .. i) end
+				for i, lg in ipairs(w.legs()) do
+					-- (C <-> B: 15 has no track yet, so the game finds no way)
+					eq(lg.source, (i == 2 or i == 3) and "bhp" or "line", "as made, leg " .. i)
+				end
 				-- B to its other side; the game's TRAM way of no leg reads
 				local sd = tramtown.sides(w.platforms[E[3]])
 				local other = (sd[1].entity == game[3].node.entity and sd[1].index == game[3].node.index) and sd[2] or sd[1]
@@ -59562,7 +59897,8 @@ do
 				eq(legs[2].arrive.station, 1)
 				eq(ids(legs[2].newTrack), "15")
 				truthy(legs[2].planArrive ~= legs[2].arrive.node, "the plan's platform kept apart")
-				eq(legs[1].source, "bhp", "a leg on the plan's platforms stays")
+				eq(legs[1].source, "lineBhp", "on the plan's platforms, every street with track: no red")
+				eq(legs[1].planArrive, nil)
 				local e = trace.read({ kind = "ways.line" }).entries
 				eq(#e, 1); eq(table.concat(e[1].data.lineBhp, ","), "2,3")
 				-- the game tells noPath on C -> B: that leg cut, 15 red
@@ -60568,6 +60904,1185 @@ do
 				eq(m.trackRun.failedBy[key(2, 3)], "b"); eq(#m.trackRun.failed, 0)
 			end)
 		end
+
+		-- spec 11.89 (BHP-139): a built, unchanged Custom group's map line is
+		-- the way the game's line runs; a better way by the settings now is
+		-- told and made by 路線を作る, on the platforms the line has
+		;(function()
+			local R = {}
+			local lanesMod = require(P .. "lanes.lua")
+			local routeMod = require(P .. "route.lua")
+			-- an out-and-back A (on 10), B (on 14) of twoWays' town (from 2 to 3 by 11,
+			-- the shorter, or by 12 and 13); o.mode "bus" (nil: a marked tram
+			-- group); every stop placed both sides
+			function R.scene(o)
+				o = o or {}
+				-- (90: the middle of 15, for the test that cuts it in two)
+				local t = { kind = "p2p", pen = {}, nodes = { [1] = { 0, 0 }, [2] = { 100, 0 }, [3] = { 300, 0 }, [9] = { 700, 0 },
+					[4] = { 800, 0 }, [5] = { 870, 0 }, [7] = { 200, 200 }, [8] = { 200, 100 }, [90] = { 500, 0 } }, stops = { { "A", 10 }, { "B", 14 } } }
+				for k, v in pairs(o) do if k ~= "mode" and k ~= "last" then t[k] = v end end
+				local w = twoWays(t, o.last or "both")
+				local m, g = w.m, w.g
+				if o.mode == "bus" then
+					g.mode = nil
+					truthy(controls.setRoute(m, g.id, "mode", "bhp"))
+					m.history = planMod.history()
+				end
+				w.mode = o.mode == "bus" and "BUS" or "TRAM"
+				m.snap.streets = w.streets
+				model.indexStreets(m)
+				w.real = {}
+				return w
+			end
+			-- the waypoint on the lane of street id its vehicles run node0 ->
+			-- node1 (back: the other way), as read.lineStops has it
+			function R.wp(w, id, back)
+				local s = nil
+				for _, d in ipairs(w.defs) do if d.id == id then s = d end end
+				for _, ent in ipairs(w.r.entities) do
+					if ent.entity == id then
+						for _, l in ipairs(ent.lanes) do
+							if l.fromE == (back and s.node1 or s.node0) and l.toE == (back and s.node0 or s.node1) and l[w.mode:lower()] then
+								return { entity = id, index = l.index, param = 0.5, from = l.fromE, fromI = l.fromI, to = l.toE,
+									toI = l.toI, node0 = s.node0, node1 = s.node1 }
+							end
+						end
+					end
+				end
+				error("no lane on " .. tostring(id))
+			end
+			-- fn with the game's lines w.real[line] = { { group, station, wps } }
+			function R.run(w, fn)
+				local keep = { fakeRead.lineStops, fakeRead.lineTerminals }
+				local function stops(l, text)
+					local list = w.real[l]
+					if list == nil then return nil end
+					local out = {}
+					for i, st in ipairs(list) do
+						local wps = {}
+						for j, x in ipairs(st.wps or {}) do wps[j] = text and (x.entity .. ":" .. x.index) or x end
+						out[i] = { group = st.group, station = st.station, terminal = st.terminal or 0, alternatives = {}, wps = wps,
+							waypoints = #wps }
+					end
+					return out
+				end
+				fakeRead.lineStops = function(l) return stops(l) end
+				fakeRead.lineTerminals = function(l) return stops(l, true) end
+				w.lineNodes = function(l)
+					local list = stops(l)
+					if list == nil then return nil end
+					local out = {}
+					for i, st in ipairs(list) do out[i] = { tramtown.sides(w.platforms[st.group])[st.station + 1] or nil } end
+					return out
+				end
+				local ok, err = pcall(w.run, fn)
+				fakeRead.lineStops, fakeRead.lineTerminals, w.lineNodes = keep[1], keep[2], nil
+				fakeWarnings = {}
+				if not ok then error(err, 0) end
+			end
+			-- the station (0 or 1) of the platform text ("entity:index") of group e
+			function R.station(w, e, text)
+				for i, n in ipairs(tramtown.sides(w.platforms[e])) do
+					if n and n.entity .. ":" .. n.index == text then return i - 1 end
+				end
+				error("no platform " .. tostring(text))
+			end
+			-- the group built by its lines as they were planned (the platforms
+			-- of its plan, no waypoints)
+			function R.built(w, lines)
+				local m, g = w.m, w.g
+				model.prepareWays(m)
+				lines = lines or (g.kind == "loop" and { 9901, 9902 } or { 9901 })
+				local hub = model.groupHub(m, g)
+				for k, line in ipairs(lines) do
+					local seq = routeMod.lineStops(g.kind, hub, model.orders(m, g)[k], g.noHub)
+					local list = {}
+					for i, lg in ipairs((w.legs(k))) do
+						list[i] = { group = seq[i].entity, station = R.station(w, seq[i].entity, lg.depart.node) }
+					end
+					w.real[line] = list
+				end
+				w.built(w.mode == "TRAM", lines)
+				R.again(w)
+			end
+			function R.again(w)
+				model.prepareWays(w.m)
+				return model.routeUpdate(w.m, w.g)
+			end
+			-- (told: the update, else the test fails by its reason)
+			function R.told(w, name)
+				local up, same = R.again(w)
+				truthy(up, (name or "") .. " not told: " .. tostring(same and same.why))
+				return up
+			end
+			-- the streets read again after w.defs changed (change(def) of each)
+			function R.streets(w, change)
+				for _, d in ipairs(w.defs) do change(d) end
+				w.make()
+				model.reloadStreets(w.m, "test")
+			end
+			function R.edges(w, k)
+				local out = {}
+				for i, lg in ipairs((w.legs(k))) do out[i] = ids(lg.edges) end
+				return table.concat(out, " ")
+			end
+			-- line's stops as the build wrote them (b.lines), for w.real
+			function R.from(w, b, line)
+				local out = {}
+				for i, st in ipairs(b.lines[line].stops) do
+					local wps = {}
+					for j, x in ipairs(st.waypoints or {}) do
+						local id = x.edgePos.edgeId
+						for _, ent in ipairs(w.r.entities) do
+							if ent.entity == id.entity then
+								for _, l in ipairs(ent.lanes) do
+									if l.index == id.index then
+										wps[j] = { entity = id.entity, index = id.index, param = x.edgePos.param, from = l.fromE, fromI = l.fromI,
+											to = l.toE, toI = l.toI }
+									end
+								end
+							end
+						end
+						assert(wps[j], "a waypoint on no lane")
+					end
+					out[i] = { group = st.stationGroup, station = st.station, terminal = st.terminal, wps = wps }
+				end
+				w.real[line] = out
+				return out
+			end
+			local MODES = { "bus", "tram" }
+
+			test("spec 11.89 drawn: a built, unchanged Custom group (bus, tram; a loop both ways' two lines; with and without a waypoint) is drawn as the game's line runs, its round's length of the same way; not built, changed or 標準 as before; a setting changed draws the way worked out, back again the game's", function()
+				for _, mode in ipairs(MODES) do
+					for _, kind in ipairs({ "loop1", "loop" }) do
+						local w = R.scene({ mode = mode, kind = kind, stops = { { "A", 10 }, { "B", 14 }, { "C", 15 } } })
+						local m, g = w.m, w.g
+						local name = mode .. " " .. kind
+						R.run(w, function()
+							model.prepareWays(m)
+							for i, lg in ipairs((w.legs())) do eq(lg.source, "bhp", name .. ": not built, leg " .. i) end
+							R.built(w)
+							local n = kind == "loop" and 2 or 1
+							for k = 1, n do
+								for i, lg in ipairs((w.legs(k))) do
+									eq(lg.source, "line", name .. " line " .. k .. " leg " .. i)
+									eq(lg.lineWaypoints, 0)
+								end
+							end
+							local plan = R.edges(w)
+							truthy(plan:find("11", 1, true) and not plan:find("12", 1, true), name .. ": " .. plan)
+							local short = model.routeInfo(m, g).lengths[1]
+							-- the game finds 11 dear: the line runs by 12 and 13
+							w.pen[11] = 9
+							R.streets(w, function() end)
+							R.again(w)
+							for k = 1, n do
+								local e = R.edges(w, k)
+								truthy(e:find("12", 1, true) and not e:find("11", 1, true), name .. " line " .. k .. ": " .. e)
+							end
+							local info = model.routeInfo(m, g)
+							truthy(info.lengths[1] > short, name .. ": the length of the way it runs")
+							eq(model.lineRound(m, g, 1).metres, info.lengths[1])
+							for i, d in ipairs(info.draw) do eq(d.source, "line", name .. " drawn " .. i) end
+							eq(planMod.status(m.state, g), "built")
+							-- a setting changed: the way worked out; back: the game's
+							truthy(controls.setRoute(m, g.id, "turn", 3))
+							eq(planMod.status(m.state, g), "changed")
+							eq(R.again(w), nil, "changed: no notice")
+							for i, lg in ipairs((w.legs())) do eq(lg.source, "bhp", name .. ": changed, leg " .. i) end
+							truthy(R.edges(w):find("11", 1, true))
+							truthy(controls.setRoute(m, g.id, "turn", 2))
+							eq(planMod.status(m.state, g), "built")
+							R.again(w)
+							for _, lg in ipairs((w.legs())) do eq(lg.source, "line", name .. ": back") end
+							-- through a waypoint: the shorter way for the game, the
+							-- line round by 12
+							w.pen[11] = nil
+							w.real[g.lines[1]][1].wps = { R.wp(w, 12) }
+							R.streets(w, function() end)
+							R.again(w)
+							eq(w.legs()[1].lineWaypoints, 1)
+							truthy(ids(w.legs()[1].edges):find("12", 1, true), name .. ": through the waypoint")
+							if n == 2 then falsy(R.edges(w, 2):find("12", 1, true), "the second line has none") end
+						end)
+					end
+					-- 標準: the game's own search, no notice
+					local w = R.scene({ mode = mode })
+					R.run(w, function()
+						R.built(w)
+						truthy(controls.setRoute(w.m, w.g.id, "mode", "vanilla"))
+						w.built(false)
+						eq(R.again(w), nil)
+						for _, lg in ipairs((w.legs())) do eq(lg.source, "vanilla") end
+						local _, same = model.routeUpdate(w.m, w.g)
+						eq(same, nil, "nothing told of a 標準 group")
+					end)
+				end
+			end)
+
+			test("spec 11.89 drawn: a tram line whose track is cut, on the platforms of its plan: that leg BHP's way as before, its streets without track red and in the next build; a bus leg whose game way does not read: the way worked out, unread", function()
+				local w = R.scene()
+				local m, g = w.m, w.g
+				R.run(w, function()
+					R.built(w)
+					R.streets(w, function(d) if d.id == 15 then d.tram = nil end end)
+					S.tell(w, 9901, nil)
+					R.again(w)
+					fakeWarnings[9901] = { legs = { { stop = 1, kind = "noPath", problem = "noPath" } }, problemLegs = {},
+						stops = { { name = "A", group = w.real[9901][1].group }, { name = "B", group = w.real[9901][2].group } } }
+					model.refreshLive(m)
+					local legs = w.legs()
+					eq(legs[1].source, "bhp"); eq(ids(legs[1].newTrack), "15"); eq(legs[1].bhpMiss, nil)
+					local cut = assert(model.trackCut(m, g))
+					eq(cut.legs[1].i, 1); eq(ids(cut.legs[1].streets), "15"); eq(cut.inBuild, true)
+					local up, same = model.routeUpdate(m, g)
+					eq(up, nil); eq(same.why, "cut")
+					local new, rebuild, relay, updates = model.buildCounts(m)
+					eq(new, 0); eq(rebuild, 1); eq(relay[g.id], true); eq(updates[g.id], nil, "the cut group is not in both")
+					eq(#trace.read({ kind = "ways.line", n = 50 }).entries, 0, "no platform moved")
+				end)
+				w = R.scene({ mode = "bus" })
+				R.run(w, function()
+					R.built(w)
+					w.deny = function(from) return from[1].entity == 10 end
+					R.streets(w, function() end)
+					local up, same = R.again(w)
+					local legs = w.legs()
+					eq(legs[1].source, "bhp"); eq(legs[2].source, "line"); eq(up, nil)
+					eq(same.why, "unread"); eq(same.legs[1].k, 1); eq(same.legs[1].i, 1); truthy(same.legs[1].why)
+				end)
+			end)
+
+			test("spec 11.89 cost: the lanes of a way the search found, counted, cost what the search said (corners, homes, the hub's loop, streets without track, the top speed); a lane not in the graph or not joined: nil and why; nil, empty, junk", function()
+				-- one way of w's graph with the costs of opts, counted
+				local function check(G, c, from, to, name, part)
+					local res = assert(lanesMod.search(G, c, from, to), name)
+					local steps = {}
+					for i, l in ipairs(res.lanes) do steps[i] = { entity = l.entity, index = l.index, dir = true } end
+					local got, why = lanesMod.over(G, c, steps, res.from)
+					truthy(got, name .. ": " .. tostring(why))
+					near(got.cost.total, res.cost.total, 1e-9)
+					for k, v in pairs(res.cost) do near(got.cost[k], v, 1e-9) end
+					if part then truthy(got.cost[part] > 0, name .. ": no " .. part .. " in it") end
+					eq(got.to, res.to); eq(got.from, res.from); eq(#got.edges, #res.edges)
+					return got, steps, res
+				end
+				local w = R.scene({ mode = "tram" })
+				local m = w.m
+				R.run(w, function()
+					R.streets(w, function(d) if d.id == 15 then d.tram = nil end end)
+					model.prepareWays(m)
+					local G = model.tramGraph(m)
+					local a, b = w.platforms[w.m.state.stops[1].entity].fwd, w.platforms[w.m.state.stops[2].entity].fwd
+					local route = { mode = "bhp", turn = 3, homes = 3, hub = 3, track = 3 }
+					local homes = { [11] = 400, [12] = 400, [15] = 400 }
+					local plain = check(G, lanesMod.costs(G, { route = { mode = "bhp", turn = 0, homes = 0, hub = 0, track = 0 } }), a, b, "plain")
+					check(G, lanesMod.costs(G, { route = route }), a, b, "corners", "turn")
+					check(G, lanesMod.costs(G, { route = route, homes = homes }), a, b, "homes", "homes")
+					check(G, lanesMod.costs(G, { route = route }), a, b, "track", "track")
+					local slow, steps = check(G, lanesMod.costs(G, { route = route, maxSpeed = 5 }), a, b, "speed")
+					truthy(slow.cost.time > plain.cost.time)
+					-- what cannot be counted
+					local c = lanesMod.costs(G, { route = route })
+					local function bad(list, want)
+						local got, why, at = lanesMod.over(G, c, list, a)
+						eq(got, nil); eq(why, want)
+						return at
+					end
+					local cut = { steps[1], { entity = 99999, index = 0 }, steps[3] }
+					eq(bad(cut, "notInGraph"), 2)
+					eq(bad({ steps[1], steps[3] }, "notJoined"), 2)
+					eq(lanesMod.over(G, c, {}, a).cost.total, 0, "no lane: nothing")
+					for _, x in ipairs({ { nil, c, steps }, { G, nil, steps }, { G, c, nil }, { G, c, newproxy(false) }, { {}, {}, steps },
+							{ G, c, { false } } }) do
+						local got, why = lanesMod.over(x[1], x[2], x[3], a)
+						eq(got, nil); truthy(why)
+					end
+					-- a lane left out of the search (no total)
+					local i = lanesMod.over(G, c, steps, a).lanes[2].edge
+					c.total[i] = nil
+					eq(bad(steps, "notInGraph"), 2)
+				end)
+				-- a terminal hub's loop (lanes.hubCosts): W3 once each entry
+				local G = lanesMod.build({ entities = { { entity = 1, kind = "street", lanes = {
+					{ index = 0, fromE = 1, fromI = 0, toE = 1, toI = 1, length = 10, speed = 10, curve = 10, bus = true, road = true },
+					{ index = 1, fromE = 1, fromI = 1, toE = 1, toI = 2, length = 10, speed = 10, curve = 10, bus = true, road = true } } } } })
+				local c = lanesMod.costs(G, { route = { mode = "bhp", hub = 3 } })
+				local entry = nil
+				for i, e in ipairs(G.edges) do if e.index == 1 then entry = i end end
+				c = lanesMod.hubCosts(c, { kind = "terminal", entry = { [entry] = true } }, { route = { mode = "bhp", hub = 3 } })
+				check(G, c, lanesMod.nodeKey(1, 0), lanesMod.nodeKey(1, 2), "hub", "hub")
+			end)
+
+			test("spec 11.89 differ: the same way: none; a nearer way: told; the same cost or dearer: none; the street cut in two on the same way: none; another platform by hand: none without a nearer way, told with one; a nearer way only from another platform: none; another consist chosen: the same", function()
+				for _, mode in ipairs(MODES) do
+					local w = R.scene({ mode = mode })
+					local m, g = w.m, w.g
+					R.run(w, function()
+						R.built(w)
+						local up, same = model.routeUpdate(m, g)
+						eq(up, nil, mode); eq(same.why, "same")
+						-- a nearer way than the line's: it runs by 12 (a waypoint)
+						w.real[9901][1].wps = { R.wp(w, 12) }
+						up = R.again(w)
+						truthy(up, mode .. ": told")
+						local l = up.lines[1]
+						eq(#up.lines, 1); eq(l.k, 1); eq(l.line, 9901); eq(ids(l.legs), "1")
+						truthy(l.cost.calc < l.cost.now); truthy(l.length.calc < l.length.now); eq(l.newTrack, 0)
+						near(l.length.now, model.routeInfo(m, g).lengths[1], 1e-6)
+						-- the vehicles' speed counts, not the consist chosen
+						local before = l.cost.now
+						lineVehicles[9901] = { 7001 }
+						fakeVehicleModels[7001] = { 4001 }
+						fakeModelInfo[4001] = { id = 4001, name = "Slow", capacity = 10, topSpeed = 4 }
+						model.refreshLive(m)
+						up = R.again(w)
+						truthy(up.lines[1].cost.now > before * 1.5, mode .. ": the line's own slow vehicle")
+						local at, asked = up.lines[1].cost.now, #w.calls
+						local kind = mode == "bus" and "bus" or "tram"
+						m.consists = { [kind] = { list = { { key = "x", topSpeed = 2 } }, chosen = "x" } }
+						up = R.again(w)
+						eq(up.lines[1].cost.now, at, mode .. ": another consist chosen")
+						eq(#w.calls, asked, "and nothing asked of the game again")
+						lineVehicles[9901], fakeModelInfo[4001], m.consists = nil, nil, nil
+						model.refreshLive(m)
+						up = R.again(w)
+						-- dearer or the same cost: none
+						local keepOver = lanesMod.over
+						for _, c in ipairs({ { 1.0009, "tie" }, { 1, "tie" }, { 0.9, "worse" }, { 1.1 } }) do
+							local n = 0
+							lanesMod.over = function(...)
+								local r = keepOver(...)
+								n = n + 1
+								r.cost.total = n == 1 and up.lines[1].cost.calc * c[1] or 0
+								return r
+							end
+							m.routeCmp = nil
+							local okO, u, s = pcall(R.again, w)
+							lanesMod.over = keepOver
+							truthy(okO, tostring(u))
+							if c[2] then
+								eq(u, nil, mode .. " " .. c[2]); eq(s.why, c[2])
+							else
+								truthy(u, mode .. ": dearer than the way worked out")
+							end
+						end
+						m.routeCmp = nil
+						R.told(w)
+						-- a street cut in two: the same way under other ids
+						w.real[9901][1].wps = nil
+						for i, d in ipairs(w.defs) do if d.id == 15 then table.remove(w.defs, i) break end end
+						table.insert(w.defs, { id = 151, node0 = 3, node1 = 90, tram = "both" })
+						table.insert(w.defs, { id = 152, node0 = 90, node1 = 9, tram = "both" })
+						R.streets(w, function() end)
+						up, same = R.again(w)
+						eq(up, nil, mode .. ": cut in two"); eq(same.why, "same")
+						truthy(R.edges(w):find("151,152", 1, true))
+					end)
+					-- another platform by hand
+					w = R.scene({ mode = mode })
+					m, g = w.m, w.g
+					R.run(w, function()
+						R.built(w)
+						w.real[9901][2].station = 1 - w.real[9901][2].station
+						local up, same = R.again(w)
+						eq(up, nil, mode .. ": another platform, nothing nearer between these"); eq(same.why, "same")
+						for _, lg in ipairs((w.legs())) do eq(lg.source, "line") end
+						w.real[9901][1].wps = { R.wp(w, 12) }
+						R.told(w, mode .. ": a nearer way between the platforms of now")
+					end)
+				end
+			end)
+
+			test("spec 11.89 differ: the line's stops not the plan's, a platform's node not read, a lane the graph has not: none, and why; no guess", function()
+				for _, mode in ipairs(MODES) do
+					local w = R.scene({ mode = mode })
+					local m, g = w.m, w.g
+					R.run(w, function()
+						R.built(w)
+						w.real[9901][1].wps = { R.wp(w, 12) }
+						R.told(w)
+						local keepNodes = w.lineNodes
+						for _, c in ipairs({ { "notSame", function() table.insert(w.real[9901], w.real[9901][1]) end, function() table.remove(w.real[9901]) end },
+								{ "noNode", function() w.lineNodes = function(l) local n = keepNodes(l) n[2] = {} return n end end,
+									function() w.lineNodes = keepNodes end } }) do
+							c[2]()
+							m.vlines = {}
+							m.routes = {}
+							local up, same = R.again(w)
+							eq(up, nil, c[1]); eq(same.why, "unread"); eq(same.legs[1].why, c[1])
+							for _, lg in ipairs((w.legs())) do eq(lg.source, "bhp", c[1] .. ": as before") end
+							c[3]()
+						end
+						m.vlines, m.routes = {}, {}
+						R.told(w)
+						-- a step the lanes read have not
+						local keepFind = fakeRead.findPath
+						fakeRead.findPath = function(...)
+							local r = keepFind(...)
+							if type(r) == "table" then table.insert(r.steps, 2, { entity = 5555, index = 3, dir = true }) end
+							return r
+						end
+						R.streets(w, function() end)
+						local up, same = R.again(w)
+						fakeRead.findPath = keepFind
+						eq(up, nil); eq(same.why, "unread"); eq(same.legs[1].why, "notInGraph")
+					end)
+				end
+				eq(model.routeUpdate(nil, nil), nil); eq(model.routeUpdate({}, {}), nil); eq(model.routeUpdate(newproxy(false), {}), nil)
+			end)
+
+			test("spec 11.89 differ: the game's search is not asked again while the line's stops, platforms, waypoints and the streets are the same; asked again when one changes", function()
+				local w = R.scene({ mode = "bus" })
+				local m, g = w.m, w.g
+				R.run(w, function()
+					R.built(w)
+					local n = #w.calls
+					truthy(n > 0)
+					R.again(w)
+					eq(#w.calls, n)
+					truthy(controls.setRoute(m, g.id, "turn", 3)); R.again(w)
+					truthy(controls.setRoute(m, g.id, "turn", 2))
+					m.vlines = {}
+					local before = #w.calls
+					R.again(w)
+					eq(w.legs()[1].source, "line"); eq(#w.calls, before, "the settings back: kept")
+					w.real[9901][1].wps = { R.wp(w, 12) }
+					R.again(w)
+					truthy(#w.calls > before, "a waypoint more")
+					before = #w.calls
+					R.streets(w, function() end); R.again(w)
+					truthy(#w.calls > before, "the streets read again")
+				end)
+			end)
+
+			test("spec 11.89 build: only the notice: 作り直し 1 can be pressed, the line gets the waypoints of the way worked out on the platforms it has, its stops and vehicles as they were, and the notice goes; bus, tram, a loop both ways", function()
+				for _, mode in ipairs(MODES) do
+					for _, kind in ipairs({ "loop1", "loop" }) do
+						local name = mode .. " " .. kind
+						local w = R.scene({ mode = mode, kind = kind, stops = { { "A", 10 }, { "B", 14 }, { "C", 15 } } })
+						local m, g = w.m, w.g
+						R.run(w, function()
+							tramBuild(w, function(b)
+								model.prepareWays(m)
+								b.run()
+								for _, l in ipairs(g.lines) do R.from(w, b, l) end
+								eq(R.again(w), nil, name .. ": as made")
+								-- the game now finds 11 dear, so its line leaves it
+								w.pen[11] = 9
+								R.streets(w, function() end)
+								-- (a platform of B by hand: not the one a new search picks)
+								local own = g.lines[1]
+								local stB = b.lines[own].stops[2]
+								stB.station, stB.alternativeTerminals = 1 - stB.station, {}
+								for _, l in ipairs(g.lines) do R.from(w, b, l) end
+								local up = R.again(w)
+								truthy(up, name .. ": told")
+								local new, rebuild, relay, updates = model.buildCounts(m)
+								eq(new, 0); eq(rebuild, 1); eq(next(relay), nil); eq(updates[g.id], true)
+								eq(controls.canBuild(m), true); eq(planMod.status(m.state, g), "built")
+								local saved = g.built
+								local before = {}
+								for _, l in ipairs(g.lines) do
+									for i, st in ipairs(b.lines[l].stops) do
+										before[#before + 1] = table.concat({ l, i, st.stationGroup, st.station, st.terminal, #st.alternativeTerminals }, "/")
+									end
+								end
+								trace.reset()
+								b.run()
+								local n = kind == "loop" and 2 or 1
+								eq(table.concat(b.log, " "), n == 2 and "update update" or "update", name .. ": the line written, nothing bought")
+								local after, wps = {}, 0
+								for _, l in ipairs(g.lines) do
+									for i, st in ipairs(b.lines[l].stops) do
+										after[#after + 1] = table.concat({ l, i, st.stationGroup, st.station, st.terminal, #st.alternativeTerminals }, "/")
+										wps = wps + #(st.waypoints or {})
+									end
+									truthy(wpOf(b.lines[l]):find("11", 1, true), name .. ": through 11: " .. wpOf(b.lines[l]))
+								end
+								eq(table.concat(after, " "), table.concat(before, " "), name)
+								eq(g.built, saved); eq(planMod.status(m.state, g), "built")
+								for _, l in ipairs(g.lines) do R.from(w, b, l) end
+								local u, same = R.again(w)
+								eq(u, nil, name .. ": told still"); eq(same.why, "same")
+								truthy(R.edges(w):find("11", 1, true))
+								new, rebuild = model.buildCounts(m)
+								eq(new + rebuild, 0)
+							end)
+						end)
+					end
+				end
+			end)
+
+			test("spec 11.89 build: a tram line's nearer way with no track: told, and the build lays it and runs the line there", function()
+				local w = R.scene()
+				local m, g = w.m, w.g
+				-- 11 not there when the line is made
+				local eleven
+				for i, d in ipairs(w.defs) do if d.id == 11 then eleven = table.remove(w.defs, i) break end end
+				R.streets(w, function() end)
+				R.run(w, function()
+					tramBuild(w, function(b)
+						model.prepareWays(m)
+						b.run()
+						R.from(w, b, g.lines[1])
+						eq(R.again(w), nil)
+						eleven.tram, eleven.length = nil, 20
+						table.insert(w.defs, eleven)
+						R.streets(w, function() end)
+						local up = R.again(w)
+						truthy(up); eq(up.lines[1].newTrack, 2, "A -> B and back")
+						local keepT = _
+						_ = function(k) return k == "BHP_ROUTE_UPDATE_TIP_TRACK" and "lays {n}" or k end
+						local tip = nil
+						for _, n in ipairs(model.routeNotes(m, g)) do if n.key == "BHP_ROUTE_UPDATE" then tip = n.tip end end
+						_ = keepT
+						truthy(tip and tip:find("lays 2", 1, true), tostring(tip))
+						b.run()
+						local log = table.concat(b.log, " ")
+						eq(log, "lay:11 update")
+						R.from(w, b, g.lines[1])
+						R.again(w)
+						truthy(R.edges(w):find(tostring(w.renamed[11].to), 1, true), R.edges(w))
+						eq(model.routeUpdate(m, g), nil)
+					end)
+				end)
+			end)
+
+			test("spec 11.89 build: nothing differs any more at the press: no command, the row goes, the button has nothing; a record says so", function()
+				for _, mode in ipairs(MODES) do
+					local w = R.scene({ mode = mode })
+					local m, g = w.m, w.g
+					R.run(w, function()
+						tramBuild(w, function(b)
+							model.prepareWays(m)
+							b.run()
+							local line = g.lines[1]
+							R.from(w, b, line)
+							eq(R.again(w), nil)
+							w.real[line][1].wps = { R.wp(w, 12) }
+							R.told(w)
+							eq(controls.canBuild(m), true)
+							-- the player takes the waypoint off before the press
+							w.real[line][1].wps = {}
+							local drawn, dialog = 0, m.dialog
+							trace.reset()
+							b.log = {}
+							local n = #sent
+							m.updateHover = g.id
+							model.build(m, build, function() drawn = drawn + 1 end)
+							eq(m.updateHover, nil, "the row the mouse was on is gone")
+							eq(#sent, n); eq(#b.log, 0); eq(m.busy, false); truthy(drawn > 0, "drawn again")
+							eq(m.dialog, dialog, "no dialog"); eq(model.routeUpdate(m, g), nil); eq(controls.canBuild(m), false)
+							local e = trace.read({ kind = "build.legs" }).entries
+							eq(#e, 1); eq(e[1].data.update, true); eq(e[1].data.skipped, "same")
+						end)
+					end)
+				end
+			end)
+
+			test("spec 11.89 build: right after a build the way still differs (the game does not take the waypoint): not told, tried; the streets change: told; another setting and back: tried still", function()
+				local w = R.scene({ mode = "bus" })
+				local m, g = w.m, w.g
+				R.run(w, function()
+					tramBuild(w, function(b)
+						model.prepareWays(m)
+						b.run()
+						local line = g.lines[1]
+						R.from(w, b, line)
+						R.again(w)
+						w.real[line][1].wps = { R.wp(w, 12) }
+						R.told(w)
+						b.run()
+						-- the line runs by 12 all the same
+						R.from(w, b, line)
+						w.real[line][1].wps = { R.wp(w, 12) }
+						local up, same = R.again(w)
+						eq(up, nil); eq(same.why, "tried"); eq(controls.canBuild(m), false)
+						-- the streets read again, the same: still tried (not the
+						-- count of the reads)
+						R.streets(w, function() end)
+						up, same = R.again(w)
+						eq(up, nil); eq(same.why, "tried")
+						-- a street more
+						table.insert(w.defs, { id = 77, node0 = 5, node1 = 7, tram = "both" })
+						R.streets(w, function() end)
+						R.told(w, "the streets changed")
+						-- the lines read again under the window keep it
+						for i, d in ipairs(w.defs) do if d.id == 77 then table.remove(w.defs, i) end end
+						R.streets(w, function() end)
+						up, same = R.again(w)
+						eq(up, nil); eq(same.why, "tried")
+					end)
+				end)
+			end)
+
+			test("spec 11.89 build: with another group changed both are written, each its own way; the notice touches neither the save nor the history", function()
+				for _, mode in ipairs(MODES) do
+					local w = twoWays({ stops = { { "A", 10 }, { "B", 14 }, { "C", 12 }, { "D", 15 } }, pen = {} }, "both")
+					local g2 = secondGroup(w)
+					local m, g = w.m, w.g
+					if mode == "bus" then
+						for _, x in ipairs({ g, g2 }) do
+							x.mode = nil
+							truthy(controls.setRoute(m, x.id, "mode", "bhp"))
+						end
+					end
+					w.mode, w.real = mode == "bus" and "BUS" or "TRAM", {}
+					m.history = planMod.history()
+					R.run(w, function()
+						tramBuild(w, function(b)
+							model.prepareWays(m)
+							b.run()
+							local line = g.lines[1]
+							R.from(w, b, line); R.from(w, b, g2.lines[1])
+							R.again(w)
+							local codec = require(P .. "codec.lua")
+							local plan = codec.encode(m.state)
+							w.real[line][1].wps = { R.wp(w, 13) }
+							b.lines[line].stops[1].waypoints = nil
+							R.told(w, mode)
+							eq(#m.history.undo, 0); eq(codec.encode(m.state), plan, "the save")
+							truthy(controls.setRoute(m, g2.id, "turn", 3))
+							R.again(w)
+							local new, rebuild = model.buildCounts(m)
+							eq(new, 0); eq(rebuild, 2, mode)
+							b.run()
+							eq(table.concat(b.log, " "), "update update", mode)
+							eq(planMod.status(m.state, g), "built"); eq(planMod.status(m.state, g2), "built")
+							R.from(w, b, line); R.from(w, b, g2.lines[1])
+							eq(R.again(w), nil, mode); eq(model.buildCounts(m), 0)
+						end)
+					end)
+				end
+			end)
+
+			test("spec 11.89 row: its texts are in every language, with their values", function()
+				local all, n = testLangs(""), 0
+				for _, l in ipairs(all) do
+					local t = langStrings(l)
+					n = n + 1
+					truthy(type(t.BHP_ROUTE_UPDATE) == "string" and #t.BHP_ROUTE_UPDATE > 0, l)
+					truthy(t.BHP_ROUTE_UPDATE_TIP:find("{old}", 1, true) and t.BHP_ROUTE_UPDATE_TIP:find("{new}", 1, true), l)
+					truthy(t.BHP_ROUTE_UPDATE_TIP_TRACK:find("{n}", 1, true), l)
+					truthy(#t.BHP_ROUTE_UPDATE_TIP_WP > 0, l)
+				end
+				eq(n, 13)
+			end)
+
+			test("spec 11.89 row: the notice's row and tooltip (grey, the lengths, the streets to lay, the waypoints replaced), the mouse on it draws the way worked out thin and off it the line's; a loop both ways differing on its second line only; the e2e's state and paths", function()
+				local w = R.scene({ kind = "loop", stops = { { "A", 10 }, { "B", 14 }, { "C", 15 } } })
+				local m, g = w.m, w.g
+				local keepT = _
+				local ok, err = pcall(R.run, w, function()
+					R.built(w)
+					_ = function(k) return k end
+					local function row()
+						for _, n in ipairs(model.routeNotes(m, g)) do if n.key == "BHP_ROUTE_UPDATE" then return n end end
+						return nil
+					end
+					eq(row(), nil)
+					-- the second line alone goes round
+					local at = nil
+					for i, lg in ipairs((w.legs(2))) do if ids(lg.edges):find("11", 1, true) then at = i end end
+					w.real[9902][at].wps = { R.wp(w, 12, true) }
+					w.real[9902][at].wps[1] = R.wp(w, 13, true)
+					local up = R.again(w)
+					eq(#up.lines, 1); eq(up.lines[1].k, 2)
+					local n = assert(row())
+					eq(n.warn, false)
+					local tree = S.render(m)
+					truthy(#texts(tree, "BHP_ROUTE_UPDATE") > 0)
+					for _, x in ipairs(texts(tree, "BHP_ROUTE_UPDATE")) do
+						local cls = tostring(x.params.meta and x.params.meta.class)
+						falsy(cls:find("warning", 1, true), cls)
+					end
+					-- the tooltip's sentences
+					_ = function(k) return k == "BHP_ROUTE_UPDATE_TIP" and "{old}>{new}" or k end
+					n = assert(row())
+					local present = require(P .. "present.lua")
+					truthy(n.tip:find(present.km(up.lines[1].length.now) .. ">" .. present.km(up.lines[1].length.calc), 1, true), n.tip)
+					truthy(n.tip:find("BHP_ROUTE_UPDATE_TIP_WP", 1, true), n.tip)
+					falsy(n.tip:find("BHP_ROUTE_UPDATE_TIP_TRACK", 1, true), n.tip)
+					_ = function(k) return k end
+					-- the mouse
+					local function drawn()
+						local _, descs = S.render(m)
+						local out = {}
+						for _, d in ipairs(descs) do
+							if d.kind == "route" and d.group == g.id then out[#out + 1] = ids(d.edges) .. "/" .. d.style end
+						end
+						return table.concat(out, " ")
+					end
+					local plain = drawn()
+					truthy(plain:find("solid", 1, true))
+					eq(controls.updateHover(m, g.id, true), true)
+					local on = drawn()
+					falsy(on:find("solid", 1, true), "thin"); truthy(on ~= plain)
+					falsy(on:find("13", 1, true), "the way worked out of the second line: " .. on)
+					eq(controls.updateHover(m, g.id, true), false, "again: nothing new")
+					eq(controls.updateHover(m, g.id, false), false, "waits for the step")
+					eq(controls.updateLeaveStep(m), true)
+					eq(drawn(), plain)
+					-- the tab left with the mouse on it: its leave may not come
+					controls.updateHover(m, g.id, true)
+					truthy(model.setTab(m, "stops")); truthy(model.setTab(m, "lines"))
+					eq(model.updateDrawn(m), nil, "the tab left")
+					-- a leave and an enter in one frame: stays
+					controls.updateHover(m, g.id, true); controls.updateHover(m, g.id, false); controls.updateHover(m, g.id, true)
+					eq(controls.updateLeaveStep(m), false)
+					-- the notice gone with the mouse on it: the line's again
+					w.real[9902][at].wps = nil
+					R.again(w)
+					eq(model.updateDrawn(m), nil)
+					w.real[9902][at].wps = { R.wp(w, 13, true) }
+					R.again(w)
+					controls.updateHover(m, g.id, false); controls.updateLeaveStep(m)
+					-- the e2e
+					freshBridge()
+					bridge.setPlanner({ token = {}, m = m, town = 50, gameCtx = {}, refresh = function() end })
+					local st = proto.state({ town = 50, name = "Tramford", plan = m.state, ui = bridge.snapshot() })
+					local sg = st.groups[1]
+					eq(#sg.routeUpdate.lines, 1); eq(sg.routeUpdate.lines[1].k, 2); eq(sg.routeSame, nil)
+					eq(ids(sg.routeUpdate.lines[1].legs), tostring(at)); truthy(sg.routeUpdate.lines[1].cost.calc)
+					eq(st.toBuild.rebuild, 1)
+					local lg = w.legs(2)[at]
+					truthy(ids(lg.calc.edges):find("11", 1, true)); truthy(ids(lg.edges):find("13", 1, true))
+					w.real[9902][at].wps = nil
+					R.again(w)
+					st = proto.state({ town = 50, name = "Tramford", plan = m.state, ui = bridge.snapshot() })
+					eq(st.groups[1].routeUpdate, nil); eq(st.groups[1].routeSame.why, "same")
+					-- one record when it changes, none while it stays
+					trace.reset()
+					R.again(w); R.again(w)
+					eq(#trace.read({ kind = "route.update" }).entries, 0)
+					w.real[9902][at].wps = { R.wp(w, 13, true) }
+					R.again(w); R.again(w)
+					local e = trace.read({ kind = "route.update" }).entries
+					eq(#e, 1); eq(e[1].data.group, g.id)
+				end)
+				_ = keepT
+				if not ok then error(err, 0) end
+			end)
+
+			-- twoWays' town with two groups, built: A - B by 11, C - D by 13; both
+			-- group's lines in w.real as made; fn(w, b, g2, line, line2)
+			function R.two(mode, fn)
+				local w = twoWays({ stops = { { "A", 10 }, { "B", 14 }, { "C", 12 }, { "D", 15 } }, pen = {} }, "both")
+				local g2 = secondGroup(w)
+				local m, g = w.m, w.g
+				if mode == "bus" then
+					for _, x in ipairs({ g, g2 }) do
+						x.mode = nil
+						truthy(controls.setRoute(m, x.id, "mode", "bhp"))
+					end
+				end
+				w.mode, w.real = mode == "bus" and "BUS" or "TRAM", {}
+				m.history = planMod.history()
+				R.run(w, function()
+					tramBuild(w, function(b)
+						model.prepareWays(m)
+						b.run()
+						local line, line2 = g.lines[1], g2.lines[1]
+						R.from(w, b, line); R.from(w, b, line2)
+						model.prepareWays(m)
+						eq(model.buildCounts(m), 0)
+						fn(w, b, g2, line, line2)
+					end)
+				end)
+			end
+
+			test("spec 11.89 build: a better way the press finds for another group than those told is not made: no command to its line, the waypoint put there by hand stays, and it is told after the build", function()
+				for _, mode in ipairs(MODES) do
+					-- drawn: by the button as drawn; read: nothing drawn; seen: found
+					-- since the button was drawn; gone: the told one is right by then
+					for _, how in ipairs({ "drawn", "read", "seen", "gone" }) do
+						R.two(mode, function(w, b, g2, line, line2)
+							local m, g = w.m, w.g
+							local name = mode .. " " .. how
+							-- the second line's own waypoint, on the way it runs (D -> C)
+							w.real[line2][2].wps = { R.wp(w, 13, true) }
+							w.real[line][1].wps = { R.wp(w, 13) }
+							R.told(w, name)
+							eq(select(1, model.routeUpdate(m, g2)), nil, name .. ": the second is not told")
+							if how ~= "read" then m.updatesDrawn = select(4, model.buildCounts(m)) end
+							-- a street nearer for the second, not read yet
+							table.insert(w.defs, { id = 77, node0 = 8, node1 = 3, tram = "both", length = 100 })
+							w.make()
+							if how == "seen" then
+								model.reloadStreets(m, "test")
+								model.prepareWays(m)
+								truthy(model.routeUpdate(m, g2), name .. ": found before the press")
+							elseif how == "gone" then
+								-- (the player took the first's waypoint off)
+								w.real[line][1].wps = {}
+							end
+							b.lines[line2].stops[2].waypoints = "by hand"
+							b.run()
+							eq(table.concat(b.log, " "), how == "gone" and "" or "update", name .. ": one line written")
+							eq(b.lines[line2].stops[2].waypoints, "by hand", name)
+							if how ~= "gone" then
+								b.lines[line2].stops[2].waypoints = nil
+								R.from(w, b, line)
+							end
+							model.prepareWays(m)
+							truthy(model.routeUpdate(m, g2), name .. ": the second told after it")
+							local new, rebuild, _, updates = model.buildCounts(m)
+							eq(new, 0); eq(rebuild, 1, name); eq(updates[g2.id], true)
+						end)
+					end
+				end
+			end)
+
+			test("spec 11.89 build: the ways not read at the first look after a build: the still better way is tried when they read, not told; the ways not searched again meanwhile; nor told when the lines are read again under the window", function()
+				for _, how in ipairs({ "unread", "reread", "reread unread" }) do
+					local w = R.scene({ mode = "bus" })
+					local m, g = w.m, w.g
+					R.run(w, function()
+						tramBuild(w, function(b)
+							model.prepareWays(m)
+							b.run()
+							local line = g.lines[1]
+							R.from(w, b, line)
+							R.again(w)
+							w.real[line][1].wps = { R.wp(w, 12) }
+							R.told(w)
+							b.run()
+							R.from(w, b, line)
+							w.real[line][1].wps = { R.wp(w, 12) }
+							local up, same
+							local keepNodes = w.lineNodes
+							if how ~= "reread" then
+								w.lineNodes = function(l) local n = keepNodes(l) n[2] = {} return n end
+								up, same = R.again(w)
+								eq(up, nil); eq(same.why, "unread", how)
+								local cmp = m.routeCmp[g.id]
+								R.again(w)
+								eq(m.routeCmp[g.id], cmp, "nothing set against each other again")
+							else
+								up, same = R.again(w)
+								eq(up, nil); eq(same.why, "tried")
+							end
+							w.lineNodes = keepNodes
+							if how ~= "unread" then
+								-- the window's lines read again: a new model of the town
+								local keepOpen = model.open
+								model.open = function()
+									local n = {}
+									for k, v in pairs(m) do n[k] = v end
+									n.routeTried, n.routeTriedDue, n.routeCmp, n.vlines = nil, nil, nil, {}
+									return n
+								end
+								local ok, n, why = pcall(model.reread, m)
+								model.open = keepOpen
+								truthy(ok and n, tostring(ok and why or n))
+								w.m = n
+							end
+							w.m.vlines = {}
+							up, same = R.again(w)
+							eq(up, nil, how .. ": told"); eq(same.why, "tried", how)
+							w.m = m
+						end)
+					end)
+				end
+			end)
+
+			test("spec 11.89 build: right after a build a line off the way planned on the platforms planned warns once; not when the streets are read again, nor for a line not just built", function()
+				local keepKind = model.entityKind
+				for _, mode in ipairs(MODES) do
+					local w = R.scene({ mode = mode })
+					local m, g = w.m, w.g
+					-- (the streets are there: 11 is left, not laid again)
+					model.entityKind = function(id) return m.streetById[id] and "edge" or keepKind(id) end
+					local ok, err = pcall(R.run, w, function()
+						tramBuild(w, function(b)
+							model.prepareWays(m)
+							b.run()
+							local line = g.lines[1]
+							R.from(w, b, line)
+							R.again(w)
+							eq(b.warns("waysoff:"), 0, mode .. ": as planned")
+							-- another way by hand, not just built: the notice alone
+							w.real[line][1].wps = { R.wp(w, 12) }
+							R.told(w)
+							m.vlines = {}
+							R.told(w)
+							eq(b.warns("waysoff:"), 0, mode .. ": not a build's")
+							b.run()
+							R.from(w, b, line)
+							w.real[line][1].wps = { R.wp(w, 12) }
+							R.again(w)
+							eq(b.warns("waysoff:"), 1, mode .. ": just built")
+							R.streets(w, function() end)
+							R.again(w)
+							m.vlines = {}
+							R.again(w)
+							eq(b.warns("waysoff:"), 1, mode .. ": once")
+						end)
+					end)
+					model.entityKind = keepKind
+					if not ok then error(err, 0) end
+				end
+			end)
+
+			test("spec 11.89 build: the waypoints of a built group's better way are worked out by the build, not for the notice", function()
+				for _, mode in ipairs(MODES) do
+					local w = R.scene({ mode = mode })
+					local m, g = w.m, w.g
+					R.run(w, function()
+						R.built(w)
+						w.pen[11] = 9
+						R.streets(w, function() end)
+						R.again(w)
+						trace.reset()
+						m.vlines = {}
+						R.told(w)
+						eq(#trace.read({ kind = "route.waypoints" }).entries, 0, mode)
+						for _, vl in pairs(m.vlines) do eq(vl.wp, nil, mode) end
+						eq(select(1, controls.setRoute(m, g.id, "turn", 3)), true)
+						R.again(w)
+						truthy(#trace.read({ kind = "route.waypoints" }).entries > 0, mode .. ": of a changed group")
+					end)
+				end
+			end)
+
+			test("spec 11.89 row: the notice gone with the mouse on it (the line right again, a setting changed, the streets read again under the window, the track cut): the mouse is forgotten, so a later notice draws the line's way", function()
+				for _, how in ipairs({ "line", "setting", "live", "cut" }) do
+					local w = R.scene()
+					local m, g = w.m, w.g
+					R.run(w, function()
+						R.built(w)
+						w.real[9901][1].wps = { R.wp(w, 12) }
+						R.told(w)
+						controls.updateHover(m, g.id, true)
+						model.prepareWays(m)
+						model.refreshLive(m)
+						truthy(model.updateDrawn(m), how .. ": while it is told")
+						controls.updateHover(m, g.id, false)
+						if how == "line" then
+							w.real[9901][1].wps = nil
+							R.again(w)
+						elseif how == "setting" then
+							truthy(controls.setRoute(m, g.id, "turn", 3))
+							R.again(w)
+						elseif how == "live" then
+							w.real[9901][1].wps = nil
+							model.refreshLive(m)
+						else
+							-- (the cut as told by the problems of this read alone)
+							local keepCut = model.trackCut
+							model.trackCut = function(x) return #(x.live.warnings[g.id] or {}) > 0 and { legs = {} } or nil end
+							fakeWarnings[9901] = { legs = { { stop = 1, kind = "noPath", problem = "noPath" } }, problemLegs = {},
+								stops = { { name = "A", group = w.real[9901][1].group }, { name = "B", group = w.real[9901][2].group } } }
+							local okL, errL = pcall(model.refreshLive, m)
+							local _, same = model.routeUpdate(m, g)
+							model.trackCut = keepCut
+							truthy(okL, tostring(errL)); eq(same and same.why, "cut")
+							fakeWarnings = {}
+						end
+						if how ~= "cut" then eq(model.routeUpdate(m, g), nil, how) end
+						eq(m.updateHover, nil, how); eq(m.updateLeaving, nil, how)
+					end)
+				end
+			end)
+
+			test("spec 11.89 build: a bus line rewritten for a better way gets the waypoints of the way between the platforms it has, not those planned", function()
+				-- a dead end behind B the game finds dear (20), another it takes (22):
+				-- the leg that turns there, and its waypoint, is the one to B or the
+				-- one from it by B's platform
+				local w = R.scene({ mode = "bus", nodes = { [1] = { 0, 0 }, [2] = { 100, 0 }, [3] = { 300, 0 }, [9] = { 700, 0 },
+					[4] = { 800, 0 }, [5] = { 870, 0 }, [6] = { 870, 90 }, [7] = { 200, 200 }, [8] = { 200, 100 } } })
+				local m, g = w.m, w.g
+				R.run(w, function()
+					tramBuild(w, function(b)
+						model.prepareWays(m)
+						b.run()
+						local line = g.lines[1]
+						R.from(w, b, line)
+						R.again(w)
+						table.insert(w.defs, { id = 22, node0 = 4, node1 = 6, tram = "both" })
+						w.pen[20], w.pen[11] = 60, 9
+						R.streets(w, function() end)
+						R.again(w)
+						local function at()
+							local out = {}
+							for i, st in ipairs(b.lines[line].stops) do
+								for _, x in ipairs(st.waypoints or {}) do
+									if x.edgePos.edgeId.entity == 20 then out[#out + 1] = i end
+								end
+							end
+							return table.concat(out, " ")
+						end
+						local seen = {}
+						for _ = 1, 2 do
+							local st = b.lines[line].stops[2]
+							st.station, st.alternativeTerminals = 1 - st.station, {}
+							for _, x in ipairs(b.lines[line].stops) do x.waypoints = nil end
+							R.from(w, b, line)
+							R.told(w)
+							b.run()
+							eq(b.lines[line].stops[2].station, st.station, "the platform it had")
+							seen[#seen + 1] = at()
+							R.from(w, b, line)
+							R.again(w)
+						end
+						truthy(seen[1] ~= seen[2], "the same legs from both platforms: " .. seen[1])
+						truthy(#seen[1] == 1 and #seen[2] == 1, seen[1] .. " / " .. seen[2])
+					end)
+				end)
+			end)
+
+			test("spec 11.89 build: a line's ways are worked out by the top speed of its slowest vehicle, in the build too, not of the consist chosen", function()
+				for _, mode in ipairs(MODES) do
+					local w = R.scene({ mode = mode })
+					local m, g = w.m, w.g
+					local ok, err = pcall(R.run, w, function()
+						tramBuild(w, function(b)
+							model.prepareWays(m)
+							b.run()
+							local line = g.lines[1]
+							R.from(w, b, line)
+							fakeVehicleModels[7001], fakeVehicleModels[7002] = { 4001 }, { 4002 }
+							fakeModelInfo[4001] = { id = 4001, name = "Slow", capacity = 10, topSpeed = 4 }
+							fakeModelInfo[4002] = { id = 4002, name = "Fast", capacity = 10, topSpeed = 9 }
+							for _, list in ipairs({ { 7001, 7002 }, { 7002, 7001 } }) do
+								lineVehicles[line] = list
+								model.refreshLive(m)
+								eq(m.lineSpeeds[line], 4, mode .. ": the slowest")
+							end
+							m.consists = { [mode] = { list = { { key = "x", topSpeed = 2 } }, chosen = "x" } }
+							w.real[line][1].wps = { R.wp(w, 12) }
+							R.told(w)
+							-- the speeds the ways sent are searched with
+							local keepSearch, sent = model.searchBhp, {}
+							model.searchBhp = function(a1, a2, a3, a4, a5, ctx, ...)
+								if m.tramPlans then
+									local best = nil
+									for i, e in ipairs(ctx.graph.edges) do
+										if e.length and ctx.costs.time and ctx.costs.time[i] and e.entity == 11 then best = e.length / ctx.costs.time[i] end
+									end
+									sent[#sent + 1] = best
+								end
+								return keepSearch(a1, a2, a3, a4, a5, ctx, ...)
+							end
+							local okB, errB = pcall(b.run)
+							model.searchBhp = keepSearch
+							truthy(okB, tostring(errB))
+							truthy(#sent > 0, mode .. ": nothing searched")
+							for _, v in ipairs(sent) do near(v, 4, 1e-6) end
+							eq(b.warns("bhpwp"), 0)
+						end)
+					end)
+					lineVehicles[g.lines[1]], fakeVehicleModels[7001], fakeVehicleModels[7002] = nil, nil, nil
+					fakeModelInfo[4001], fakeModelInfo[4002] = nil, nil
+					if not ok then error(err, 0) end
+				end
+			end)
+
+			test("spec 11.89 build: the streets are read again at the press: a better way gone with its street since the last read is not sent", function()
+				for _, mode in ipairs(MODES) do
+					local w = R.scene({ mode = mode })
+					local m, g = w.m, w.g
+					R.run(w, function()
+						tramBuild(w, function(b)
+							model.prepareWays(m)
+							b.run()
+							local line = g.lines[1]
+							R.from(w, b, line)
+							R.again(w)
+							w.real[line][1].wps = { R.wp(w, 12) }
+							w.real[line][2].wps = { R.wp(w, 13, true) }
+							R.told(w)
+							for i, d in ipairs(w.defs) do if d.id == 11 then table.remove(w.defs, i) break end end
+							w.make()
+							b.run()
+							eq(table.concat(b.log, " "), "", mode)
+							eq(model.routeUpdate(m, g), nil)
+						end)
+					end)
+				end
+			end)
+
+			test("spec 11.89 build: the way a line ran, kept while the build went on, is forgotten when it is done: asked of the game again", function()
+				local w = R.scene({ mode = "bus" })
+				local m, g = w.m, w.g
+				R.run(w, function()
+					tramBuild(w, function(b)
+						model.prepareWays(m)
+						b.run()
+						local line = g.lines[1]
+						R.from(w, b, line)
+						R.again(w)
+						w.real[line][1].wps = { R.wp(w, 12) }
+						R.told(w)
+						b.hook = function()
+							-- the window's 2 seconds, the line not yet rewritten
+							model.prepareWays(m)
+							truthy(m.lineWays[line], "kept meanwhile")
+						end
+						b.run()
+						b.hook = nil
+						eq(m.lineWays[line], nil)
+					end)
+				end)
+			end)
+
+			test("spec 11.89 row: the map's lines are worked out again when the mouse comes on the notice and leaves it, with nothing else changed", function()
+				local w = R.scene()
+				local m, g = w.m, w.g
+				local keep = mounted
+				mounted = {}
+				local ok, err = pcall(R.run, w, function()
+					R.built(w)
+					w.real[9901][1].wps = { R.wp(w, 12) }
+					R.told(w)
+					S.render(m)
+					local ui = require(P .. "ui.lua").get()
+					-- how a draw with nothing else changed takes the lines: "pan"
+					-- (those it has) or "full"
+					local function draw()
+						react.render(ui.Planner{ town = 50, opened = { serial = 5150, m = m } })
+						return m.mapStats.kind
+					end
+					draw()
+					eq(draw(), "pan", "nothing changed: kept")
+					controls.updateHover(m, g.id, true)
+					eq(draw(), "full", "the mouse on it"); eq(draw(), "pan")
+					controls.updateHover(m, g.id, false); controls.updateLeaveStep(m)
+					eq(draw(), "full", "the mouse off it"); eq(draw(), "pan")
+				end)
+				mounted = keep
+				if not ok then error(err, 0) end
+			end)
+
+			test("spec 11.89 cost: a lane in the graph more than once: the cheapest of those that join the way, a dearer or a loose one never", function()
+				local function lane(i, from, to) return { index = i, fromE = 1, fromI = from, toE = 1, toI = to, length = 10, speed = 10,
+					curve = 10, bus = true, road = true } end
+				for _, last in ipairs({ false, true }) do
+					local G = lanesMod.build({ entities = { { entity = 1, kind = "street", lanes = { lane(0, 0, 1), lane(1, 1, 2) } } } })
+					local c = lanesMod.costs(G, { route = { mode = "bhp" } })
+					local at = nil
+					for i, e in ipairs(G.edges) do if e.index == 1 then at = i end end
+					-- a copy of lane 1 with total t, from another node when loose
+					local function copy(t, loose)
+						local e, n = {}, #G.edges + 1
+						for k, v in pairs(G.edges[at]) do e[k] = v end
+						if loose then e.from = lanesMod.nodeKey(7, 7) end
+						G.edges[n] = e
+						for _, list in pairs(c) do if type(list) == "table" and list[at] ~= nil and #list >= n - 1 then list[n] = list[at] end end
+						c.total[n] = t
+						return n
+					end
+					local base = c.total[at]
+					copy(base / 4, true)
+					local dear, cheap
+					if last then dear = copy(base * 3) cheap = copy(base / 2) else cheap = copy(base / 2) dear = copy(base * 3) end
+					G.byName = nil
+					local got = assert(lanesMod.over(G, c, { { entity = 1, index = 0 }, { entity = 1, index = 1 } }, lanesMod.nodeKey(1, 0)))
+					eq(got.lanes[2].edge, cheap, tostring(dear))
+				end
+			end)
+		end)()
 	end
 	-- @@1150 end
 end
@@ -60891,7 +62406,7 @@ local function recordedPaths(pieces, calls)
 	end
 end
 
-test("draw: a built BHP group's leg whose game terminal is not the plan's is drawn from the game line through its waypoints (source line); the other legs stay bhp", function()
+test("draw: a built BHP group's leg whose game terminal is not the plan's is drawn from the game line through its waypoints (source line); a leg whose way does not read stays bhp", function()
 	local keep = { fakeRead.findPath, fakeRead.nodeId }
 	fakeRead.nodeId = nil
 	local ok, err = pcall(function()
@@ -60906,8 +62421,9 @@ test("draw: a built BHP group's leg whose game terminal is not the plan's is dra
 		fakeRead.findPath = recordedPaths({ ["20641:3>31436:1"] = T7.busInto, ["31436:1>900001:0"] = T7.busOut1,
 			["900002:0>28416:1"] = T7.busOut2 }, calls)
 		local r = model.gameLineLegs(vl, stops, nodes, ents, "BUS")
+		-- (the ways of the other legs were not recorded)
 		eq(table.concat(r.changed, ","), "4,5", "the two legs at n1")
-		eq(#r.missed, 0)
+		eq(#r.missed, #T7.bus - 2)
 		for i, lg in ipairs(vl.legs) do
 			eq(lg.source, (i == 4 or i == 5) and "line" or "bhp", "leg " .. i)
 		end
@@ -60919,10 +62435,8 @@ test("draw: a built BHP group's leg whose game terminal is not the plan's is dra
 		eq(vl.legs[4].arriveAt.station, 1); eq(vl.legs[4].arriveAt.terminal, 0)
 		eq(vl.legs[4].departAt.node, "20641:3")
 		eq(vl.legs[5].departAt.node, "31436:1")
-		eq(vl.legs[4].planArrive, T7.busPlan5)
-		eq(vl.legs[5].planDepart, T7.busPlan5)
 		eq(vl.legs[4].ms, 2); eq(vl.legs[5].ms, 4)
-		eq(#calls, 3)
+		eq(#calls, 3 + #T7.bus - 2)
 		for _, c in ipairs(calls) do eq(c.mode, "BUS") end
 		-- the tram line 47352: both its legs, TRAM alone
 		local tplan = { T7.tram[1][4], T7.tramPlan2 }
@@ -60935,26 +62449,31 @@ test("draw: a built BHP group's leg whose game terminal is not the plan's is dra
 		eq(textOf(vl.legs[1].steps), T7.tramOut)
 		eq(textOf(vl.legs[2].steps), T7.tramBack)
 		for _, c in ipairs(calls) do eq(c.mode, "TRAM") end
-		-- the game's terminals as the plan's: nothing asked, nothing changed
+		-- the game's terminals as the plan's: the game's way all the same
 		vl = bhpLegs({ T7.tram[1][4], T7.tram[2][4] })
 		calls = {}
+		fakeRead.findPath = recordedPaths({ ["6022:72>46596:3"] = T7.tramOut, ["46596:3>6022:72"] = T7.tramBack }, calls)
 		r = model.gameLineLegs(vl, stops, nodes, ents, "TRAM")
-		eq(#r.changed, 0)
-		eq(#calls, 0)
+		eq(table.concat(r.changed, ","), "1,2")
+		eq(#calls, 2)
 		-- a piece with no way: the leg stays BHP's, listed
 		vl = bhpLegs(plan)
 		stops, nodes, ents = gameLine(T7.bus, { [5] = { { entity = 20407, index = 2, from = 900001, fromI = 0, to = 900002, toI = 0 } } })
 		fakeRead.findPath = recordedPaths({ ["20641:3>31436:1"] = T7.busInto }, {})
 		r = model.gameLineLegs(vl, stops, nodes, ents, "BUS")
 		eq(table.concat(r.changed, ","), "4")
-		eq(r.missed[1].i, 5); eq(r.missed[1].why, "noWay")
+		local at5 = nil
+		for _, x in ipairs(r.missed) do if x.i == 5 then at5 = x.why end end
+		eq(at5, "noWay")
 		eq(vl.legs[5].source, "bhp")
 		-- a waypoint whose lane ends were not read
 		vl = bhpLegs(plan)
 		stops, nodes, ents = gameLine(T7.bus, { [5] = { { entity = 20407, index = 2 } } })
 		fakeRead.findPath = recordedPaths({ ["20641:3>31436:1"] = T7.busInto }, {})
 		r = model.gameLineLegs(vl, stops, nodes, ents, "BUS")
-		eq(r.missed[1].why, "waypointNotRead")
+		at5 = nil
+		for _, x in ipairs(r.missed) do if x.i == 5 then at5 = x.why end end
+		eq(at5, "waypointNotRead")
 		-- the game not asked: the leg stays
 		fakeRead.findPath = nil
 		vl = bhpLegs(plan)
@@ -61006,7 +62525,7 @@ test("draw: a line leg's piece whose ends are one node is not asked (a waypoint'
 			{ entity = 62, index = 0, from = 51, fromI = 1, to = 30, toI = 1 } } })
 		local r = model.gameLineLegs(vl, stops, nodes, ents, "BUS")
 		eq(#r.missed, 0, r.missed[1] and r.missed[1].why or "")
-		eq(table.concat(r.changed, ","), "1,2")
+		eq(table.concat(r.changed, ","), "1,2,3")
 		for _, c in ipairs(calls) do
 			truthy(c ~= "20:1>20:1" and c ~= "51:1>51:1" and c ~= "30:1>30:1", "asked a node to itself: " .. c)
 		end
@@ -61025,7 +62544,7 @@ test("draw: a line leg's piece whose ends are one node is not asked (a waypoint'
 		eq(#r.missed, 0)
 		eq(textOf(vl.legs[2].steps), "900:2 61:0 900:3", "the lane once")
 		for _, c in ipairs(calls) do truthy(c ~= "51:2>52:1", "searched back round: " .. c) end
-		eq(#calls, 3, "into B, B to the lane, the lane to C")
+		eq(#calls, 4, "into B, B to the lane, the lane to C, C to A")
 		-- the second behind the first along the lane (param the other
 		-- way, the lane running from the street's node0): the bus goes
 		-- round to it, so the lane twice and the search back round
@@ -61065,7 +62584,7 @@ test("draw: a line leg's piece whose ends are one node is not asked (a waypoint'
 	if not ok then error(err, 0) end
 end)
 
-test("draw: in prepareWays, a built BHP group's line asked again when a terminal changes: the legs at that stop \"line\" (paths), the others \"bhp\"; changed or a Vanilla group: none", function()
+test("draw: in prepareWays, a built BHP group's line asked again when a terminal changes: every leg \"line\" (paths), the plan's platforms kept on those at that stop; changed or a Vanilla group: none", function()
 	local m, g, terms, byEntity = uturnGroup("bus")
 	withVanilla(m, terms, byEntity, function()
 		withLaneReadG(tramtown.laneRead(m.snap.streets, terms), function()
@@ -61108,7 +62627,10 @@ test("draw: in prepareWays, a built BHP group's line asked again when a terminal
 				local key1 = model.lineKey(m, g, 1, seq, hub)
 				truthy(key1:find("|t", 1, true) and key1:find("|bhp:", 1, true) and key1:find("|w", 1, true), key1)
 				local legs = assert(dump.paths(m, { group = g.id })).groups[1].lines[1].legs
-				for i, lg in ipairs(legs) do eq(lg.source, "bhp", "as made, leg " .. i) end
+				for i, lg in ipairs(legs) do
+					eq(lg.source, "line", "as made, leg " .. i)
+					eq(lg.planDepart, nil); eq(lg.planArrive, nil)
+				end
 				-- the second stop to its other platform (the line manager)
 				game[2].terminal = 1 - game[2].terminal
 				trace.reset()
@@ -61117,7 +62639,7 @@ test("draw: in prepareWays, a built BHP group's line asked again when a terminal
 				legs = assert(dump.paths(m, { group = g.id })).groups[1].lines[1].legs
 				eq(legs[1].source, "line", "into the stop")
 				eq(legs[2].source, "line", "out of it")
-				eq(legs[3].source, "bhp", "the other leg stays")
+				eq(legs[3].source, "line"); eq(legs[3].planArrive, nil, "the other leg: the plan's platforms")
 				eq(legs[1].arrive.node, ents[2] .. ":" .. game[2].terminal)
 				eq(legs[1].arrive.terminal, game[2].terminal)
 				eq(legs[2].depart.node, ents[2] .. ":" .. game[2].terminal)
@@ -61177,11 +62699,12 @@ test("draw: useGameLine of a built, marked tram group asks the game's search wit
 		fakeRead.findPath = recordedPaths({ ["6022:72>46596:3"] = T7.tramOut, ["46596:3>6022:72"] = T7.tramBack }, calls)
 		local vl = bhpLegs(tplan)
 		trace.reset()
-		local r = assert(model.useGameLine(m, g, 1, 77, vl, ents))
+		local r = assert(model.useGameLine(m, g, 1, 77, vl, ents, bhpLegs(tplan)))
 		eq(table.concat(r.changed, ","), "1,2")
 		truthy(#calls > 0)
 		for _, c in ipairs(calls) do eq(c.mode, "TRAM", c.key) end
 		eq(textOf(vl.legs[1].steps), T7.tramOut)
+		eq(vl.legs[1].planArrive, T7.tramPlan2)
 		local e = trace.read({ kind = "ways.line" }).entries
 		eq(#e, 1)
 		eq(e[1].data.mode, "TRAM")
@@ -62806,7 +64329,7 @@ local function autoLines()
 	return table.concat(out, ",")
 end
 
-test("spec 11.64: the first group's kind follows its stops until the player picks another kind, builds it or moves a stop between groups by hand", function()
+test("spec 11.64: the first group's kind follows its stops until the player picks another kind; built, as any group built (spec 11.86)", function()
 	reset()
 	-- 2 -> 1 stop (excluded) out-and-back, 1 -> 2 (put back) a loop one way;
 	-- each change a line of the trace
@@ -62851,7 +64374,8 @@ test("spec 11.64: the first group's kind follows its stops until the player pick
 	eq(model.setKind(m, 0, "loop1"), false, "a loop of one stop")
 	eq(g0(m).kindAuto, true, "refused grey")
 
-	-- built: the mark goes; a stop put back into it since keeps the kind
+	-- built out-and-back, too few stops for a loop: marked as an open would
+	-- (spec 11.86), a loop with a stop put back into it since
 	m = smallTown({ A, B, C })
 	truthy(model.exclude(m, "n2"))
 	truthy(model.exclude(m, "n3"))
@@ -62864,35 +64388,35 @@ test("spec 11.64: the first group's kind follows its stops until the player pick
 	eq(creates, 1, "one line, out-and-back with one stop besides the hub")
 	for _, l in ipairs(g0(m).lines) do alive[l] = true end
 	eq(planMod.status(m.state, g0(m)), "built")
-	eq(g0(m).kindAuto, nil, "built")
+	eq(g0(m).kindAuto, true, "built"); eq(g0(m).kindFirst, nil)
 	truthy(model.restore(m, "n2"))
 	eq(#planMod.groupStops(m.state, 0), 2)
-	eq(g0(m).kind, "p2p", "built, a stop put back")
+	eq(g0(m).kind, "loop1", "built, a stop put back")
 
-	-- moved by hand between groups: a new group with a stop (double click)
+	-- moved by hand between groups: the mark stays (spec 11.86), a new
+	-- group with a stop (double click)
 	m = smallTown({ A, B, C })
 	truthy(model.doubleClick(m, "n3"))
-	eq(g0(m).kindAuto, nil, "the group a stop left for a new one")
+	eq(g0(m).kindAuto, true, "the group a stop left for a new one")
 	truthy(model.exclude(m, "n2"))
-	eq(g0(m).kind, "loop1", "kept short of stops (spec 11.38)")
+	eq(g0(m).kind, "p2p", "short of stops")
 	-- put into another group (join): both groups
 	m = smallTown({ A, B, C })
 	local other = planMod.newGroupRecord(m.state, "p2p")
 	other.kindAuto = true
 	m.state.current = other.id
 	truthy(model.join(m, "n3"))
-	eq(g0(m).kindAuto, nil, "the group the stop left")
-	eq(planMod.group(m.state, other.id).kindAuto, nil, "the group the stop joined")
+	eq(g0(m).kindAuto, true, "the group the stop left")
+	eq(planMod.group(m.state, other.id).kindAuto, true, "the group the stop joined")
 	truthy(model.exclude(m, "n2"))
-	eq(g0(m).kind, "loop1")
+	eq(g0(m).kind, "p2p")
 	-- taken out of the group (leave)
 	m = smallTown({ A, B, C })
 	truthy(model.leave(m, "n3"))
-	eq(g0(m).kindAuto, nil, "the group the stop was taken out of")
+	eq(g0(m).kindAuto, true, "the group the stop was taken out of")
 	truthy(model.exclude(m, "n2"))
-	eq(g0(m).kind, "loop1")
-	-- what does not move a stop between groups keeps the mark: the hub,
-	-- placing stops, excluding
+	eq(g0(m).kind, "p2p")
+	-- nor do the hub, placing stops and excluding take it
 	m = smallTown({ A, B, D })
 	truthy(model.exclude(m, "n3"))
 	eq(g0(m).kindAuto, true, "excluded")
@@ -63007,7 +64531,7 @@ test("spec 11.64: undo and redo take the first group's kind and its auto mark to
 	eq(g0(m).kindAuto, nil, "redo: the mark")
 end)
 
-test("spec 11.64: a group read from the game's lines, and a group the player made, never change kind by themselves", function()
+test("spec 11.64: a loop read from the game's lines never changes kind by itself; a group the player made is a loop with two stops (spec 11.86)", function()
 	reset()
 	local extra = { { entity = 310, x = 480, y = 500 }, { entity = 311, x = 700, y = 500 }, { entity = 312, x = 700, y = 700 } }
 	withLines({ [720] = { groups = { 310, 311, 312 } } }, function()
@@ -63020,14 +64544,14 @@ test("spec 11.64: a group read from the game's lines, and a group the player mad
 		eq(#planMod.groupStops(m.state, g.id), 1)
 		eq(planMod.group(m.state, g.id).kind, "loop1", "read, one stop left")
 	end, extra)
-	-- made by the player: out-and-back with two stops stays so
+	-- made by the player: out-and-back with one stop, a loop with two
 	local m = smallTown({ A, B, C })
 	truthy(model.doubleClick(m, "n3"))
 	local gid = m.state.current
-	eq(planMod.group(m.state, gid).kindAuto, nil)
+	eq(planMod.group(m.state, gid).kindAuto, true); eq(planMod.group(m.state, gid).kind, "p2p")
 	truthy(model.join(m, "n2"))
 	eq(#planMod.groupStops(m.state, gid), 2)
-	eq(planMod.group(m.state, gid).kind, "p2p", "made, two stops")
+	eq(planMod.group(m.state, gid).kind, "loop1", "made, two stops")
 end)
 end)()
 
@@ -67030,7 +68554,6 @@ utest("(d) put into a bus group: refused with the dialog, buses running or not; 
 		alive[900] = true
 		if running then lineVehicles[900] = { 9001 } end
 		model.refreshLive(m)
-		eq(model.modeLock(m, g), running and "bus" or nil)
 		eq(m.state.current, g.id)
 		local before, undo, seq = codec.planToText(m.state, { window = true }), #m.history.undo, m.dialogSeq or 0
 		truthy(controls.openMenu(m, "g610"))
@@ -67039,20 +68562,18 @@ utest("(d) put into a bus group: refused with the dialog, buses running or not; 
 		eq(#m.history.undo, undo, "an Undo step")
 		eq(m.dialogSeq, seq + 1, "one dialog")
 		eq(m.dialog.kind, "fail")
-		eq(m.dialog.text, running and "BHP_JOIN_TRAMONLY_BUSES" or "BHP_JOIN_TRAMONLY_SWITCH")
+		eq(m.dialog.text, "BHP_JOIN_TRAMONLY_SWITCH")
 		eq(m.menu, nil)
 		-- why, in the record
 		local e = trace.read({ kind = "plan.join" }).entries
 		eq(#e, 1); eq(e[1].data.refused, "tramonly"); eq(e[1].data.stop, "g610"); eq(e[1].data.group, g.id)
-		eq(e[1].data.buses, running)
+		eq(e[1].data.buses, nil)
 		-- the plan's own function refuses too
 		eq(planMod.join(m.state, "g610"), false)
-		if not running then
-			truthy(model.setMode(m, g.id, "tram"))
-			truthy(model.join(m, "g610"))
-			eq(S(m, "g610").group, g.id)
-			eq(m.dialogSeq, seq + 1, "no other dialog")
-		end
+		truthy(model.setMode(m, g.id, "tram"))
+		truthy(model.join(m, "g610"))
+		eq(S(m, "g610").group, g.id)
+		eq(m.dialogSeq, seq + 1, "no other dialog")
 		alive[900] = nil
 	end
 end)
@@ -67111,13 +68632,12 @@ utest("(e) a group with the tram-only stop is not made a bus group; without it, 
 	truthy(model.setMode(m, gid, "bus"), "out of it after the Redo")
 	-- (a bus group again: the stop is refused)
 	eq(model.join(m, "g610"), false)
-	-- trams running: their reason goes first
+	-- trams running: refused with the same reason
 	m = open({ lines = { [900] = { groups = { 601, 610, 602 }, veh = { bus = 0, tram = 1, other = 0 } } } })
 	alive[900] = true
 	lineVehicles[900], fakeTramVehicles[9002] = { 9002 }, true
 	model.refreshLive(m)
-	eq(model.modeLock(m, groupOfLine(m, 900)), "tram")
-	eq(model.modeRefused(m, groupOfLine(m, 900)), nil, "the vehicles' reason alone")
+	eq(model.modeRefused(m, groupOfLine(m, 900)).bus, "BHP_TIP_MODE_TRAMONLY")
 	eq(model.setMode(m, groupOfLine(m, 900).id, "bus"), false)
 	alive[900], fakeTramVehicles[9002] = nil, nil
 end)
@@ -67231,7 +68751,7 @@ utest("(i) a new group with the tram-only stop on カスタム: the lanes read i
 	local g = planMod.group(m.state, m.state.current)
 	model.setNoHub(m, g.id, true)
 	truthy(model.join(m, "g601")); truthy(model.join(m, "g602"))
-	truthy(model.setKind(m, g.id, "loop1"))
+	eq(g.kind, "loop1", "by itself (spec 11.86)")
 	eq(planMod.mode(g), "tram"); eq(planMod.tramMode(g), "bhp")
 	truthy(not model.setRoute(m, g.id, { mode = "vanilla" }), "標準 needs tram lines, as before")
 	local terms = { { entity = 601, edge = 6501, t = 0.5 }, { entity = 602, edge = 6502, t = 0.5 },
@@ -67343,14 +68863,20 @@ utest("the e2e's state: stops' and groups' tramOnly, busBlocked with its reason;
 		eq(groups[g.id].tramOnly, true); eq(groups[g.id].busBlocked, "tramonly")
 		eq(groups[plain.id].tramOnly, nil); eq(groups[plain.id].busBlocked, nil)
 		eq(#st.skipped, 0)
-		-- trams running: "vehicles"
+		-- the e2e's: the grey button as drawn, and pressed as the click
+		local bb = groups[g.id].blockedButtons
+		eq(#bb, 1); eq(bb[1].segment, "mode"); eq(bb[1].value, "bus"); eq(bb[1].class, "disabled")
+		eq(bb[1].tooltip, "BHP_MODE_BUS\nBHP_TIP_MODE_TRAMONLY")
+		local sp = assert(call(ext, "segpress", { group = g.id, segment = "mode", index = 1 }, over))
+		eq(sp.pressed, true); eq(sp.blocked, true); eq(sp.changed, false); eq(sp.value, "tram")
+		-- trams running: the same
 		alive[900] = true
 		lineVehicles[900], fakeTramVehicles[9002] = { 9002 }, true
 		model.refreshLive(m)
 		clock = clock + 100
 		frames(newCtx(), 1)
 		st = assert(call(ext, "state", {}, over))
-		for _, x in ipairs(st.groups) do if x.id == g.id then eq(x.busBlocked, "vehicles"); eq(x.tramOnly, true) end end
+		for _, x in ipairs(st.groups) do if x.id == g.id then eq(x.busBlocked, "tramonly"); eq(x.tramOnly, true) end end
 	end)
 	alive[1175], alive[900], fakeTramVehicles[9002] = nil, nil, nil
 	bridge.reset()
@@ -67802,6 +69328,8 @@ vtest("(d) a tram-only stop whose platforms do not read: the street over it is o
 		truthy(model.doubleClick(m, "g610"))
 		model.join(m, "g601"); model.join(m, "g602")
 		local g = planMod.group(m.state, m.state.current)
+		-- (three stops: a loop by itself, spec 11.86; here out-and-back)
+		truthy(model.setKind(m, g.id, "p2p"))
 		if place == "start" then g.start, g.noHub = { group = 610, stop = "g610" }, nil else g.noHub = true end
 		laneRun(m, { [601] = true, [602] = true }, function()
 			model.prepareWays(m)
@@ -68333,7 +69861,7 @@ utest("(k) every language has the new texts, with the stop's and the group's nam
 	local n = 0
 	for lang, list in pairs(texts) do
 		n = n + 1
-		for _, k in ipairs({ "BHP_JOIN_TRAMONLY_BUSES", "BHP_JOIN_TRAMONLY_SWITCH" }) do
+		for _, k in ipairs({ "BHP_JOIN_TRAMONLY_SWITCH" }) do
 			truthy(type(list[k]) == "string" and list[k]:find("{stop}", 1, true) and list[k]:find("{group}", 1, true), lang .. " " .. k)
 		end
 		truthy(type(list.BHP_TIP_MODE_TRAMONLY) == "string" and list.BHP_TIP_MODE_TRAMONLY ~= "", lang)
@@ -70627,7 +72155,7 @@ test("stops in the game: a mark whose number is another stop's by the next open 
 			model.save(m)
 			local keep, centre, comp = fakeRead.snapshot, fakeRead.groupCentre, fakeRead.comp
 			fakeRead.groupCentre = function() return 1200, 1300 end
-			fakeRead.comp = function(e, n) if (e == 300 or e == 301) and n == "STATION_GROUP" then return { stations = {} } end return comp(e, n) end
+			fakeRead.comp = function(e, n) if (e == 300 or e == 301) and n == "STATION_GROUP" then return { stations = { e } } end return comp(e, n) end
 			fakeRead.snapshot = function(t)
 				local snap = keep(t)
 				if not listed then snap.stops = {} return snap end
@@ -70661,7 +72189,7 @@ test("stops in the game: a mark whose number is another stop's by the next open 
 		local m = open()
 		controls.eraseStop(m, "g301"); moveTo(m, "g300", emptyStreet(m), 0.4); model.save(m)
 		local keep, comp = fakeRead.snapshot, fakeRead.comp
-		fakeRead.comp = function(e, n) if (e == 300 or e == 301) and n == "STATION_GROUP" then return { stations = {} } end return comp(e, n) end
+		fakeRead.comp = function(e, n) if (e == 300 or e == 301) and n == "STATION_GROUP" then return { stations = { e } } end return comp(e, n) end
 		fakeRead.snapshot = function(t) local snap = keep(t); snap.stops = {}; return snap end
 		local ok, again = pcall(model.open, 42)
 		fakeRead.snapshot, fakeRead.comp = keep, comp
@@ -71554,6 +73082,86 @@ test("spec 11.79 U5: a name that is the town's or starts with it and a space get
 			eq(fakeLineNames[planMod.group(m.state, 0).lines[1]], want)
 		end
 	end)
+end)
+
+test("spec 11.90 turn: the names of anticlockwise lines; one nearly straight keeps its name when it is written again under the other setting, and gets the other after おすすめの順", function()
+	local settings = require(P .. "settings.lua")
+	local round = { A, B, { x = 900, y = 0, name = "D" } }
+	for _, c in ipairs({ { "round", round }, { "straight", nil } }) do
+		for _, first in ipairs({ "cw", "ccw" }) do
+			settings._reset()
+			local ok, err = pcall(game, function(renamed)
+				local m, g = uTown(c[2] or round, "loop1")
+				if c[1] == "straight" then
+					-- on one line through the hub, both ends as far
+					local h = model.hub(m)
+					local k = 0
+					for _, s in ipairs(planMod.groupStops(m.state, 0)) do
+						k = k + 1
+						local d = ({ -500, 500, 250 })[k]
+						s.x, s.y, s.mx, s.my, s.cx, s.cy = h.x + d, h.y + (k == 3 and 2 or 0), nil, nil, nil, nil
+					end
+					eq(k, 3)
+				end
+				g.veh = 0
+				model.setGroupName(m, g.id, "Ring")
+				if first == "ccw" then eq(model.setSetting(m, "turn", "ccw"), true) end
+				local ids = table.concat(model.orderIds(m, g), ",")
+				eq(model.routeInfo(m, g).orderEval.dir, first, c[1])
+				build1(m)
+				g = planMod.group(m.state, 0)
+				local line = g.lines[1]
+				local L = { cw = "BHP_LINE_NAME_CW", ccw = "BHP_LINE_NAME_CCW" }
+				local other = first == "cw" and "ccw" or "cw"
+				local function named(way)
+					local name = fakeLineNames[line]
+					-- (a name with this way in it turns to the other's only)
+					truthy(model.turnedName(m, name, L[way == "cw" and "ccw" or "cw"], g.customName) ~= nil, c[1] .. " " .. first .. ": " .. name)
+				end
+				named(first)
+				eq(model.setSetting(m, "turn", other), true)
+				-- written again in its order (its vehicles' number, say): read as the game has it
+				m.live = m.live or {}
+				local seq = {}
+				for i, s in ipairs(require(P .. "route.lua").lineStops(g.kind, model.groupHub(m, g), model.orders(m, g)[1], g.noHub)) do
+					seq[i] = { group = s.entity or s.group }
+				end
+				m.live.lineStops = { [0] = { seq } }
+				g.order = model.orderIds(m, g); m.routes = {}
+				g.built = "another"
+				build1(m)
+				eq(#renamed, 0, c[1] .. " " .. first .. ": renamed"); named(first)
+				eq(table.concat(model.orderIds(m, planMod.group(m.state, 0)), ","), ids)
+				-- the recommended order, by the setting now
+				g = planMod.group(m.state, 0)
+				g.order, g.builtOrder, g.built, m.routes = nil, nil, "another", {}
+				build1(m)
+				eq(#renamed, 1); named(other)
+			end)
+			settings._reset()
+			if not ok then error(err, 0) end
+		end
+	end
+end)
+
+test("spec 11.90 turn: a loop both ways read from the game has the same first line and order with either setting", function()
+	local settings = require(P .. "settings.lua")
+	local seen = {}
+	local ok, err = pcall(game, function()
+		for _, way in ipairs({ "cw", "ccw" }) do
+			settings._reset()
+			saveData[settings.KEY] = { v = 1, turn = way }
+			local m = openWith({ [795] = { groups = { 310, 311, 312 }, veh = BUS }, [796] = { groups = { 312, 311, 310 }, veh = BUS } })
+			eq(settings.turn(), way)
+			local g = groupOf(m, 795)
+			eq(g.kind, "loop"); eq(#g.lines, 2)
+			seen[#seen + 1] = table.concat(g.lines, ",") .. " " .. table.concat(model.orderIds(m, g), ",")
+		end
+	end)
+	settings._reset()
+	alive[795], alive[796] = nil, nil
+	if not ok then error(err, 0) end
+	eq(seen[1], seen[2])
 end)
 
 test("spec 11.79 U6: the names come back at an open, by their lines: numbers closed up, a group split, two joined", function()
@@ -74190,6 +75798,36 @@ test("spec 11.82 reread: the new plan has its live numbers at once, not at the n
 	end)
 end)
 
+test("spec 11.88 live: through the window: gone within two reads, drawn once, not while a menu, a dialog or a row's drag is on", function()
+	local keepShown, up = dlg.shown, false
+	dlg.shown = function() if up then return { key = "x" } end return keepShown() end
+	local ok, err = pcall(world, function(G)
+		window(G, function(w)
+			local m = w.tick(2)
+			truthy(planMod.stop(m.state, "g313"))
+			fakeEmpty[313] = true
+			m.menu = { stop = "g311", x = 1, y = 1 }
+			eq(w.tick(3), m); truthy(planMod.stop(m.state, "g313")); eq(bridge.goneWatchState(m).waiting, "menu")
+			m.menu, up = nil, true
+			eq(w.tick(2), m); eq(m.goneWatch.waiting, "dialog")
+			up = false
+			G.drag = { { type = controls.DND_RES, data = { bhp = true, group = 0, stop = "g311" } } }
+			eq(w.tick(2), m); eq(m.goneWatch.waiting, "rowDrag"); truthy(planMod.stop(m.state, "g313"))
+			G.drag = {}
+			local tab, view, sig = m.tab, m.view, m.liveSig
+			eq(w.tick(1), m, "read again as a whole")
+			eq(planMod.stop(m.state, "g313"), nil); eq(m.goneWatch.dropped, 1); truthy(m.liveSig ~= sig, "not drawn")
+			eq(m.tab, tab); eq(m.view, view); eq(m.lineWatch.rereads or 0, 0)
+			eq(planMod.status(m.state, glGroup(m, 802)), "changed"); eq(model.unbuilt(m), "changed")
+			sig = m.liveSig
+			w.tick(2)
+			eq(m.liveSig, sig, "drawn again with nothing new")
+		end)
+	end)
+	dlg.shown, fakeEmpty[313] = keepShown, nil
+	if not ok then error(err, 0) end
+end)
+
 test("spec 11.82 settle: a change read again for, or whose reading failed, is not due again; gone and come back it is", function()
 	for _, k in ipairs({ "doneKey", "failedKey" }) do
 		world(function(G)
@@ -74355,6 +75993,1256 @@ test("spec 11.82: the three new texts in the 13 languages, the text and the butt
 	eq(en.BHP_LINES_CHANGED, "Lines have changed"); eq(en.BHP_LINES_REREAD, "Reload")
 	eq(en.BHP_LINES_REREAD_TIP, "Reads the game's lines again.\nChanges not yet built are lost.")
 end)
+
+------------------------------------------------------------------------
+-- spec 11.86: a group whose stops go from two to three or more (the hub
+-- counts) becomes a loop one way by itself
+------------------------------------------------------------------------
+;(function()
+-- (in 11.82's block: its world is the game whose lines the build changes)
+-- Lines of the town: 821 out-and-back from the hub g310 to one stop, 822 one
+-- of two stops off the hub, 823 out-and-back with two stops besides the hub
+-- (enough for a loop), 824 a loop one way, 825 one stop off the hub, 826 the
+-- hub alone, 827 trams as 821's
+local function autoLines()
+	return {
+		[821] = { groups = { 310, 311 }, veh = { bus = 1, tram = 0, other = 0 } },
+		[822] = { groups = { 311, 312 }, veh = { bus = 1, tram = 0, other = 0 } },
+		[823] = { groups = { 310, 312, 313, 312 }, veh = { bus = 1, tram = 0, other = 0 } },
+		[824] = { groups = { 310, 311, 312, 313 }, veh = { bus = 1, tram = 0, other = 0 } },
+		[825] = { groups = { 314 }, veh = { bus = 1, tram = 0, other = 0 } },
+		[826] = { groups = { 310 }, veh = { bus = 1, tram = 0, other = 0 } },
+		[827] = { groups = { 310, 314 }, veh = { bus = 0, tram = 1, other = 0 } },
+	}
+end
+local function only(...)
+	local all, out = autoLines(), {}
+	for _, l in ipairs({ ... }) do out[l] = all[l] end
+	return out
+end
+-- fn(m, G, g): the town opened with one of those lines, g its group
+local function withLine(line, fn)
+	world(function(G)
+		local m = assert(model.open(42))
+		m.tab = "lines"
+		local g = assert(glGroup(m, line), "no group of line " .. line)
+		m.state.current = g.id
+		fn(m, G, g)
+	end, only(line))
+end
+-- the right-click menu's entry, as the player presses it
+local function pick(m, item, id)
+	truthy(controls.openMenu(m, id), "no menu on " .. id)
+	truthy(controls.pickMenu(m, item, id), item .. " " .. id)
+end
+local function count(m, g) return #planMod.groupStops(m.state, g.id) end
+-- the plan's group again: an Undo puts new tables into the state
+local function again(m, g) return assert(planMod.group(m.state, g.id)) end
+-- town 43 with no lines: every stop in #1
+local function small(stops, mode)
+	reset()
+	local m = assert(model.open(43))
+	m.tab = "lines"
+	m.state = planMod.fresh(43, 2, stops, {}, { kind = "cand", id = 200 }, false, mode)
+	m.history = planMod.history()
+	return inGame(m)
+end
+local S4 = { { x = 100, y = 300, name = "A" }, { x = 600, y = 0, name = "B" }, { x = 900, y = 300, name = "C" },
+	{ x = 900, y = 600, name = "D" } }
+
+test("spec 11.86 grow: a new group, out-and-back with one stop, is a loop one way from its second stop besides the hub on: by the menu, also added, put back; bus and tram", function()
+	for _, mode in ipairs({ "bus", "tram" }) do
+		-- 2 -> 3 -> 4 stops with the hub (join)
+		local m = small(S4, mode)
+		truthy(model.act(m, "x", function(st) return planMod.newGroupFrom(st, "n1", mode) end))
+		local g = again(m, { id = m.state.current })
+		eq(planMod.mode(g), mode); eq(g.kind, "p2p"); eq(g.kindAuto, true, "a new group's mark")
+		trace.reset()
+		pick(m, "join", "n2")
+		eq(count(m, g), 2); eq(g.kind, "loop1", mode .. ", put into")
+		local e = trace.read({ kind = "plan.autoKind" }).entries
+		local seen = {}
+		for _, x in ipairs(e) do seen[x.data.group] = x.data.from .. ">" .. x.data.to .. ":" .. x.data.op end
+		eq(seen[g.id], "p2p>loop1:join")
+		pick(m, "join", "n3")
+		eq(g.kind, "loop1"); eq(count(m, g), 3)
+		-- also added: the group it is in too keeps its kind
+		m = small(S4, mode)
+		truthy(model.act(m, "x", function(st) return planMod.newGroupFrom(st, "n1", mode) end))
+		g = again(m, { id = m.state.current })
+		pick(m, "share", "n2")
+		eq(count(m, g), 2); eq(g.kind, "loop1", mode .. ", also added")
+		eq(planMod.group(m.state, 0).kind, "loop1")
+		-- put back
+		truthy(model.exclude(m, "n2"))
+		eq(g.kind, "p2p")
+		truthy(model.restore(m, "n2"))
+		eq(g.kind, "loop1", mode .. ", put back")
+		-- off the hub a loop needs one more
+		truthy(model.setNoHub(m, g.id, true))
+		eq(g.kind, "p2p", "two stops off the hub")
+		pick(m, "join", "n3")
+		eq(g.kind, "loop1", mode .. ", three stops off the hub")
+		truthy(model.leave(m, "n3")); eq(g.kind, "p2p")
+		truthy(model.setNoHub(m, g.id, false))
+		eq(g.kind, "loop1", "at the hub again")
+	end
+end)
+
+test("spec 11.86 grow: 2 -> 4 stops in one change", function()
+	local m = small(S4)
+	truthy(model.doubleClick(m, "n1"))
+	local g = again(m, { id = m.state.current })
+	truthy(model.act(m, "x", function(st)
+		for _, id in ipairs({ "n2", "n3" }) do planMod.stop(st, id).group = g.id end
+		planMod.pruneEmpty(st)
+		return true
+	end))
+	eq(count(m, g), 3); eq(g.kind, "loop1")
+end)
+
+test("spec 11.86 grow: the town's first group too, after stops were moved by hand, by a stop placed on the map and by the coverage's option", function()
+	local m = small(S4)
+	local first = planMod.group(m.state, 0)
+	truthy(model.doubleClick(m, "n4")); m.state.current = 0
+	pick(m, "leave", "n3")
+	eq(first.kind, "loop1"); eq(first.kindAuto, true, "moved by hand")
+	pick(m, "leave", "n2")
+	eq(count(m, first), 1); eq(first.kind, "p2p")
+	pick(m, "join", "n2")
+	eq(first.kind, "loop1")
+	-- the option, a stop placed on the map: into the first group of a town
+	-- with nothing built, both stops still to place
+	m = small({ S4[1] })
+	truthy(model.act(m, "x", function(st) return planMod.addStop(st, { x = 600, y = 0 }, nil, false) end))
+	eq(again(m, { id = 0 }).kind, "loop1", "placed on the map")
+	reset()
+	m = assert(model.open(43))
+	m.state = planMod.fresh(43, 2, { S4[1] }, {}, { kind = "cand", id = 200 }, false)
+	m.history = planMod.history()
+	eq(planMod.group(m.state, 0).kind, "p2p")
+	truthy(model.act(m, "x", function(st) return planMod.changeOption(st, 3, { S4[1], S4[2], S4[3] }, {}, nil, false) end))
+	eq(planMod.group(m.state, 0).kind, "loop1", "the option")
+end)
+
+test("spec 11.86 grow: an out-and-back read from the game's line, and one built here, are loops when a stop comes in; the line is one after the build only", function()
+	for _, c in ipairs({ { 821, { "g312", "g313" } }, { 822, { "g313", "g314" } }, { 827, { "g312", "g313" } } }) do
+		for _, item in ipairs({ "join", "share" }) do
+			withLine(c[1], function(m, G, g)
+				local at = c[1] .. " " .. item
+				eq(g.kind, "p2p", at); eq(g.kindAuto, true, at); eq(planMod.status(m.state, g), "built", at)
+				local line = table.concat(G.lines[c[1]].groups, ",")
+				if item == "share" then
+					-- (it is in a group of its own first)
+					truthy(model.doubleClick(m, c[2][1]))
+					model.setCurrent(m, g.id)
+				end
+				local n = #sent
+				pick(m, item, c[2][1])
+				eq(g.kind, "loop1", at); eq(planMod.status(m.state, g), "changed", at)
+				eq(#sent, n, at .. ": something sent"); eq(table.concat(G.lines[c[1]].groups, ","), line, at)
+				truthy(model.leave(m, c[2][1]))
+				truthy(model.act(m, "x", function(st)
+					for _, id in ipairs(c[2]) do planMod.stop(st, id).group = g.id end
+					planMod.pruneEmpty(st)
+					return true
+				end))
+				eq(g.kind, "loop1", at .. ": two at once")
+			end)
+		end
+	end
+	withLine(821, function(m, G, g)
+		pick(m, "join", "g312")
+		buildIt(m)
+		g = assert(glGroup(m, 821))
+		eq(planMod.status(m.state, g), "built"); eq(g.kind, "loop1")
+		eq(#G.lines[821].groups, 3, "once round: " .. table.concat(G.lines[821].groups, ","))
+		eq(g.kindAuto, nil, "a loop built")
+	end)
+	-- built here: a new group with one stop, then another
+	withLine(824, function(m)
+		truthy(model.doubleClick(m, "g314"))
+		local id = m.state.current
+		buildIt(m)
+		local g = planMod.group(m.state, id)
+		eq(planMod.status(m.state, g), "built"); eq(g.kind, "p2p"); eq(g.kindAuto, true, "marked again")
+		pick(m, "join", "g312")
+		eq(g.kind, "loop1"); eq(planMod.status(m.state, g), "changed")
+	end)
+end)
+
+test("spec 11.86 keep: out-and-back pressed after the change stays so with more stops; one with enough stops for a loop, read or built, stays so; a loop built stays one with too few", function()
+	local m = small(S4)
+	truthy(model.doubleClick(m, "n1"))
+	local g = again(m, { id = m.state.current })
+	pick(m, "join", "n2")
+	eq(g.kind, "loop1")
+	truthy(model.setKind(m, g.id, "p2p"))
+	eq(g.kindAuto, nil)
+	pick(m, "join", "n3")
+	eq(count(m, g), 3); eq(g.kind, "p2p", "pressed")
+	-- read: 823
+	withLine(823, function(m2, _, r)
+		eq(r.kind, "p2p"); eq(r.kindAuto, nil)
+		pick(m2, "join", "g311")
+		eq(count(m2, r), 3); eq(r.kind, "p2p", "read")
+		-- built here
+		buildIt(m2)
+		r = assert(glGroup(m2, 823))
+		eq(planMod.status(m2.state, r), "built"); eq(r.kindAuto, nil)
+		pick(m2, "join", "g314")
+		eq(r.kind, "p2p", "built")
+	end)
+	-- a read out-and-back pressed so after the change, then built with three
+	withLine(821, function(m2, _, r)
+		pick(m2, "join", "g312")
+		truthy(model.setKind(m2, r.id, "p2p"))
+		buildIt(m2)
+		r = assert(glGroup(m2, 821))
+		eq(r.kind, "p2p"); eq(r.kindAuto, nil)
+		pick(m2, "join", "g313")
+		eq(r.kind, "p2p")
+	end)
+	-- a loop of the game: 3 -> 2 stops besides ... -> 1
+	withLine(824, function(m2, _, r)
+		eq(r.kindAuto, nil)
+		pick(m2, "leave", "g311"); eq(r.kind, "loop1")
+		pick(m2, "leave", "g312"); eq(count(m2, r), 1); eq(r.kind, "loop1", "too few")
+	end)
+end)
+
+test("spec 11.86 back: not built, a loop short of a stop again is out-and-back; an out-and-back built or read is as built again", function()
+	local m = small(S4)
+	truthy(model.doubleClick(m, "n1"))
+	local g = again(m, { id = m.state.current })
+	pick(m, "join", "n2"); eq(g.kind, "loop1")
+	pick(m, "leave", "n2"); eq(g.kind, "p2p")
+	for _, c in ipairs({ { 821, "g312" }, { 822, "g313" }, { 827, "g312" } }) do
+		withLine(c[1], function(m2, _, r)
+			pick(m2, "join", c[2])
+			eq(r.kind, "loop1"); eq(planMod.status(m2.state, r), "changed")
+			pick(m2, "leave", c[2])
+			eq(r.kind, "p2p"); eq(planMod.status(m2.state, r), "built", "line " .. c[1])
+			eq(model.unbuilt(m2), nil)
+		end)
+	end
+end)
+
+test("spec 11.86 marks: an open and a reading again change no kind and leave every group built; the marks are the same after both and after the build", function()
+	world(function(G)
+		local m = assert(model.open(42))
+		local want = { [821] = true, [822] = true, [823] = false, [824] = false, [825] = true, [826] = true, [827] = true }
+		local function check(x, at)
+			for l, on in pairs(want) do
+				local g = glGroup(x, l)
+				truthy(g, at .. ": no group of line " .. l)
+				eq(g.kind, l == 824 and "loop1" or "p2p", at .. " " .. l)
+				eq(g.kindAuto == true, on, at .. ": the mark of " .. l)
+				eq(planMod.status(x.state, g), "built", at .. " " .. l)
+			end
+			eq(model.unbuilt(x), nil, at)
+		end
+		trace.reset()
+		check(m, "open")
+		check(assert(model.reread(m)), "read again")
+		eq(#trace.read({ kind = "plan.autoKind" }).entries, 0)
+		-- the mark alone is no change
+		local g = glGroup(m, 821)
+		g.kindAuto = nil
+		eq(planMod.status(m.state, g), "built"); eq(model.unbuilt(m), nil)
+		eq(#planMod.originDiff(m.state, g), 0)
+	end, autoLines())
+	-- the town's first group, built: the mark of any group built, as an open
+	-- of the line gives it; plan.markBuilt the same
+	local s = planMod.fresh(7, 2, S4, {}, { kind = "cand", id = 55 }, false)
+	local g = s.groups[1]
+	planMod.markBuilt(s, { [0] = { lines = { 1 } } })
+	eq(g.kindAuto, nil, "a loop"); eq(g.kindFirst, nil)
+	s = planMod.fresh(7, 2, { S4[1] }, {}, { kind = "cand", id = 55 }, false)
+	g = s.groups[1]
+	planMod.markBuilt(s, { [0] = { lines = { 1 } } })
+	eq(g.kind, "p2p"); eq(g.kindAuto, true); eq(g.kindFirst, nil, "no more the first group's")
+	planMod.exclude(s, "n1")
+	eq(g.kind, "p2p", "built, with no stop left")
+	-- a loop with too few stops is not marked
+	g.kind = "loop1"
+	planMod.markKind(s, g)
+	eq(g.kindAuto, nil, "a loop short of stops")
+end)
+
+test("spec 11.86 marks: Undo and Redo take the kind and the mark together, on a new group and one read", function()
+	withLine(821, function(m, _, g)
+		pick(m, "join", "g312")
+		truthy(model.setKind(m, g.id, "p2p"))
+		eq(again(m, g).kindAuto, nil)
+		model.undo(m)
+		eq(again(m, g).kind, "loop1"); eq(again(m, g).kindAuto, true)
+		model.undo(m)
+		eq(again(m, g).kind, "p2p"); eq(again(m, g).kindAuto, true)
+		eq(planMod.status(m.state, again(m, g)), "built")
+		model.redo(m)
+		eq(again(m, g).kind, "loop1"); eq(again(m, g).kindAuto, true)
+		model.redo(m)
+		eq(again(m, g).kind, "p2p"); eq(again(m, g).kindAuto, nil)
+	end)
+end)
+
+test("spec 11.86 few: a line of one stop, opened and read again by itself, stays out-and-back and built", function()
+	world(function(G)
+		window(G, function(w)
+			local old = w.tick(2)
+			for _, l in ipairs({ 825, 826 }) do
+				eq(glGroup(old, l).kind, "p2p"); eq(planMod.status(old.state, glGroup(old, l)), "built")
+			end
+			eq(model.unbuilt(old), nil)
+			G.set(900, { groups = { 311, 313 }, bus = 1 })
+			local m = w.tick(2)
+			truthy(m ~= old, "not read again by itself")
+			for _, l in ipairs({ 825, 826 }) do
+				eq(glGroup(m, l).kind, "p2p"); eq(planMod.status(m.state, glGroup(m, l)), "built")
+			end
+		end)
+	end, only(825, 826))
+end)
+
+test("spec 11.86 few: a new group and a built one left with too few stops for an out-and-back stay out-and-back: no hub, the only stop excluded or made the hub", function()
+	local function each(at, make)
+		for _, c in ipairs({ { "noHub", function(m, g) return model.setNoHub(m, g.id, true) end },
+			{ "excluded", function(m, _, id) return model.exclude(m, id) end },
+			{ "hub", function(m, _, id) return model.setHub(m, { kind = "stop", id = id }, "x") end } }) do
+			make(function(m, g, id)
+				eq(count(m, g), 1); eq(g.kind, "p2p")
+				truthy(c[2](m, g, id), at .. ", " .. c[1] .. ": refused")
+				eq(again(m, g).kind, "p2p", at .. ", " .. c[1])
+			end)
+		end
+	end
+	each("new", function(fn)
+		local m = small(S4)
+		truthy(model.doubleClick(m, "n1"))
+		fn(m, again(m, { id = m.state.current }), "n1")
+	end)
+	each("built", function(fn) withLine(821, function(m, _, g) fn(m, g, "g311") end) end)
+end)
+
+test("spec 11.86 few: a built out-and-back of one stop, 1 -> 2 -> 3 with no build between, is a loop at 3", function()
+	withLine(825, function(m, _, g)
+		pick(m, "join", "g311")
+		eq(count(m, g), 2); eq(g.kind, "p2p")
+		pick(m, "join", "g312")
+		eq(count(m, g), 3); eq(g.kind, "loop1")
+	end)
+	withLine(826, function(m, _, g)
+		pick(m, "join", "g311"); eq(g.kind, "p2p")
+		pick(m, "join", "g312"); eq(g.kind, "loop1")
+	end)
+end)
+
+test("spec 11.86 few: the town's first group with too few stops is a loop one way as before, and out-and-back pressed on it is work not built", function()
+	local m = small({})
+	eq(planMod.group(m.state, 0).kind, "loop1")
+	m = small({ S4[1] })
+	local g = planMod.group(m.state, 0)
+	eq(g.kind, "p2p")
+	truthy(model.exclude(m, "n1"))
+	eq(g.kind, "loop1", "no stop")
+	m.firstMark = planMod.firstMark(m.state, false)
+	eq(model.unbuilt(m), nil)
+	truthy(model.setKind(m, 0, "p2p"))
+	eq(model.unbuilt(m), "kind", "the player's out-and-back")
+	model.undo(m)
+	eq(model.unbuilt(m), nil)
+	-- one marked by the window as it reads a town with no lines, too
+	reset()
+	m = assert(model.open(43))
+	g = m.state.groups[1]
+	eq(g.kindAuto, true)
+	for _, s in ipairs(planMod.groupStops(m.state, g.id)) do truthy(model.exclude(m, s.id)) end
+	eq(count(m, g), 0); eq(g.kind, "loop1")
+	-- and the one plan.pruneEmpty makes
+	local st = planMod.fresh(7, 2, {}, {}, { kind = "cand", id = 55 }, false)
+	st.groups, st.firstAuto = {}, true
+	planMod.pruneEmpty(st)
+	eq(st.groups[1].kind, "loop1"); eq(st.groups[1].kindAuto, true)
+	st.groups[1].kind = "p2p"
+	planMod.tidyOrders(st)
+	eq(st.groups[1].kind, "loop1", "told by its mark")
+end)
+
+------------------------------------------------------------------------
+-- spec 11.90: the settings' effect on kinds, orders and names (here for the
+-- helpers above)
+------------------------------------------------------------------------
+local settings = require(P .. "settings.lua")
+local function settingTest(name, fn)
+	test(name, function()
+		settings._reset()
+		local ok, err = pcall(fn)
+		settings._reset()
+		if not ok then error(err, 0) end
+	end)
+end
+-- a new group of n1, and stops put into it one by one
+local function grown(n, mode)
+	local m = small(S4, mode)
+	truthy(model.act(m, "x", function(st) return planMod.newGroupFrom(st, "n1", mode) end))
+	local g = again(m, { id = m.state.current })
+	for i = 2, n do pick(m, "join", "n" .. i) end
+	return m, again(m, g)
+end
+
+settingTest("spec 11.90 grow: with stay, an out-and-back keeps its kind from two stops to three and more, new, read or built, and its mark; back at two too; the first group of a town with no lines is a loop as before", function()
+	for _, mode in ipairs({ "bus", "tram" }) do
+		settings._reset()
+		local m = small(S4, mode)
+		eq(model.setSetting(m, "grow", "p2p"), true)
+		local first = planMod.group(m.state, 0)
+		eq(first.kind, "loop1")
+		truthy(model.act(m, "x", function(st) return planMod.newGroupFrom(st, "n1", mode) end))
+		local g = again(m, { id = m.state.current })
+		for i, id in ipairs({ "n2", "n3" }) do
+			pick(m, "join", id)
+			eq(count(m, g), i + 1); eq(g.kind, "p2p", mode); eq(g.kindAuto, true)
+		end
+		-- the first group: one stop, two again
+		eq(count(m, first), 1); eq(first.kind, "p2p")
+		m.state.current = 0
+		pick(m, "join", "n3")
+		eq(first.kind, "loop1", "the first group")
+		m.firstMark = planMod.firstMark(m.state, false)
+		eq(again(m, g).kind, "p2p")
+	end
+	withLine(821, function(m, _, g)
+		-- (the open read the save's: none)
+		eq(model.setSetting(m, "grow", "p2p"), true)
+		pick(m, "join", "g312")
+		eq(g.kind, "p2p"); buildIt(m)
+		eq(again(m, g).kind, "p2p"); eq(again(m, g).kindAuto, nil)
+	end)
+	-- a loop the change made earlier goes back to out-and-back with too few
+	local m, g = grown(2)
+	eq(g.kind, "loop1")
+	eq(model.setSetting(m, "grow", "p2p"), true)
+	eq(g.kind, "loop1", "turned back by the setting")
+	pick(m, "leave", "n2")
+	eq(again(m, g).kind, "p2p")
+end)
+
+settingTest("spec 11.90 grow: the first group is no work not built with stay on, and one the player made a loop is", function()
+	local m = small({ S4[1], S4[2] })
+	eq(model.setSetting(m, "grow", "p2p"), true)
+	m.firstMark = planMod.firstMark(m.state, false)
+	eq(model.unbuilt(m), nil)
+	truthy(model.exclude(m, "n2")); eq(planMod.group(m.state, 0).kind, "p2p")
+	truthy(model.restore(m, "n2")); eq(planMod.group(m.state, 0).kind, "loop1")
+	truthy(model.setKind(m, 0, "p2p")); eq(model.unbuilt(m), "kind")
+	-- a mark that follows the stops and is no first group
+	m.firstMark.kindFirst, m.firstMark.kind = nil, "p2p"
+	eq(model.unbuilt(m), nil)
+	truthy(model.setKind(m, 0, "loop1")); eq(model.unbuilt(m), "kind")
+end)
+
+settingTest("spec 11.90 grow: back to loop (its button, 初期設定に戻す), the groups it kept stay out-and-back: choosing a group, 3 -> 2 -> 3 stops, Undo and Redo do not turn them", function()
+	for _, how in ipairs({ "set", "reset" }) do
+		settings._reset()
+		local m, g = nil, nil
+		m = small(S4)
+		eq(model.setSetting(m, "grow", "p2p"), true)
+		truthy(model.act(m, "x", function(st) return planMod.newGroupFrom(st, "n1") end))
+		g = again(m, { id = m.state.current })
+		pick(m, "join", "n2"); pick(m, "join", "n3")
+		eq(g.kindAuto, true)
+		if how == "set" then eq(model.setSetting(m, "grow", "loop1"), true) else eq(model.setSetting(m), true) end
+		eq(g.kind, "p2p"); eq(g.kindAuto, nil, how)
+		model.setCurrent(m, 0); planMod.tidyOrders(m.state)
+		eq(again(m, g).kind, "p2p", "a group chosen")
+		model.setCurrent(m, g.id)
+		-- the copies the history keeps have the mark
+		model.undo(m); model.redo(m)
+		eq(count(m, again(m, g)), 3); eq(again(m, g).kindAuto, nil, how .. ": the mark is back")
+		model.setCurrent(m, 0); planMod.tidyOrders(m.state)
+		eq(again(m, g).kind, "p2p", "after Undo and Redo")
+		model.setCurrent(m, g.id)
+		pick(m, "leave", "n3"); pick(m, "leave", "n2")
+		eq(count(m, g), 1); eq(again(m, g).kind, "p2p")
+		pick(m, "join", "n2")
+		eq(count(m, g), 2); eq(again(m, g).kind, "p2p", "fewer and more again")
+		-- one with too few stops for a loop still follows them
+		truthy(model.doubleClick(m, "n4"))
+		local h = again(m, { id = m.state.current })
+		pick(m, "join", "n3"); eq(again(m, h).kind, "loop1")
+	end
+end)
+
+settingTest("spec 11.90 grow: back to loop, then an Undo alone, or a Redo alone, brings back a plan from while stay was on: another group chosen, the group it kept stays out-and-back", function()
+	for _, how in ipairs({ "undo", "redo" }) do
+		settings._reset()
+		local m = small(S4)
+		eq(model.setSetting(m, "grow", "p2p"), true)
+		truthy(model.act(m, "x", function(st) return planMod.newGroupFrom(st, "n1") end))
+		local g = again(m, { id = m.state.current })
+		pick(m, "join", "n2"); pick(m, "join", "n3")
+		-- a step after it, of the other group: the plans either side of it
+		-- have the mark
+		truthy(model.setNoHub(m, 0, true))
+		eq(again(m, g).kindAuto, true)
+		if how == "redo" then model.undo(m); eq(again(m, g).kindAuto, true) end
+		eq(model.setSetting(m, "grow", "loop1"), true)
+		model[how](m)
+		eq(planMod.group(m.state, 0).noHub == true, how == "redo", "the step")
+		eq(count(m, again(m, g)), 3)
+		model.setCurrent(m, 0); planMod.tidyOrders(m.state)
+		eq(again(m, g).kind, "p2p", "after the " .. how)
+	end
+end)
+
+settingTest("spec 11.90 grow: a group that became a loop by itself stays one with stay on: another group chosen, one more stop", function()
+	local m, g = grown(2)
+	eq(g.kind, "loop1"); eq(g.kindAuto, true)
+	eq(model.setSetting(m, "grow", "p2p"), true)
+	model.setCurrent(m, 0); planMod.tidyOrders(m.state)
+	eq(again(m, g).kind, "loop1", "a group chosen")
+	model.setCurrent(m, g.id)
+	pick(m, "join", "n3")
+	eq(count(m, again(m, g)), 3); eq(again(m, g).kind, "loop1", "one more stop")
+end)
+
+-- the ids of the order the map draws and the build takes
+local function orderOf(m, g) return table.concat(model.orderIds(m, again(m, g)), ",") end
+local function back(text)
+	local out = {}
+	for id in text:gmatch("[^,]+") do table.insert(out, 1, id) end
+	return table.concat(out, ",")
+end
+local function points(m, g)
+	local out = {}
+	for _, l in ipairs(model.routeInfo(m, again(m, g)).draw) do
+		for _, p in ipairs(l.points) do out[#out + 1] = string.format("%.0f,%.0f", p[1] or p.x, p[2] or p.y) end
+	end
+	return table.concat(out, " ")
+end
+
+settingTest("spec 11.90 turn: an automatic loop's order, and its line on the map, are the other way round at once and back; a loop both ways, a hand order and a line as built are not, nor changed", function()
+	local m, g = grown(3)
+	eq(g.kind, "loop1")
+	local cw, line = orderOf(m, g), points(m, g)
+	eq(model.routeInfo(m, g).orderEval.dir, "cw")
+	eq(model.setSetting(m, "turn", "ccw"), true)
+	eq(orderOf(m, g), back(cw)); truthy(points(m, g) ~= line, "the map's line")
+	eq(model.routeInfo(m, g).orderEval.dir, "ccw")
+	eq(#m.history.undo > 0 and planMod.undoLabel(m.history) ~= nil, true)
+	eq(model.setSetting(m, "turn", "cw"), true)
+	eq(orderOf(m, g), cw); eq(points(m, g), line)
+	-- both ways
+	truthy(model.setKind(m, g.id, "loop"))
+	local both = orderOf(m, g)
+	eq(model.setSetting(m, "turn", "ccw"), true)
+	eq(orderOf(m, g), both); eq(both, cw); eq(model.routeInfo(m, g).orderEval.dir, "cw")
+	eq(model.setSetting(m, "turn", "cw"), true)
+	-- by hand
+	truthy(model.setKind(m, g.id, "loop1"))
+	truthy(model.moveStop(m, g.id, cw:match("^[^,]+"), 1))
+	local hand = orderOf(m, g)
+	eq(model.setSetting(m, "turn", "ccw"), true)
+	eq(orderOf(m, g), hand)
+end)
+
+settingTest("spec 11.90 turn: a line in the game keeps its order and stays built; after おすすめの順に並べ直す the changed group turns with the setting", function()
+	withLine(824, function(m, _, g)
+		local was = orderOf(m, g)
+		eq(model.setSetting(m, "turn", "ccw"), true)
+		eq(orderOf(m, g), was); eq(planMod.status(m.state, again(m, g)), "built")
+		eq(model.setSetting(m, "turn", "cw"), true)
+		truthy(model.autoOrder(m, g.id))
+		g = again(m, g)
+		if g.order == nil and planMod.status(m.state, g) == "built" then
+			-- (the order it has is the recommended one: a stop more)
+			pick(m, "join", "g314"); truthy(model.autoOrder(m, g.id) ~= nil)
+		end
+		g = again(m, g)
+		eq(planMod.status(m.state, g), "changed")
+		truthy(model.routeInfo(m, g).orderEval, "not an automatic order")
+		local a = orderOf(m, g)
+		eq(model.setSetting(m, "turn", "ccw"), true)
+		eq(orderOf(m, g), back(a)); eq(planMod.status(m.state, again(m, g)), "changed")
+	end)
+	-- built the way the setting gives, then the setting back: as built
+	local m, g = grown(3)
+	eq(model.setSetting(m, "turn", "ccw"), true)
+	local ccw = orderOf(m, g)
+	buildIt(m)
+	eq(orderOf(m, g), ccw)
+	eq(model.setSetting(m, "turn", "cw"), true)
+	eq(orderOf(m, g), ccw); eq(planMod.status(m.state, again(m, g)), "built")
+end)
+
+settingTest("spec 11.90 busy: nothing is changed while a build or a purchase runs or a question is up; the plan and its history stay", function()
+	local m = small(S4)
+	for _, c in ipairs({ { "busy", true }, { "farAsk", {} }, { "switchAsk", {} } }) do
+		m[c[1]] = c[2]
+		local ok, why = model.setSetting(m, "turn", "ccw")
+		eq(ok, false, c[1]); eq(why, "busy"); eq(settings.get("turn"), "cw")
+		m[c[1]] = c[1] == "busy" and false or nil
+	end
+	model.running = true
+	eq(model.setSetting(m, "grow", "p2p"), false)
+	model.running = false
+	local n = #m.history.undo
+	eq(model.setSetting(m, "grow", "p2p"), true); eq(#m.history.undo, n, "an Undo step")
+	eq(model.setSetting(m, "grow", "p2p"), false, "the same again")
+end)
+
+------------------------------------------------------------------------
+-- spec 11.94: the way round a loop one way runs, by the cost of both
+------------------------------------------------------------------------
+local lanesMod, routeMod = require(P .. "lanes.lua"), require(P .. "route.lua")
+local dump = require(P .. "e2e_dump.lua")
+local platformsMod = require(P .. "platforms.lua")
+
+-- Town 43 with stops (small's) in one group: a loop one way on its
+-- automatic order, of own ("bhp" カスタム, "std" 標準) and mode, the
+-- searches answered by leg costs: fn(m, g, C). C.legs[from .. ">" .. to]
+-- (stop ids, "hub"): a leg's metres or seconds, false for no way; else
+-- 100. C.calls: the searches (a line's stops, as asked). C.round(f, asked):
+-- the round as asked 1000, the other way f times that.
+local function wayTown(stops, own, mode, fn, noHub)
+	local m = small(stops, mode)
+	local g = planMod.group(m.state, 0)
+	g.kind, g.kindAuto, g.noHub = "loop1", nil, noHub or nil
+	if mode == "tram" and own == "std" then
+		-- (標準 is a tram group's in the game: one changed since)
+		g.lines, g.built, g.tramMode = { 990 }, "tram:another", "vanilla"
+	end
+	if own == "bhp" and mode ~= "tram" then truthy(controls.setRoute(m, 0, "mode", "bhp")) end
+	eq(model.ownWays(m, g), own == "bhp", own .. " " .. mode .. " " .. #stops .. tostring(noHub))
+	local C = { legs = {}, calls = {}, n = 0 }
+	m.state.hub = m.state.hub or { kind = "cand", id = 200 }
+	local hub = model.groupHub(m, g)
+	local hubEnt = hub.group
+	local function idOf(e)
+		for _, s in ipairs(m.state.stops) do if s.entity == e then return s.id end end
+		return "hub"
+	end
+	local function cost(a, b)
+		local v = C.legs[idOf(a) .. ">" .. idOf(b)]
+		if v == nil then return 100 end
+		return v
+	end
+	local keep = { fakeRead.stopNodes, fakeRead.findPath, fakeRead.canFindPath, fakeRead.kindPlatforms, model.searchBhp, model.searchLine,
+		fakeRead.log, fakeRead.stopPlatforms }
+	C.logs = {}
+	fakeRead.log = function(key, msg, level) C.logs[#C.logs + 1] = { key = key, msg = msg, level = level } end
+	fakeRead.stopNodes = function(e) return { { entity = e, index = 0 } } end
+	fakeRead.kindPlatforms, fakeRead.stopPlatforms = nil, nil
+	fakeRead.findPath = function(from, to)
+		local v = cost(from[1].entity, to[1].entity)
+		if v == false then return false end
+		return { steps = { { entity = 6000, index = 0, dir = true, len = v } }, arrive = to[1], depart = from[1], ms = 0.1, length = v }
+	end
+	local function note(ents)
+		C.n = C.n + 1
+		local out = {}
+		for i, e in ipairs(ents) do out[i] = idOf(e) end
+		C.calls[C.n] = table.concat(out, ",")
+		if C.fail and C.fail(C.calls[C.n], C.n) then error("boom") end
+	end
+	C.real = keep[5]
+	model.searchBhp = function(mm, gg, seq, ents)
+		note(ents)
+		local legs = {}
+		for i = 1, #ents do
+			local v = cost(ents[i], ents[i % #ents + 1])
+			legs[i] = v and { source = "bhp", cost = { total = v }, steps = {} } or { source = "none", bhpMiss = true, missWhy = "noWay" }
+		end
+		return { legs = legs, fromLine = false, platformChoice = C.choice and C.choice(C.n) }
+	end
+	model.searchLine = function(md, ents, n, line, opts)
+		note(ents)
+		local r = keep[6](md, ents, n, line, opts)
+		if C.choice then r.platformChoice = C.choice(C.n) end
+		return r
+	end
+	m.vanillaOn = true
+	fakeRead.canFindPath = function() return true end
+	-- the costs of a round given in ids: total in all its legs
+	function C.put(list, total)
+		local seq = {}
+		if not noHub then seq[1] = "hub" end
+		for id in list:gmatch("[^,]+") do seq[#seq + 1] = id end
+		for i = 1, #seq do C.legs[seq[i] .. ">" .. seq[i % #seq + 1]] = total / #seq end
+	end
+	function C.round(f, asked) C.put(asked, 1000); C.put(back(asked), 1000 * f) end
+	function C.ask()
+		m.vlines, m.routes, m.track, m.wayLast = {}, {}, nil, nil
+		C.calls, C.n = {}, 0
+		model.prepareWays(m)
+		return model.routeInfo(m, planMod.group(m.state, 0))
+	end
+	-- the order as the setting has it, no costs told
+	function C.asked()
+		local on = m.vanillaOn
+		m.vanillaOn, m.routes = false, {}
+		local o = orderOf(m, g)
+		m.vanillaOn, m.routes = on, {}
+		return o
+	end
+	truthy(noHub or hubEnt ~= nil, "a hub with no stop")
+	trace.reset()
+	local ok, err = pcall(fn, m, g, C)
+	fakeRead.stopNodes, fakeRead.findPath, fakeRead.canFindPath, fakeRead.kindPlatforms = keep[1], keep[2], keep[3], keep[4]
+	model.searchBhp, model.searchLine, fakeRead.log, fakeRead.stopPlatforms = keep[5], keep[6], keep[7], keep[8]
+	if not ok then error(err, 0) end
+end
+-- n stops round the hub, none two on one line from it
+local function ringStops(n)
+	local out = {}
+	local h = assert(model.open(43)).snap.shape
+	for i = 1, n do
+		local a = 2 * math.pi * i / (n + 1) + 0.3
+		out[i] = { x = h.x + 700 * math.cos(a), y = h.y + 700 * math.sin(a), name = "R" .. i }
+	end
+	return out
+end
+local KINDS = { { "bhp", "bus", "s" }, { "bhp", "tram", "s" }, { "std", "bus", "m" }, { "std", "tram", "m" } }
+
+settingTest("spec 11.94 way: the other way round when it is shorter by more than 5 %, exactly 5 % and less as the setting says, either setting; Custom and Standard, bus and tram, 2 to 9 stops", function()
+	for _, k in ipairs(KINDS) do
+		for _, n in ipairs({ 2, 3, 5, 7, 9 }) do
+			for _, turn in ipairs({ "cw", "ccw" }) do
+				local tag = table.concat({ k[1], k[2], n, turn }, " ")
+				wayTown(ringStops(n), k[1], k[2], function(m, g, C)
+					settings.set("turn", turn)
+					local asked = C.asked()
+					for _, f in ipairs({ 0.94, 0.95, 0.96, 1, 1.3 }) do
+						C.round(f, asked)
+						local info = C.ask()
+						local turned = f == 0.94
+						eq(orderOf(m, g), turned and back(asked) or asked, tag .. " " .. f)
+						local ev = info.orderEval
+						eq(ev.dir, turned and (turn == "cw" and "ccw" or "cw") or turn, tag)
+						eq(ev.dirWhy == "cost", turned, tag); eq(ev.order, orderOf(m, g)); eq(ev.top[1].order, ev.order)
+						near(ev.ways.asked, 1000, 0.05); near(ev.ways.back, 1000 * f, 0.05); eq(ev.ways.unit, k[3]); eq(ev.ways.why, nil)
+						eq(info.pending, false, tag); eq(info.wayPending, nil)
+						-- each way searched once; nothing more on the next read
+						eq(C.n, 2, tag .. ": searches"); truthy(C.calls[1] ~= C.calls[2])
+						eq(model.prepareWays(m), false, tag); eq(C.n, 2)
+					end
+				end)
+			end
+		end
+	end
+end)
+
+settingTest("spec 11.94 way: one stop, two off the hub: nothing to choose, one search; a group that does not stop at the hub counts no leg to it", function()
+	for _, k in ipairs(KINDS) do
+		wayTown(ringStops(1), k[1], k[2], function(m, g, C)
+			eq(C.ask().orderEval.ways.why, "single"); eq(C.n, 1)
+		end)
+		wayTown(ringStops(2), k[1], k[2], function(m, g, C)
+			eq(C.ask().orderEval.ways.why, "single"); eq(C.n, 1)
+		end, true)
+		wayTown(ringStops(4), k[1], k[2], function(m, g, C)
+			local asked = C.asked()
+			C.round(0.8, asked)
+			local info = C.ask()
+			eq(orderOf(m, g), back(asked)); eq(info.orderEval.ways.asked, 1000); eq(info.orderEval.ways.back, 800)
+			for _, c in ipairs(C.calls) do eq(c:find("hub", 1, true), nil) end
+		end, true)
+	end
+end)
+
+settingTest("spec 11.94 way: nearly on one line, from the nearer end; the other way when that is clearly shorter: farFirst, no way round in the name", function()
+	for _, k in ipairs(KINDS) do
+		local h = assert(model.open(43)).snap.shape
+		wayTown({ { x = h.x + 200, y = h.y, name = "A" }, { x = h.x + 500, y = h.y + 4, name = "B" }, { x = h.x + 900, y = h.y, name = "C" } },
+			k[1], k[2], function(m, g, C)
+			-- (the hub on their line)
+			local hub = model.groupHub(m, g)
+			for i, s in ipairs(m.state.stops) do s.x, s.y = hub.x + 250 * i, hub.y + (i == 2 and 4 or 0); s.cx, s.cy, s.mx, s.my = nil, nil, nil, nil end
+			local asked = C.asked()
+			eq(asked, "n1,n2,n3")
+			C.round(0.96, asked)
+			eq(C.ask().orderEval.dir, "nearFirst"); eq(orderOf(m, g), asked)
+			C.round(0.9, asked)
+			local info = C.ask()
+			eq(info.orderEval.dir, "farFirst"); eq(info.orderEval.dirWhy, "cost"); eq(orderOf(m, g), "n3,n2,n1")
+			eq(model.lineTurn(m, g, 1, model.orders(m, g)[1], hub), "cw", "not told: the first line's")
+		end)
+	end
+end)
+
+settingTest("spec 11.94 way: a leg without a way either way round, the platforms picked otherwise, past the pairs' limit or not, a search that failed: as asked, ways.why says which; a failure warned once and not tried again", function()
+	for _, k in ipairs(KINDS) do
+		wayTown(ringStops(3), k[1], k[2], function(m, g, C)
+			local asked = C.asked()
+			local rev = back(asked)
+			local first = asked:match("^[^,]+")
+			local none = k[1] == "bhp" and "bhpMiss" or "none"
+			-- the way asked has a leg without a way: the other not searched
+			C.round(0.5, asked); C.legs["hub>" .. first] = false
+			local ev = C.ask().orderEval
+			eq(ev.ways.why, none); eq(ev.ways.asked, nil); eq(orderOf(m, g), asked); eq(C.n, 1)
+			-- the other one
+			C.round(0.5, asked); C.legs[first .. ">hub"] = false
+			ev = C.ask().orderEval
+			eq(ev.ways.why, none); eq(orderOf(m, g), asked); eq(C.n, 2)
+			-- the setting changed: no way still to come, as it says
+			eq(model.setSetting(m, "turn", "ccw"), true)
+			eq(model.routeInfo(m, g).wayPending, nil); eq(orderOf(m, g), rev)
+			eq(model.setSetting(m, "turn", "cw"), true)
+			-- the platforms: over the round one way, leg by leg the other
+			C.round(0.5, asked)
+			for _, why in ipairs({ "tooMany", "noRound", "tooManyAll", "error" }) do
+				for at = 1, 2 do
+					C.choice = function(n) return { mode = "round", why = n == at and why or nil } end
+					ev = C.ask().orderEval
+					eq(ev.ways.why, why, why .. " " .. at); eq(orderOf(m, g), asked); eq(ev.dirWhy, "round")
+				end
+			end
+			-- leg by leg both ways: compared; one platform a stop is the round
+			C.choice = function() return { mode = "round", why = "tooMany" } end
+			eq(C.ask().orderEval.ways.back, 500); eq(orderOf(m, g), rev)
+			C.choice = function(n) return { mode = "round", why = n == 2 and "single" or nil } end
+			eq(C.ask().orderEval.ways.back, 500)
+			C.choice = nil
+			-- the search fails for the other way
+			C.fail = function(_, n) return n == 2 end
+			C.logs = {}
+			ev = C.ask().orderEval
+			eq(ev.ways.why, "error"); eq(orderOf(m, g), asked)
+			local warns = 0
+			model.prepareWays(m)
+			for _, l in ipairs(C.logs) do if l.key == "model:loopway" then warns = warns + 1; eq(l.level, "warn") end end
+			eq(warns, 1); eq(C.n, 2, "not tried again")
+			C.fail = nil
+			-- the base game's search off
+			m.vanillaOn, m.routes = false, {}
+			eq(model.routeInfo(m, g).orderEval.ways.why, "noSearch"); eq(orderOf(m, g), asked)
+		end)
+	end
+	-- metres not read
+	wayTown(ringStops(3), "std", "tram", function(m, g, C)
+		local keepF = fakeRead.findPath
+		fakeRead.findPath = function(...) local r = keepF(...); r.length, r.steps[1].len, r.lenN = nil, nil, 0; return r end
+		eq(C.ask().orderEval.ways.why, "noLength")
+	end)
+end)
+
+settingTest("spec 11.94 way: hand orders, lines as built, loops both ways and out-and-backs: no search more, no ways in the record", function()
+	for _, k in ipairs(KINDS) do
+		wayTown(ringStops(4), k[1], k[2], function(m, g, C)
+			local asked = C.asked()
+			C.round(0.5, asked)
+			g.kind = "loop"
+			local ev = C.ask().orderEval
+			eq(ev.ways, nil); eq(ev.dir, "cw"); eq(orderOf(m, g), asked); eq(C.n, 2, "its two lines")
+			g.kind = "p2p"
+			eq(C.ask().orderEval, nil); eq(C.n, 1)
+			g.kind = "loop1"
+			g.order = { "n1", "n2", "n3", "n4" }
+			eq(C.ask().orderEval, nil); eq(C.n, 1); eq(orderOf(m, g), "n1,n2,n3,n4")
+			-- as built, with the order it was built with
+			g.order, g.builtOrder, g.lines = nil, { "n2", "n1", "n3", "n4" }, { 990 }
+			g.built = planMod.signature(m.state, g); planMod.markRouteBuilt(g)
+			eq(planMod.status(m.state, g), "built")
+			eq(C.ask().orderEval, nil); eq(orderOf(m, g), "n2,n1,n3,n4"); eq(planMod.status(m.state, g), "built")
+			for _, c in ipairs(C.calls) do eq(c, C.calls[1]) end
+		end)
+	end
+end)
+
+settingTest("spec 11.94 way: a changed setting is answered at once from the ways searched, the same way with either; the record is written once the way is known, once; the stops' order in the plan does not matter", function()
+	for _, k in ipairs(KINDS) do
+		wayTown(ringStops(4), k[1], k[2], function(m, g, C)
+			local asked = C.asked()
+			C.round(0.8, asked)
+			C.ask()
+			eq(orderOf(m, g), back(asked))
+			eq(model.setSetting(m, "turn", "ccw"), true)
+			local info = model.routeInfo(m, g)
+			eq(info.wayPending, nil); eq(orderOf(m, g), back(asked)); eq(info.orderEval.dir, "ccw"); eq(info.orderEval.dirWhy, "round")
+			eq(info.orderEval.ways.asked, 800); eq(info.orderEval.ways.back, 1000)
+			model.prepareWays(m); eq(C.n, 2)
+			eq(model.setSetting(m, "turn", "cw"), true)
+			-- the record of a press of おすすめの順
+			trace.reset()
+			g.order = { "n1", "n3", "n2", "n4" }
+			C.ask()
+			truthy(model.autoOrder(m, 0))
+			-- (what the window asks before the search)
+			model.routeInfo(m, g); model.orderIds(m, g)
+			model.prepareWays(m); model.routeInfo(m, g); model.prepareWays(m)
+			local e = trace.read({ kind = "route.order" }).entries
+			eq(#e, 1, k[1] .. k[2]); eq(e[1].data.why, "reorder"); eq(e[1].data.order, back(asked)); eq(e[1].data.dirWhy, "cost")
+			eq(e[1].data.ways.back, 800)
+			-- the stops in another order in the plan
+			local st = m.state.stops
+			for i = 1, math.floor(#st / 2) do st[i], st[#st + 1 - i] = st[#st + 1 - i], st[i] end
+			C.ask()
+			eq(orderOf(m, g), back(asked))
+		end)
+	end
+end)
+
+settingTest("spec 11.94 way: the standard bus loops' other way round takes the pairs left by every line drawn: none left, not compared and not later either; the other groups' lines as without it", function()
+	if platformsMod.choice() ~= "round" then return end
+	local keepLimit = model.ROUND_PAIRS_ALL
+	local ok, err = pcall(function()
+		for _, limit in ipairs({ 1000, 32, 31, 47, 48 }) do
+			wayTown(ringStops(6), "std", "bus", function(m, g, C)
+				-- two groups of three stops; two platforms a stop, off the hub:
+				-- a round is 3 legs of 4 pairs
+				truthy(model.act(m, "x", function(st) return planMod.newGroupFrom(st, "n1", "bus") end))
+				local g2 = planMod.group(m.state, m.state.current)
+				for i = 1, 6 do planMod.stop(m.state, "n" .. i).group = i <= 3 and 0 or g2.id end
+				for _, x in ipairs({ g, g2 }) do x.kind, x.kindAuto, x.noHub, x.order = "loop1", nil, true, nil end
+				fakeRead.stopNodes = function(e) return { { entity = e, index = 0 }, { entity = e, index = 1 } } end
+				model.ROUND_PAIRS_ALL = limit == 1000 and 1000 or limit - 8
+				local info = C.ask()
+				local info2 = model.routeInfo(m, g2)
+				-- (24 for the lines drawn, 12 more a group for the other way)
+				local L = model.ROUND_PAIRS_ALL
+				eq(info.platformChoice[1].why, L < 12 and "tooManyAll" or nil)
+				eq(info2.platformChoice[1].why, L < 24 and "tooManyAll" or nil, "limit " .. L)
+				eq(info.orderEval.ways.why, L < 36 and "tooManyAll" or nil, "limit " .. L)
+				eq(info2.orderEval.ways.why, L < 48 and "tooManyAll" or nil, "limit " .. L)
+				for _, l in ipairs(C.logs) do truthy(L < 24 or l.key ~= "roundbudget", "told of a line drawn") end
+				eq(m.roundCapped["0:1"], nil); eq(m.roundCapped[g2.id .. ":1"], L < 24 and true or nil)
+				-- room again: the way stays as it was, not compared
+				if L >= 24 and L < 48 then
+					local was = orderOf(m, g2)
+					C.put(was, 1000); C.put(back(was), 100)
+					model.ROUND_PAIRS_ALL = 1000
+					local n = C.n
+					model.prepareWays(m)
+					eq(C.n, n); eq(orderOf(m, g2), was); eq(model.routeInfo(m, g2).orderEval.ways.why, "tooManyAll")
+				end
+			end)
+		end
+	end)
+	model.ROUND_PAIRS_ALL = keepLimit
+	if not ok then error(err, 0) end
+end)
+
+settingTest("spec 11.94 way: a Standard tram loop whose way its cost set does not go to Custom when the setting changes; judged after an edit once the way is known; an Undo before, its Redo judged at the next read", function()
+	wayTown(ringStops(4), "std", "tram", function(m, g, C)
+		local asked = C.asked()
+		C.round(0.8, asked)
+		C.ask()
+		eq(model.setSetting(m, "turn", "ccw"), true)
+		eq(g.autoCustom, nil); eq(g.wayWait, nil)
+		model.prepareWays(m); eq(model.applyAutoCustom(m), false); eq(g.tramMode, "vanilla")
+		eq(model.setSetting(m, "turn", "cw"), true)
+		-- a hand order the same as the one the cost sets: no leg changed
+		g.order = {}
+		for id in back(asked):gmatch("[^,]+") do g.order[#g.order + 1] = id end
+		C.ask()
+		truthy(model.autoOrder(m, 0))
+		g = again(m, g)
+		eq(g.autoCustom, nil); truthy(g.wayWait, "to judge")
+		model.prepareWays(m)
+		eq(orderOf(m, g), back(asked)); eq(g.wayWait, nil); eq(g.autoCustom, nil)
+		-- another order: marked once known
+		g.order = { "n1", "n3", "n2", "n4" }
+		C.ask()
+		truthy(model.autoOrder(m, 0))
+		model.undo(m)
+		eq(again(m, g).autoCustom, nil); eq(again(m, g).wayWait, nil)
+		model.redo(m)
+		model.prepareWays(m)
+		eq(again(m, g).autoCustom, true); eq(again(m, g).autoCustomBy, "reorder")
+		model.undo(m)
+		truthy(model.autoOrder(m, 0))
+		model.prepareWays(m)
+		eq(again(m, g).autoCustom, true); eq(again(m, g).autoCustomBy, "reorder")
+	end)
+end)
+
+settingTest("spec 11.94 way: an edit still to judge, another before the search, and the last undone: the first judged; one that changes no leg, undone and redone before the search: no mark", function()
+	wayTown(ringStops(4), "std", "tram", function(m, g, C)
+		local asked = C.asked()
+		C.round(0.8, asked)
+		g.order = { "n1", "n3", "n2", "n4" }
+		C.ask()
+		truthy(model.autoOrder(m, 0))
+		truthy(model.moveStop(m, 0, "n1", 1))
+		model.undo(m)
+		eq(again(m, g).order, nil); eq(again(m, g).autoCustom, nil, "not known yet")
+		model.prepareWays(m)
+		eq(again(m, g).autoCustom, true, "the first edit"); eq(again(m, g).autoCustomBy, "reorder")
+		eq(again(m, g).wayWait, nil)
+		-- the order the cost sets, given by hand
+		g = again(m, g)
+		g.autoCustom, g.autoCustomBy, g.order = nil, nil, {}
+		for id in back(asked):gmatch("[^,]+") do g.order[#g.order + 1] = id end
+		C.ask()
+		truthy(model.autoOrder(m, 0))
+		model.undo(m); model.redo(m)
+		eq(again(m, g).order, nil)
+		model.prepareWays(m)
+		eq(orderOf(m, g), back(asked)); eq(again(m, g).autoCustom, nil, "no leg changed"); eq(again(m, g).wayWait, nil)
+	end)
+end)
+
+settingTest("spec 11.94 way: a build keeps the way the map showed also when the line drawn has lost a leg's way; the answer of another order is not taken for one still to be searched", function()
+	for _, k in ipairs(KINDS) do
+		wayTown(ringStops(4), k[1], k[2], function(m, g, C)
+			local asked = C.asked()
+			C.round(0.8, asked)
+			C.ask()
+			eq(orderOf(m, g), back(asked))
+			m.busy = true
+			m.vlines, m.routes = {}, {}
+			C.legs["hub>" .. back(asked):match("^[^,]+")] = false
+			model.prepareWays(m)
+			eq(orderOf(m, g), back(asked), k[1] .. k[2]); eq(model.routeInfo(m, g).noWayLegs, 1)
+			m.busy = false
+			-- a stop fewer: as the setting has it until searched
+			C.round(0.8, asked)
+			C.ask()
+			eq(orderOf(m, g), back(asked))
+			truthy(model.leave(m, "n4"))
+			local three = C.asked()
+			eq(select(2, three:gsub(",", "")), 2)
+			local info = model.routeInfo(m, planMod.group(m.state, 0))
+			eq(info.wayPending, true); eq(info.wayHeld, nil); eq(orderOf(m, g), three); eq(info.orderEval.ways.why, "pending")
+		end)
+	end
+end)
+
+settingTest("spec 11.94 way: two ways not compared stay so when the setting changes and changes back: a search that failed, and the line drawn itself past the pairs, with room again since", function()
+	for _, k in ipairs(KINDS) do
+		wayTown(ringStops(4), k[1], k[2], function(m, g, C)
+			local asked = C.asked()
+			C.round(0.5, asked)
+			C.fail = function(_, n) return n == 2 end
+			eq(C.ask().orderEval.ways.why, "error")
+			eq(model.setSetting(m, "turn", "ccw"), true)
+			local info = model.routeInfo(m, g)
+			eq(info.wayPending, nil, k[1] .. k[2]); eq(info.orderEval.ways.why, "error"); eq(orderOf(m, g), back(asked))
+			model.prepareWays(m)
+			eq(C.n, 3, "the line drawn"); eq(model.routeInfo(m, g).orderEval.ways.why, "error")
+			eq(model.setSetting(m, "turn", "cw"), true)
+			eq(orderOf(m, g), asked); eq(model.routeInfo(m, g).orderEval.ways.why, "error")
+		end)
+	end
+	if platformsMod.choice() ~= "round" then return end
+	local keepLimit = model.ROUND_PAIRS_ALL
+	local ok, err = pcall(wayTown, ringStops(4), "std", "bus", function(m, g, C)
+		local asked = C.asked()
+		C.round(0.5, asked)
+		fakeRead.stopNodes = function(e) return { { entity = e, index = 0 }, { entity = e, index = 1 } } end
+		model.ROUND_PAIRS_ALL = 1
+		eq(C.ask().orderEval.ways.why, "tooManyAll"); eq(m.roundCapped["0:1"], true, "the build picks leg by leg")
+		model.ROUND_PAIRS_ALL = 1000
+		for _, turn in ipairs({ "ccw", "cw", "ccw" }) do
+			eq(model.setSetting(m, "turn", turn), true)
+			model.prepareWays(m)
+			-- (worked out again, as with any change of the group)
+			m.routes = {}
+			local info = model.routeInfo(m, g)
+			eq(info.platformChoice[1].why, nil, "the line drawn has room"); eq(m.roundCapped["0:1"], nil)
+			eq(info.orderEval.ways.why, "tooManyAll", turn); eq(orderOf(m, g), turn == "cw" and asked or back(asked))
+		end
+	end)
+	model.ROUND_PAIRS_ALL = keepLimit
+	if not ok then error(err, 0) end
+end)
+
+settingTest("spec 11.94 way: the time and the searches of the way round not drawn are told apart in ways.platforms, and count in the slow line", function()
+	if platformsMod.choice() ~= "round" then return end
+	for _, f in ipairs({ 0.8, 1.2 }) do
+		wayTown(ringStops(4), "std", "bus", function(m, g, C)
+			local asked = C.asked()
+			C.round(f, asked)
+			C.choice = function(n) return { mode = "round", ms = n == 1 and 90 or 130, searches = n == 1 and 16 or 20, round = 5, greedy = 5,
+				changed = 0, capped = 0 } end
+			trace.reset()
+			C.logs = {}
+			C.ask()
+			local e = trace.read({ kind = "ways.platforms" }).entries
+			eq(#e, 1)
+			local p = e[1].data.platforms
+			-- (the way asked is searched first; drawn is the one chosen)
+			eq(p.lines, 1); eq(p.ms, f < 1 and 130 or 90); eq(p.otherMs, f < 1 and 90 or 130)
+			eq(p.searches, f < 1 and 20 or 16); eq(p.otherSearches, f < 1 and 16 or 20)
+			local slow = 0
+			for _, l in ipairs(C.logs) do if l.key == "routesearchslow" then slow = slow + 1 end end
+			eq(slow, 1, "220 ms")
+		end)
+	end
+end)
+
+settingTest("spec 11.94 way: while a build runs the lines keep the way the map showed, though the streets it lays drop the ways searched", function()
+	for _, k in ipairs(KINDS) do
+		wayTown(ringStops(4), k[1], k[2], function(m, g, C)
+			local asked = C.asked()
+			C.round(0.8, asked)
+			C.ask()
+			-- (the streets read again at the press, then the build)
+			m.vlines, m.routes = {}, {}
+			eq(orderOf(m, g), back(asked)); eq(model.routeInfo(m, g).wayPending, true)
+			m.busy = true
+			C.round(1.5, asked)
+			m.vlines, m.routes = {}, {}
+			C.calls, C.n = {}, 0
+			model.prepareWays(m)
+			eq(orderOf(m, g), back(asked)); eq(C.n, 1, "the line drawn only")
+			-- it ended with the group not built: chosen again
+			m.busy = false
+			model.prepareWays(m)
+			eq(orderOf(m, g), asked); eq(C.n, 2)
+		end)
+	end
+end)
+
+settingTest("spec 11.94 way: a line built the way its cost set: that order in the game, its name the way it runs, built since; おすすめの順に並べ直す of one in the game turns it", function()
+	wayTown(ringStops(4), "std", "bus", function(m, g, C)
+		local asked = C.asked()
+		C.round(0.8, asked)
+		C.ask()
+		buildIt(m)
+		g = again(m, g)
+		eq(planMod.status(m.state, g), "built"); eq(table.concat(g.order or g.builtOrder, ","), back(asked))
+		eq(orderOf(m, g), back(asked))
+		eq(model.lineTurn(m, g, 1, model.orders(m, g)[1], model.groupHub(m, g)), "ccw")
+		-- a line in the game the other way round stays so until the press
+		g.order, g.builtOrder = {}, {}
+		for id in asked:gmatch("[^,]+") do table.insert(g.order, id); table.insert(g.builtOrder, id) end
+		g.built = planMod.signature(m.state, g)
+		C.ask()
+		eq(orderOf(m, g), asked); eq(planMod.status(m.state, g), "built"); eq(C.n, 1)
+		truthy(model.autoOrder(m, 0))
+		model.prepareWays(m)
+		g = again(m, g)
+		eq(orderOf(m, g), back(asked)); eq(planMod.status(m.state, g), "changed")
+		eq(model.lineTurn(m, g, 1, model.orders(m, g)[1], model.groupHub(m, g)), "ccw")
+	end)
+end)
+
+settingTest("spec 11.94 way: the name the build gives a loop its cost turned says the way it runs, not the setting's", function()
+	for lang, word in pairs({ en = { ccw = "CCW", cw = "CW" }, ja = { ccw = "左回り", cw = "右回り" } }) do
+		for turn, runs in pairs({ cw = "ccw", ccw = "cw" }) do
+			wayTown(ringStops(4), "std", "bus", function(m, g, C)
+				settings.set("turn", turn)
+				C.round(0.8, C.asked())
+				C.ask()
+				local from = #sent
+				local ok, err = pcall(langStrings, lang, function() buildIt(m) end)
+				if not ok then error(err, 0) end
+				local names = {}
+				for i = from + 1, #sent do
+					if type(sent[i]) == "table" and type(sent[i].name) == "string" then names[#names + 1] = sent[i].name end
+				end
+				eq(#names, 1)
+				local want = langStrings(lang)["BHP_LINE_NAME_" .. runs:upper()]
+				truthy(want:find(word[runs], 1, true), want)
+				eq(names[1], (want:gsub("{(%w+)}", { town = m.snap.name, group = planMod.groupName(planMod.group(m.state, 0)) })))
+			end)
+		end
+	end
+end)
+
+-- the terminal measured in the game (tests/hubterminal.lua) as the hub,
+-- its platforms those listed, and three stops on a road from its -x mouth
+-- (n1) over n2 to its +x mouth (n3); clockwise is n1, n2, n3
+local function terminalTown(platforms, fn)
+	local T = dofile(root .. "/tests/hubterminal.lua")
+	local h = assert(model.open(43)).snap.shape
+	wayTown({ { x = h.x - 300, y = h.y + 200, name = "W" }, { x = h.x, y = h.y + 500, name = "N" }, { x = h.x + 300, y = h.y + 200, name = "E" } },
+		"bhp", "tram", function(m, g, C)
+		local hub = model.groupHub(m, g)
+		for i, d in ipairs({ { -300, 200 }, { 0, 500 }, { 300, 200 } }) do
+			local s = m.state.stops[i]
+			s.x, s.y, s.cx, s.cy, s.mx, s.my = hub.x + d[1], hub.y + d[2], nil, nil, nil, nil
+		end
+		local function lanesOf(list, speed)
+			local out = {}
+			for i, l in ipairs(list) do
+				out[i] = { index = l[1], fromE = l[2], fromI = l[3], toE = l[4], toI = l[5], length = l[6], speed = speed, curve = speed, offset = 0 }
+			end
+			return out
+		end
+		local ent = {}
+		for i, s in ipairs(m.state.stops) do ent[i] = s.entity end
+		local G = lanesMod.build({ entities = {
+			{ entity = 6022, kind = "station", lanes = lanesOf(T.STATION, 5.56) },
+			{ entity = 31567, kind = "part", lanes = lanesOf(T.PART, 5.56) },
+			-- the mouths' streets on to the first and the last stop, both ways
+			{ entity = 30088, kind = "street", lanes = lanesOf({ { 0, ent[1], 0, 31580, 2, 300 }, { 1, 31580, 3, ent[1], 0, 300 } }, 13.89) },
+			{ entity = 30089, kind = "street", lanes = lanesOf({ { 0, ent[3], 0, 31339, 2, 300 }, { 1, 31339, 3, ent[3], 0, 300 } }, 13.89) },
+			{ entity = 901, kind = "street", lanes = lanesOf({ { 0, ent[1], 0, ent[2], 0, 400 }, { 1, ent[2], 0, ent[1], 0, 400 } }, 13.89) },
+			{ entity = 902, kind = "street", lanes = lanesOf({ { 0, ent[2], 0, ent[3], 0, 400 }, { 1, ent[3], 0, ent[2], 0, 400 } }, 13.89) },
+		} })
+		local at = { [0] = 3, [1] = 10, [2] = 72, [3] = 77 }
+		local nodes, list = {}, {}
+		for i, t in ipairs(platforms) do
+			nodes[i] = { entity = 6022, index = at[t] }
+			list[i] = { terminal = t, node = lanesMod.nodeKey(6022, at[t]) }
+		end
+		fakeRead.stopNodes = function(e)
+			if e == hub.group then return nodes end
+			return { { entity = e, index = 0 } }
+		end
+		local keepC, keepS = model.bhpContext, model.searchBhp
+		-- (the real search, counted)
+		model.searchBhp = C.real
+		model.bhpContext = function(mm, gg)
+			local r = { mode = "bhp", turn = 0, homes = 0, hub = 2 }
+			local info = lanesMod.hub(G, { terminal = true, stations = 6022, platforms = list })
+			return { route = r, tram = true, graph = G, hub = info, costs = lanesMod.hubCosts(lanesMod.costs(G, { route = r }), info, { route = r }) }
+		end
+		local ok, err = pcall(fn, m, g, C)
+		model.bhpContext, model.searchBhp = keepC, keepS
+		if not ok then error(err, 0) end
+	end)
+end
+
+local function legSum(grp)
+	local sum, loops = 0, 0
+	for _, l in ipairs(grp.lines[1].legs) do
+		eq(l.source, "bhp")
+		sum, loops = sum + l.cost.total, loops + (l.hubLoops or 0)
+	end
+	return sum, loops
+end
+
+settingTest("spec 11.94 way: a hub whose platforms run one way (measured lanes): the loop runs the way that does not go round in it, with either setting; the round told is that of the ways drawn", function()
+	for _, turn in ipairs({ "cw", "ccw" }) do
+		for _, c in ipairs({ { { 2 }, "n3,n2,n1", "ccw" }, { { 2, 3 }, "n3,n2,n1", "ccw" }, { { 0 }, "n1,n2,n3", "cw" } }) do
+			terminalTown(c[1], function(m, g, C)
+				settings.set("turn", turn)
+				C.ask()
+				local grp = assert(dump.paths(m, { group = 0 })).groups[1]
+				local ev = grp.orderEval
+				eq(orderOf(m, g), c[2], turn); eq(ev.dir, c[3]); eq(ev.dirWhy, c[3] == turn and "round" or "cost")
+				local sum, loops = legSum(grp)
+				eq(loops, 0, "no way round in the hub")
+				near(c[3] == turn and ev.ways.asked or ev.ways.back, sum, 0.3); eq(ev.ways.unit, "s")
+				-- the other way: round in the hub to go in and to go out
+				truthy((c[3] == turn and ev.ways.back or ev.ways.asked) > sum + 100)
+			end)
+		end
+	end
+end)
+
+settingTest("spec 11.94 way: a hub with platforms both ways (measured lanes): as the setting says, both rounds those of the ways drawn", function()
+	local seen = {}
+	for _, turn in ipairs({ "cw", "ccw" }) do
+		terminalTown({ 0, 1, 2, 3 }, function(m, g, C)
+			settings.set("turn", turn)
+			C.ask()
+			local grp = assert(dump.paths(m, { group = 0 })).groups[1]
+			eq(grp.orderEval.dir, turn); eq(grp.orderEval.dirWhy, "round")
+			local sum, loops = legSum(grp)
+			eq(loops, 0); near(grp.orderEval.ways.asked, sum, 0.3)
+			seen[turn] = { sum = sum, back = grp.orderEval.ways.back }
+		end)
+	end
+	near(seen.cw.back, seen.ccw.sum, 0.3); near(seen.ccw.back, seen.cw.sum, 0.3)
+end)
+end)()
+
 ------------------------------------------------------------------------
 -- spec 11.83: a far depot is asked about before the purchase
 ------------------------------------------------------------------------
@@ -74411,7 +77299,10 @@ end
 local function keyed(fn)
 	local keep = _
 	_ = function(k)
-		if k:find("^BHP_FARDEPOT_BODY") or k:find("^BHP_FARDEPOT_ROW") then return k .. " line={line} km={km}" end
+		-- (its second line is BHP_FARDEPOT_ASK, as in strings.json)
+		if k == "BHP_FARDEPOT_BODY" then return k .. " line={line} km={km}\nBHP_FARDEPOT_ASK" end
+		if k:find("^BHP_FARDEPOT_ROW") then return k .. " line={line} km={km}" end
+		if k == "BHP_FARDEPOT_NAMED" then return k .. " line={line} depot={depot} km={km}" end
 		if k:find("^BHP_FARDEPOT_MORE") or k:find("^BHP_WHY_") then return k .. " n={n}" end
 		return k
 	end
@@ -74439,11 +77330,11 @@ local function farWindow(fn, start)
 		local w = { up = {}, asked = 0, ui = require(P .. "ui.lua").get() }
 		local wapi = { removeAllWindows = function() end, addSingletonWindow = function() end,
 			moveSingletonWindowToFront = function() end,
-			addWindow = function(r, key, p)
+			addWindow = function(r, key, p, modal)
 				if w.noWindow and key == dlg.FAR_KEY then error("no room") end
 				eq(r, Dialog)
 				if key == dlg.FAR_KEY then
-					w.asked = w.asked + 1
+					w.asked, w.modal = w.asked + 1, modal
 					eq(w.up[dlg.NOTICE_KEY], nil, "over a failure's dialog")
 				end
 				w.up[key] = p
@@ -74452,6 +77343,25 @@ local function farWindow(fn, start)
 		w.gc = { windowContainer = { get = function() return { getApi = function() return wapi end } end } }
 		function w.far() return w.up[dlg.FAR_KEY] end
 		function w.notice() return w.up[dlg.NOTICE_KEY] end
+		-- the rows over its text (spec 11.91) drawn as the window's body does;
+		-- their texts; the n-th "Show depot" pressed
+		function w.rows() return w.body(assert(w.far(), "no question is up")) end
+		function w.body(p)
+			return react.render(react.RegisterRecipe("FarRows", function()
+				return builtin.BoxLayout{ orientation = 2, children = { p.makeContent() } }
+			end)({}))
+		end
+		function w.rowTexts()
+			local out = {}
+			for _, n in ipairs(widgets(w.rows(), "TextView")) do
+				if n.params.text ~= "BHP_FARDEPOT_SHOW" then out[#out + 1] = n.params.text end
+			end
+			return out
+		end
+		function w.show(i)
+			assert(widgets(w.rows(), "Button")[i], "no button " .. i).params.onClick()
+			runJoins()
+		end
 		function w.answer(how)
 			local p = assert(w.far(), "no question is up")
 			if how == "ok" then p.onClose(); p.choices[1].onClick()
@@ -74529,10 +77439,30 @@ end
 ------------------------------------------------------------------------
 -- far
 ------------------------------------------------------------------------
+test("spec 11.90 depot: the setting's distance, exactly it is far; none: never far, the depot looked for as before", function()
+	local settings = require(P .. "settings.lua")
+	local ok, err = pcall(world, function(G)
+		depots(G, function(D)
+			for _, c in ipairs({ { "1", 1000 }, { "2", 2000 }, { "5", 5000 }, { "none", nil } }) do
+				settings.set("fardepot", c[1])
+				for _, at in ipairs({ 999, 1000, 1999, 2000, 4999, 5000, 90000 }) do
+					D.pos[701] = { 0, at }
+					local n = D.searches
+					local r = build.depotCheck("bus", 5, 1, 2)
+					eq(r.depot, 701); eq(r.depotM, at); eq(D.searches, n + 1)
+					eq(r.far, c[2] ~= nil and at >= c[2], c[1] .. " km at " .. at)
+				end
+			end
+		end)
+	end)
+	settings._reset()
+	if not ok then error(err, 0) end
+end)
+
 test("spec 11.83 far: 1999 m is not far, 2000 m is; from the nearest stop of the line, at the depot the game finds", function()
 	world(function(G)
 		depots(G, function(D)
-			eq(build.DEPOT_FAR, FAR)
+			eq(build.depotFarM(), FAR)
 			D.points[5] = { { x = 0, y = 9000 }, { x = 0, y = 100 }, { x = 4000, y = 0 } }
 			D.pos[701] = { 0, 100 - 1999 }
 			local c = build.depotCheck("bus", 5, 1, 2)
@@ -74648,9 +77578,10 @@ test("spec 11.83 add: a near depot buys at once as before; a far one asks first,
 			eq(#D.buys, 0, "bought before the answer"); eq(m.busy, false)
 			local p = assert(w.far(), "not asked")
 			eq(p.windowTitle, "BHP_FARDEPOT_TITLE")
-			truthy(p.displayText:find("BHP_FARDEPOT_BODY", 1, true) == 1, p.displayText)
-			truthy(p.displayText:find("km=5.0", 1, true), p.displayText)
-			truthy(p.displayText:find("\nBHP_FARDEPOT_NOTYET_ADD$"), p.displayText)
+			local rows = w.rowTexts()
+			eq(#rows, 1); truthy(rows[1]:find("BHP_FARDEPOT_NAMED", 1, true) == 1, rows[1])
+			truthy(rows[1]:find("km=5.0", 1, true), rows[1])
+			eq(p.displayText, "BHP_FARDEPOT_ASK\nBHP_FARDEPOT_NOTYET_ADD")
 			eq(p.choices[1].text, "BHP_FARDEPOT_OK"); eq(p.choices[1].isSecondary, true, "Enter is やめる")
 			eq(p.choices[2].text, "BHP_REPLACE_CANCEL"); eq(p.choices[2].isSecondary, nil); eq(p.onBackChoiceIndex, 2)
 			local rec = m.lastBuy.items[1]
@@ -74672,12 +77603,12 @@ test("spec 11.83 add: a near depot buys at once as before; a far one asks first,
 	end)
 end)
 
-test("spec 11.83 add: やめる, Enter, Esc and a click outside: one answer each, nothing bought, asked again at the next press; この車庫で購入: not asked again for that line and depot, but for another depot or line", function()
+test("spec 11.83 add: やめる, Enter and Esc: one answer each (a click outside does not close it, spec 11.91), nothing bought, asked again at the next press; この車庫で購入: not asked again for that line and depot, but for another depot or line", function()
 	farWindow(function(w, D, G, m)
-		for i, how in ipairs({ "cancel", "enter", "esc", "outside" }) do
+		for i, how in ipairs({ "cancel", "enter", "esc" }) do
 			trace.reset()
 			w.add(801)
-			eq(w.asked, i, how)
+			eq(w.asked, i, how); eq(w.far().closeOnPressOutside, false)
 			w.answer(how)
 			eq(answers(), "asked,no", how)
 			eq(#D.buys, 0, how); eq(w.far(), nil, how); eq(m.farAsk, nil, how); eq(m.busy, false)
@@ -74703,7 +77634,7 @@ test("spec 11.83 add: やめる, Enter, Esc and a click outside: one answer each
 	end)
 end)
 
-test("spec 11.83 add: a click outside whose later step never came is やめる at the window's next step", function()
+test("spec 11.83 add: an onClose alone whose later step never came is やめる at the window's next step", function()
 	farWindow(function(w, D, G, m)
 		w.add(801)
 		w.far().onClose()
@@ -74791,7 +77722,7 @@ test("spec 11.83 add: the question cannot be shown: nothing bought, one warn, it
 		for _, l in ipairs(D.logs) do if l.level == "warn" then n = n + 1 end end
 		eq(n, 1); eq(answers(), "asked,nodialog")
 		local p = assert(w.notice(), "not told")
-		eq(p.windowTitle, "BHP_FARDEPOT_TITLE"); truthy(p.displayText:find("BHP_FARDEPOT_BODY", 1, true) == 1, p.displayText)
+		eq(p.windowTitle, "BHP_FARDEPOT_TITLE"); truthy(p.displayText:find("BHP_FARDEPOT_NAMED", 1, true) == 1, p.displayText)
 		truthy(p.displayText:find("\nBHP_FARDEPOT_NOTYET_ADD$"), p.displayText)
 		eq(m.messageKind, "fail")
 		eq(m.farOk, nil)
@@ -74823,9 +77754,7 @@ test("spec 11.83 build: the near lines get their buses, the far ones (a loop's t
 			eq(#b.lines, 2)
 			for _, l in ipairs(b.lines) do eq(#G.lines[l].vs, 0) end
 			eq(w.notice(), nil); eq(w.asked, 1)
-			local text = w.far().displayText
-			local __, rows = text:gsub("BHP_FARDEPOT_ROW", "")
-			eq(rows, 2, text); truthy(text:find("BHP_FARDEPOT_ASK\nBHP_FARDEPOT_NOTYET$"), text); eq(text:find("BHP_FARDEPOT_MORE", 1, true), nil)
+			eq(#w.rowTexts(), 2); eq(w.far().displayText, "BHP_FARDEPOT_ASK\nBHP_FARDEPOT_NOTYET")
 			eq(#m.lastBuy.held, 2); eq(m.lastBuy.held[1].depotM, 5000); eq(m.lastBuy.held[1].n, 3)
 			eq(m.built.cost, 2000)
 			-- one vehicle after the other, busy to the end
@@ -74936,8 +77865,8 @@ test("spec 11.83 build: a pair said yes to is bought without a question; a line 
 	end
 end)
 
--- another consist in the kind's list, the one chosen from now on; the key
--- of the one that was
+-- another consist in the kind's list, which the player cannot choose now, made
+-- the one chosen (as the lists read again may); the key of the one that was
 local function chooseOther(m, kind)
 	local c = m.consists[kind]
 	local was = model.chosen(m, kind)
@@ -74945,8 +77874,9 @@ local function chooseOther(m, kind)
 	for k, v in pairs(was) do row[k] = v end
 	row.key = was.key .. "-other"
 	c.list[#c.list + 1] = row
-	truthy(model.chooseConsist(m, kind, row.key))
-	eq(model.chosen(m, kind).key, row.key)
+	eq(controls.chooseConsist(m, kind, row.key), false, "chosen while asked")
+	eq(model.chosen(m, kind).key, was.key)
+	c.chosen, c.why = row.key, "user"
 	return was.key
 end
 
@@ -75023,7 +77953,7 @@ test("spec 11.83 build: the purchases the game refused after the question are in
 	end)
 end)
 
-test("spec 11.83 build and add: another consist chosen while asked: the one of the press is bought, bus and tram", function()
+test("spec 11.83 build and add: no other consist can be chosen while asked (spec 11.91), and one that comes to be the chosen all the same: the one of the press is bought, bus and tram", function()
 	for _, c in ipairs({ { kind = "bus", line = 801 }, { kind = "tram", line = 804 } }) do
 		farWindow(function(w, D, G, m)
 			w.add(c.line)
@@ -75056,12 +77986,12 @@ test("spec 11.83 build: five lines at most in the text, the rest counted", funct
 	for i = 1, 7 do items[i] = { line = 7000 + i, depot = 701, depotM = 2000 + 100 * i, name = "G" .. i, n = 1 } end
 	m.farAsk = { from = "build", items = items }
 	keyed(function()
-	local text = model.farDialog(m).text
-	local __, rows = text:gsub("BHP_FARDEPOT_ROW", "")
+	local text = model.farDialog(m).full
+	local __, rows = text:gsub("BHP_FARDEPOT_NAMED", "")
 	eq(rows, 5); truthy(text:find("km=2.5", 1, true)); eq(text:find("km=2.6", 1, true), nil)
 	truthy(text:find("BHP_FARDEPOT_MORE n=2", 1, true), text)
 	m.farAsk.items = { items[1], items[2], items[3], items[4], items[5] }
-	eq(model.farDialog(m).text:find("BHP_FARDEPOT_MORE", 1, true), nil)
+	eq(model.farDialog(m).full:find("BHP_FARDEPOT_MORE", 1, true), nil)
 	end)
 end)
 
@@ -75199,7 +78129,7 @@ test("spec 11.83 e2e: state.farDepot and fardepot, the buttons' own functions; r
 		local st = proto.state({ town = 42, name = "M", plan = m.state, ui = bridge.snapshot() })
 		eq(st.farDepot.shown, true); eq(st.farDepot.from, "add"); eq(#st.farDepot.items, 1)
 		eq(st.farDepot.items[1].line, 801); eq(st.farDepot.items[1].depot, 701); eq(st.farDepot.items[1].m, 5000)
-		eq(st.farDepot.text, w.far().displayText)
+		eq(st.farDepot.text, w.rowTexts()[1] .. "\n" .. w.far().displayText)
 		eq(bridge.run({ seq = 2, op = "addconsist", args = { group = glGroup(m, 804).id } }).why, "farDepot")
 		r = bridge.run({ seq = 3, op = "fardepot", args = { ok = false } })
 		eq(r.changed, true); eq(r.started, nil); eq(#D.buys, 0); eq(w.far(), nil)
@@ -75239,6 +78169,2514 @@ test("spec 11.83: the new texts in the 13 languages with the same values as Engl
 	eq(en.BHP_FARDEPOT_NOTYET_ADD, "This purchase has not been made yet.")
 	eq(ja.BHP_FARDEPOT_OK, "この車庫で購入"); eq(en.BHP_FARDEPOT_OK, "Buy from there")
 end)
+
+------------------------------------------------------------------------
+-- spec 11.91: the far depot's name in the question, and "Show depot"
+------------------------------------------------------------------------
+do
+local CON = 702 -- the construction of the far depot (depots: depot + 1)
+
+-- showing(fn): farWindow with the camera and the screen made up. C.moves:
+-- the camera's commands ({ x, y }); C.rect: the planner on the screen (nil:
+-- not read), C.view the screen and the camera's distance; the ground under a
+-- screen point is 2 m a pixel from the camera's place (C.ground); C.names:
+-- the names by entity (else "?")
+local function showing(fn, start)
+	local geometryView = { w = 1920, h = 1080, z = 900 }
+	local C = { moves = {}, view = geometryView, rect = { x0 = 0, y0 = 0, x1 = 10, y1 = 10 }, names = {}, asked = 0, gone = {} }
+	C.ground = function(px, py) return 5000 + 2 * (px - C.view.w / 2), 7000 - 2 * (py - C.view.h / 2) end
+	local keep = { fakeRead.moveCamera, fakeRead.isDepot, fakeRead.cameraView, fakeRead.groundAt, fakeRead.name, bridge.plannerNow }
+	fakeRead.moveCamera = function(x, y)
+		C.moves[#C.moves + 1] = { x, y }
+		if C.cameraError then return { error = "no camera" } end
+		return { sent = { x = x, y = y } }
+	end
+	fakeRead.isDepot = function(d) return not C.gone[d] end
+	fakeRead.cameraView = function() if C.view then return C.view end return nil, "no size" end
+	fakeRead.groundAt = function(px, py)
+		C.asked = C.asked + 1
+		if C.groundWhy then return nil, C.groundWhy end
+		return C.ground(px, py)
+	end
+	fakeRead.name = function(e)
+		if e == 701 or e == CON then return C.names[e] or "?" end
+		return keep[5](e)
+	end
+	C.names[701] = "West Yard"
+	local ok, err = pcall(farWindow, function(w, D, G, m)
+		bridge.plannerNow = function() if C.rect then return C.rect end return nil, "no node" end
+		m.resize = m.resize or {}
+		m.resize.uiScale = 1
+		return fn(w, D, G, m, C)
+	end, start)
+	fakeRead.moveCamera, fakeRead.isDepot, fakeRead.cameraView, fakeRead.groundAt, fakeRead.name, bridge.plannerNow =
+		keep[1], keep[2], keep[3], keep[4], keep[5], keep[6]
+	if not ok then error(err, 0) end
+end
+
+local function warns(D)
+	local n = 0
+	for _, l in ipairs(D.logs) do if l.level == nil or l.level == "warn" then n = n + 1 end end
+	return n
+end
+
+------------------------------------------------------------------------
+-- name
+------------------------------------------------------------------------
+test("spec 11.91 name: the depot's name in the row, else its construction's, else the sentence without a name as before", function()
+	for _, c in ipairs({ { depot = "West Yard", con = "Building", name = "West Yard" }, { depot = "", con = "Building", name = "Building" },
+		{ depot = "?", con = "Building", name = "Building" }, { depot = "?", con = "", name = nil }, { depot = "", con = "?", name = nil },
+		{ depot = "?", con = "Building", noCon = true, name = nil } }) do
+		showing(function(w, D, G, m, C)
+			C.names[701], C.names[CON] = c.depot, c.con
+			if c.noCon then fakeRead.depotCenter = function() return 0, 5000, -1 end end
+			w.add(801)
+			local rows = w.rowTexts()
+			eq(#rows, 1)
+			local rest = "BHP_FARDEPOT_ASK\nBHP_FARDEPOT_NOTYET_ADD"
+			local line = tostring(model.lineName(m, 801) or fakeRead.name(801))
+			local st = bridge.farDepotState(m)
+			if c.name then
+				eq(rows[1], "BHP_FARDEPOT_NAMED line=" .. line .. " depot=" .. c.name .. " km=5.0")
+				eq(st.text, rows[1] .. "\n" .. rest)
+			else
+				eq(rows[1], "BHP_FARDEPOT_BODY line=" .. line .. " km=5.0")
+				eq(st.text, model.T("BHP_FARDEPOT_BODY", { line = line, km = "5.0" }) .. "\nBHP_FARDEPOT_NOTYET_ADD", "the text of before")
+			end
+			eq(st.items[1].name, c.name)
+			eq(w.far().displayText, rest, "the text under the rows")
+		end)
+	end
+end)
+
+test("spec 11.91 name: quotes, {km}, % and 50 letters stay as they are; 1, 3 and 6 lines; what the failure's dialog and the state say is all of it", function()
+	for _, name in ipairs({ 'The "Old" Yard', "Yard {km} {line}", "100 %1 %d", ("車"):rep(50), "Depot «A» 'b'" }) do
+		reset()
+		local m = assert(model.open(42))
+		local keep, keepC = fakeRead.name, fakeRead.depotCenter
+		fakeRead.name = function(e) return e == 701 and name or e == 703 and "?" or "L" .. e end
+		fakeRead.depotCenter = function() return 0, 0, -1 end
+		local ok, err = pcall(keyed, function()
+			for _, n in ipairs({ 1, 3, 6 }) do
+				local items = {}
+				for i = 1, n do items[i] = { line = 7000 + i, depot = i == 2 and 703 or 701, depotM = 2000 + 100 * i, name = "G" .. i, n = 1 } end
+				m.farAsk = { from = "build", items = items }
+				local d = model.farDialog(m)
+				eq(#d.rows, math.min(n, 5))
+				eq(d.rows[1].text, "BHP_FARDEPOT_NAMED line=L7001 depot=" .. name .. " km=2.1")
+				if n > 1 then eq(d.rows[2].text, "BHP_FARDEPOT_ROW line=L7002 km=2.2", "one with no name among them") end
+				local all = {}
+				for i, r in ipairs(d.rows) do all[i] = r.text; eq(r.index, i) end
+				local rest = (n == 6 and "BHP_FARDEPOT_MORE n=1\n" or "") .. "BHP_FARDEPOT_ASK\nBHP_FARDEPOT_NOTYET"
+				eq(d.text, rest)
+				eq(d.full, table.concat(all, "\n") .. "\n" .. rest)
+			end
+		end)
+		fakeRead.name, fakeRead.depotCenter = keep, keepC
+		if not ok then error(err, 0) end
+	end
+end)
+
+------------------------------------------------------------------------
+-- show
+------------------------------------------------------------------------
+test("spec 11.91 show: the row's button moves the camera to the middle of the depot; nothing bought, the question stays, not answered; then この車庫で購入 buys once, やめる nothing", function()
+	for _, how in ipairs({ "ok", "cancel" }) do
+		showing(function(w, D, G, m, C)
+			w.add(801)
+			local p = w.far()
+			eq(p.closeOnPressOutside, false); eq(w.modal, true); eq(p.x, 0.5); near(p.y, 0.22)
+			local view = { m.view.cx, m.view.cy, m.view.zoom }
+			local ask = m.farAsk
+			w.show(1)
+			w.show(1)
+			eq(#C.moves, 2, "one command a press"); eq(C.moves[1][1], 0); eq(C.moves[1][2], 5000)
+			eq(#D.buys, 0); eq(w.far(), p, "the question went"); eq(m.farAsk, ask); eq(answers(), "asked"); eq(m.farOk, nil)
+			eq(m.view.cx, view[1]); eq(m.view.cy, view[2]); eq(m.view.zoom, view[3], "the planner's map moved")
+			local st = proto.state({ town = 42, name = "M", plan = m.state, ui = bridge.snapshot() })
+			local s = st.farDepot.shownDepot
+			eq(s.depot, 701); eq(s.at.x, 0); eq(s.at.y, 5000); eq(s.camera.sent.y, 5000); eq(s.shifted, false)
+			eq(st.farDepot.items[1].name, "West Yard")
+			w.answer(how)
+			eq(#D.buys, how == "ok" and 1 or 0); eq(answers(), how == "ok" and "asked,yes" or "asked,no")
+			eq(#C.moves, 2, "the camera is not moved back")
+		end)
+	end
+end)
+
+test("spec 11.91 show: each row shows its own depot; fardepotshow is the button's function and says why not", function()
+	showing(function(w, D, G, m, C)
+		eq(bridge.run({ seq = 1, op = "fardepotshow", args = { index = 1 } }).why, "none")
+		D.pos[703], C.names[703] = { 9000, 100 }, "East"
+		local a, b = newGroup(m, "g313", 1), newGroup(m, "g312", 1)
+		D.depotOf = function(line) return line == (a.lines or {})[1] and 701 or 703 end
+		truthy(w.build())
+		eq(#w.rowTexts(), 2)
+		w.show(2)
+		eq(C.moves[1][1], 9000); eq(C.moves[1][2], 100)
+		local r = bridge.run({ seq = 2, op = "fardepotshow", args = { index = 1 } })
+		eq(r.changed, true); eq(r.shownDepot.depot, 701); eq(C.moves[2][2], 5000)
+		r = bridge.run({ seq = 3, op = "fardepotshow", args = { index = 3 } })
+		eq(r.changed, false); eq(r.why, "noitem"); eq(#C.moves, 2)
+		eq(bridge.run({ seq = 4, op = "fardepotshow", args = {} }).error ~= nil, true)
+		eq(#D.buys, 0)
+		w.answer("cancel")
+		_ = b
+	end)
+	-- a failure's dialog is up before it
+	showing(function(w, D, G, m, C)
+		local a = newGroup(m, "g313", 1)
+		newGroup(m, "g312", 1)
+		D.depotOf = function(line) if line ~= (a.lines or {})[1] then return 701 end end
+		truthy(w.build())
+		truthy(w.notice())
+		eq(bridge.run({ seq = 1, op = "fardepotshow", args = { index = 1 } }).why, "waiting"); eq(#C.moves, 0)
+		eq(bridge.farDepotState(m).items[1].name, "West Yard", "the name before it is up")
+	end)
+end)
+
+test("spec 11.91 show: a depot pulled down since moves nothing; one with no place, or a camera that fails: no error, the question stays", function()
+	showing(function(w, D, G, m, C)
+		w.add(801)
+		C.gone[701] = true
+		w.show(1)
+		eq(#C.moves, 0); eq(bridge.run({ seq = 1, op = "fardepotshow", args = { index = 1 } }).why, "gone")
+		C.gone[701] = nil
+		D.pos[701] = nil
+		w.show(1)
+		eq(#C.moves, 0); eq(warns(D), 1)
+		D.pos[701], D.logs = { 0, 5000 }, {}
+		C.cameraError = true
+		w.show(1)
+		eq(#C.moves, 1); eq(warns(D), 1)
+		truthy(w.far()); truthy(m.farAsk); eq(#D.buys, 0)
+		w.answer("ok")
+		eq(#D.buys, 1)
+	end)
+end)
+
+-- another consist in the kind's list: its key, not chosen yet
+local function otherRow(m, kind)
+	local c = m.consists[kind]
+	local row = {}
+	for k, v in pairs(model.chosen(m, kind)) do row[k] = v end
+	row.key = row.key .. "-other"
+	c.list[#c.list + 1] = row
+	return row.key
+end
+-- a stop's row with one visit, its popover not drawn: got.ctx what it was
+-- opened with
+local function withTerminal(fn)
+	local keep = { terminal.row, terminal.open, terminal.common, terminal.validTerminal }
+	local got = {}
+	terminal.row = function() return { shown = true, visits = { { line = 801, k = 1, stopIndex = 1, stopNumber = 1, stopCount = 2,
+		stationGroup = 311 } } } end
+	terminal.open = function(ctx) got.ctx = ctx; return true end
+	terminal.common = function(ctx)
+		got.ctx = ctx
+		return { changeMainTerminal = function() return { ok = false, why = "test" } end }
+	end
+	terminal.validTerminal = function() return true end
+	local ok, r = pcall(fn, got)
+	terminal.row, terminal.open, terminal.common, terminal.validTerminal = keep[1], keep[2], keep[3], keep[4]
+	if not ok then error(r, 0) end
+	return r
+end
+
+-- what the player can press that changes the plan or the game: { name = fn },
+-- each fn true when it was taken. g a group with a line, new one still to build
+local function presses(m, G, g, new)
+	local refresh = bridge.planner.refresh
+	return {
+		mode = function() return controls.setMode(m, new.id, "tram") end,
+		kind = function() return controls.setKind(m, g.id, g.kind == "p2p" and "loop1" or "p2p") end,
+		nohub = function() return controls.setNoHub(m, new.id, true) end,
+		vehPlus = function() return controls.vehPlus(m, new.id) end,
+		vehMinus = function() return controls.vehMinus(m, new.id) end,
+		color = function() return (controls.setColor(m, build, new.id, { 0.1, 0.9, 0.2 })) end,
+		route = function() return (model.setRoute(m, new.id, { mode = "bhp", turn = 3 })) end,
+		newGroup = function() return model.doubleClick(m, "g312") end,
+		join = function() m.state.current = new.id; return model.join(m, "g312") end,
+		exclude = function() return model.exclude(m, "g313") end,
+		undo = function() return controls.undo(m) end,
+		name = function() return model.startNameEdit(m) end,
+		option = function() return controls.canChooseOption(m) end,
+		replace = function() return model.replaceLine(m, build, g.id, 1, refresh, nil) end,
+		replaceOne = function() return (model.replaceOne(m, build, g.id, 1, G.lines[801].vs[1], refresh, nil)) end,
+		stopsAdd = function() m.tab = "stops"; local r = controls.setAddMode(m, true); m.tab = "lines"; return r end,
+		stopsPlace = function() return controls.canPlace(m) and controls.place(m, build, refresh) end,
+		redo = function() return controls.redo(m) end,
+		moveStop = function() return controls.moveStop(m, g.id, model.orderIds(m, g)[1], 1) end,
+		dropStop = function()
+			local ids = model.orderIds(m, g)
+			return (controls.dropStop(m, g.id, ids[1], ids[2]))
+		end,
+		erase = function()
+			for _, s in ipairs(m.state.stops) do
+				if model.eraseRefused(m, s.id) == nil then return controls.eraseStop(m, s.id) end
+			end
+			error("no stop to delete")
+		end,
+		hold = function()
+			m.tab = "stops"
+			local took = nil
+			for _, s in ipairs(m.state.stops) do
+				if model.holdRefused(m, s.id) == nil then took = model.holdStop(m, s.id); break end
+			end
+			m.tab = "lines"
+			assert(took ~= nil, "no stop to take up")
+			return took
+		end,
+		consist = function() return (controls.chooseConsist(m, "bus", otherRow(m, "bus"))) end,
+		-- a waypoint of the game's line (its live read made up)
+		waypoint = function()
+			local was = m.live.lineStops[g.id]
+			m.live.lineStops[g.id] = { { { group = 310, wps = { { entity = 20500, index = 1, param = 0.5 } } }, { group = 311 } } }
+			local e = { line = 1, visit = 1, q = 1, wp = planMod.waypointKey("310", 20500, 1, 0.5) }
+			local n = 0
+			local ok, why = model.dropWaypoint(m, { editLine = function(_, __, ___, done) n = n + 1; done(true, nil, {}) end }, g.id,
+				e, nil)
+			m.live.lineStops[g.id] = was
+			eq(n, ok and 1 or 0); eq(ok or why == "busy", true, why)
+			return ok
+		end,
+		-- a platform chosen in the row's popover, opened before the question or
+		-- by the e2e's termset: whether the change is let through
+		terminal = function()
+			return withTerminal(function(got)
+				controls.terminalPress(m, g.id, "g311", 1, 0, 0)
+				return assert(got.ctx, "not opened").busy() == false
+			end)
+		end,
+		termset = function()
+			return withTerminal(function(got)
+				bridge.run({ seq = 900, op = "termset", args = { group = g.id, stop = "g311", station = 1, terminal = 2 } })
+				return assert(got.ctx, "not asked").busy() == false
+			end)
+		end,
+	}
+end
+local function pressWorld(fn)
+	showing(function(w, D, G, m, C)
+		local g = glGroup(m, 801)
+		local new = newGroup(m, "g313", 1)
+		truthy(model.act(m, "x", function(st) planMod.group(st, new.id).veh = 3; return true end))
+		-- (a step undone, so there is one to do again)
+		truthy(model.act(m, "y", function(st) planMod.group(st, new.id).veh = 4; return true end))
+		model.undo(m)
+		truthy(planMod.canRedo(m.history))
+		g, new = planMod.group(m.state, g.id), planMod.group(m.state, new.id)
+		local keepV, keepP, replaced = build.replaceVehicle, build.placeAll, 0
+		build.replaceVehicle = function(v, row, done) replaced = replaced + 1; done(true, nil, { vehicle = v }) end
+		for _, v in ipairs(G.lines[801].vs) do fakeVehicleModels[v] = { 5 } end
+		model.refreshLive(m)
+		local ok, err = pcall(fn, w, D, G, m, g, new, function() return replaced end)
+		build.replaceVehicle, build.placeAll = keepV, keepP
+		if not ok then error(err, 0) end
+	end)
+end
+
+test("spec 11.91 show: while asked no edit of the plan, no placing, no replace, no undo is taken; tabs, map and hover are; after the answer all of them again", function()
+	local names, taken = {}, {}
+	pressWorld(function(w, D, G, m, g, new, replaced)
+		local function printPlan() return require(P .. "codec.lua").planToText(m.state, { window = true }) .. "|"
+			.. tostring(planMod.canUndo(m.history)) .. planMod.signature(m.state, new) .. tostring(new.veh) .. tostring(new.noHub) end
+		w.add(801)
+		truthy(w.far())
+		local before, sentBefore = nil, #sent
+		eq(model.isBusy(m), false, "isBusy is another question"); eq(model.editBlocked(m), true)
+		m.state.current = new.id
+		before = printPlan()
+		local chosen = m.consists.bus.chosen
+		for name, fn in pairs(presses(m, G, g, new)) do
+			names[#names + 1] = name
+			local r = fn()
+			eq(r == false or r == nil, true, name .. " was taken")
+			eq(printPlan(), before, name)
+		end
+		eq(replaced(), 0); eq(#sent, sentBefore); eq(m.consists.bus.chosen, chosen)
+		-- the buttons are grey: the line's, the build's, a group's, the consists
+		w.draw()
+		local boxes = find(w.screen, function(n) return n.widget == "ComboBox" and tostring(n.params.meta.class):find("bhp%-consist") end)
+		eq(#boxes, 2)
+		for _, b in ipairs(boxes) do eq(b.params.meta.enabled, false); eq(b.params.meta.tooltip, "BHP_TIP_BUSY") end
+		local row = model.lineRows(m, g)[1]
+		eq(row.add.disabled, true); eq(row.replace.disabled, true)
+		eq(m.buttonsDrawn.build.enabled, false); eq(m.buttonsDrawn.build.refused, nil)
+		eq(controls.canUndo(m), false); eq(controls.canSetColor(m, new.id), false)
+		eq(assert(require(P .. "vehmenu.lua").items(m, g.id, 1, G.lines[801].vs[1]))[1].why, "busy")
+		-- tabs and the map
+		eq(controls.setTab(m, "stops"), true)
+		eq(#controls.guide(m), 0)
+		local z = m.view
+		m.view = require(P .. "geometry.lua").zoom(m.view, 2)
+		truthy(m.view ~= z)
+		eq(controls.setTab(m, "lines"), true)
+		truthy(w.far(), "the question went"); eq(#D.buys, 0)
+		w.answer("cancel")
+		eq(model.editBlocked(m), false); eq(printPlan(), before)
+		w.draw()
+		for _, b in ipairs(find(w.screen, function(n) return n.widget == "ComboBox" and tostring(n.params.meta.class):find("bhp%-consist") end)) do
+			eq(b.params.meta.enabled ~= false, true); eq(b.params.meta.tooltip ~= "BHP_TIP_BUSY", true)
+		end
+	end)
+	-- each of them alone, after the answer
+	for _, name in ipairs(names) do
+		pressWorld(function(w, D, G, m, g, new)
+			w.add(801)
+			w.answer("cancel")
+			m.state.current = new.id
+			local r = presses(m, G, g, new)[name]()
+			if r == false or r == nil then taken[#taken + 1] = name end
+			runJoins()
+		end)
+	end
+	table.sort(taken)
+	eq(table.concat(taken, ","), "", "not taken without a question either")
+end)
+
+test("spec 11.91 show: the window taken away with no onClose (another mod's removeAllWindows): やめる, and the plan can be edited again; not said twice when a button closed it", function()
+	showing(function(w, D, G, m, C)
+		w.add(801)
+		local tree = w.rows()
+		eq(#tree.hooks.unmount, 1)
+		w.up[dlg.FAR_KEY] = nil
+		tree.hooks.unmount[1]()
+		eq(dlg.farShown(), nil)
+		runJoins()
+		eq(answers(), "asked,no"); eq(m.farAsk, nil); eq(#D.buys, 0); eq(model.editBlocked(m), false)
+		-- its later step lost: the window's next step
+		w.add(801)
+		tree = w.rows()
+		w.up[dlg.FAR_KEY] = nil
+		tree.hooks.unmount[1]()
+		joins = {}
+		w.tick(1)
+		eq(m.farAsk, nil); eq(answers(), "asked,no,asked,no")
+		-- closed by its button: the unmount comes after and says nothing
+		trace.reset()
+		w.add(801)
+		tree = w.rows()
+		w.answer("ok")
+		tree.hooks.unmount[1]()
+		runJoins()
+		eq(answers(), "asked,yes"); eq(#D.buys, 1)
+		-- between a button's onClose and its onClick
+		trace.reset()
+		m.farOk = nil
+		w.add(801)
+		tree = w.rows()
+		local p = w.far()
+		p.onClose(); tree.hooks.unmount[1](); p.choices[1].onClick()
+		runJoins()
+		eq(answers(), "asked,yes"); eq(#D.buys, 2)
+	end)
+end)
+
+------------------------------------------------------------------------
+-- shift
+------------------------------------------------------------------------
+test("spec 11.91 show: the failure's dialog before the question taken away with no onClose: as closed, the question comes up; not twice when its button closed it, nor for one put in its place", function()
+	local function failed(fn)
+		showing(function(w, D, G, m, C)
+			local a = newGroup(m, "g313", 1)
+			newGroup(m, "g312", 1)
+			D.depotOf = function(line) if line ~= (a.lines or {})[1] then return 701 end end
+			truthy(w.build())
+			local p = assert(w.notice(), "the failure is not told")
+			eq(p.closeOnPressOutside, nil, "a click outside closes this one as before")
+			local tree = w.body(p)
+			eq(#tree.hooks.unmount, 1); eq(#widgets(tree, "TextView"), 0, "nothing more is drawn")
+			fn(w, m, p, tree.hooks.unmount[1])
+		end)
+	end
+	for _, how in ipairs({ "join", "step" }) do
+		failed(function(w, m, p, unmount)
+			w.up[dlg.NOTICE_KEY] = nil
+			unmount()
+			eq(dlg.noticeShown(), nil); eq(w.asked, 0, "not inside the unmount")
+			if how == "join" then runJoins() else joins = {}; w.tick(1) end
+			eq(w.asked, 1, how); truthy(w.far())
+			w.answer("cancel")
+			eq(model.editBlocked(m), false)
+		end)
+	end
+	failed(function(w, m, p, unmount)
+		p.onClose(); unmount(); runJoins()
+		eq(w.asked, 1)
+		unmount(); runJoins()
+		eq(w.asked, 1)
+	end)
+	failed(function(w, m, p, unmount)
+		model.say(m, "another", "lines", "fail")
+		bridge.planner.refresh()
+		local q = w.notice()
+		truthy(q ~= p, "not another's")
+		unmount(); runJoins()
+		eq(w.notice(), q); truthy(dlg.noticeShown()); eq(w.asked, 0)
+	end)
+	-- the hook cannot be set: the dialog all the same
+	failed(function(w, m, p)
+		local keep = react.onUnmount
+		react.onUnmount = nil
+		local ok, err = pcall(w.body, p)
+		react.onUnmount = keep
+		truthy(ok, err)
+	end)
+end)
+
+-- both dialogs with no onClose of their own when they are taken away
+test("spec 11.87 before: the question or the replace's dialog taken away with no onClose: やめる, the buttons work again; not twice when a button closed it, nor for one put in its place", function()
+	farWindow(function(w, D, G, m)
+		local g, api_ = glGroup(m, 801), w.gc.windowContainer:get():getApi()
+		-- the switch's
+		for _, how in ipairs({ "join", "step" }) do
+			truthy(controls.setMode(m, g.id, "tram"))
+			w.build()
+			local p = assert(w.up[dlg.SWITCH_KEY], "no question")
+			local tree = w.body(p)
+			eq(#tree.hooks.unmount, 1); eq(#widgets(tree, "TextView"), 0)
+			w.up[dlg.SWITCH_KEY] = nil
+			tree.hooks.unmount[1]()
+			eq(dlg.switchShown(), nil); truthy(m.switchAsk, "not inside the unmount")
+			if how == "join" then runJoins() else joins = {}; w.tick(1) end
+			eq(m.switchAsk, nil, how); eq(model.asking(m), false); eq(g.switch, nil)
+			model.undo(m)
+		end
+		-- answered: the unmount says nothing more
+		local said = {}
+		local function open()
+			truthy(dlg.openSwitch(api_, { title = "T", text = "X", ok = "O", cancel = "C" }, function(yes) said[#said + 1] = tostring(yes) end,
+				function(fn) joins[#joins + 1] = fn end))
+			local p = w.up[dlg.SWITCH_KEY]
+			return p, w.body(p).hooks.unmount[1]
+		end
+		joins = {}
+		local p, unmount = open()
+		p.onClose(); unmount(); p.choices[1].onClick(); for _, f in ipairs(joins) do f() end; joins = {}
+		eq(table.concat(said, ","), "true")
+		-- the replace's
+		local pressed = 0
+		local function replace()
+			truthy(dlg.open(api_, { title = "T", text = "X", ok = "O", cancel = "C" }, function() pressed = pressed + 1 end))
+			local r = w.up[dlg.KEY]
+			return r, w.body(r).hooks.unmount[1]
+		end
+		p, unmount = replace()
+		unmount()
+		eq(dlg.shown(), nil); eq(pressed, 0); eq(dlg.confirm(), false)
+		p, unmount = replace()
+		p.onClose(); unmount(); p.choices[1].onClick()
+		eq(pressed, 1); eq(dlg.shown(), nil)
+		p, unmount = replace()
+		local q = replace()
+		unmount()
+		truthy(dlg.shown(), "another's"); truthy(w.up[dlg.KEY] == q)
+		dlg.close(api_)
+	end)
+end)
+test("spec 11.87 before: the part that hears of a dialog's end cannot be made: each dialog all the same", function()
+	farWindow(function(w)
+		local api_ = w.gc.windowContainer:get():getApi()
+		local d = { title = "T", text = "X", ok = "O", cancel = "C", close = "C" }
+		local opens = { [dlg.KEY] = function() return dlg.open(api_, d, function() end) end,
+			[dlg.SWITCH_KEY] = function() return dlg.openSwitch(api_, d, function() end, function(fn) fn() end) end,
+			[dlg.NOTICE_KEY] = function() return dlg.openNotice(api_, d) end }
+		for key, open in pairs(opens) do
+			-- at the draw
+			truthy(open())
+			local keep = builtin.Component
+			builtin.Component = function() error("no part") end
+			local ok, node = pcall(w.up[key].makeContent)
+			builtin.Component = keep
+			truthy(ok, key .. ": " .. tostring(node)); truthy(node ~= nil, key .. ": base takes no nil")
+			-- base's parts not there when it opens
+			local req = ug_require
+			ug_require = function(path) if path:find("builtin.lua", 1, true) then error("no module") end return req(path) end
+			local okO, up = pcall(open)
+			ug_require = req
+			truthy(okO and up, key .. ": " .. tostring(up)); eq(w.up[key].makeContent, nil); eq(w.up[key].displayText, "X")
+			w.up[key].onClose()
+		end
+	end)
+end)
+
+test("spec 11.91 shift: geometry.besideRect: none when the middle is free; 160 UI px past the edge on the wider free side, half way when that is off the screen, none under 100", function()
+	local geometry = require(P .. "geometry.lua")
+	local V = { w = 1920, h = 1080 }
+	local function R(x0, y0, x1, y1) return geometry.rect(x0, y0, x1, y1) end
+	local function at(r, v, s) local t, why = geometry.besideRect(r, v, s); return t and t.x or nil, t and t.y or why end
+	-- the middle is free: left of it, right of it, above it, below it
+	for _, r in ipairs({ R(0, 0, 900, 1080), R(1000, 0, 1900, 1080), R(0, 0, 1920, 500), R(0, 600, 1920, 1080) }) do
+		local x, why = at(r, V, 1)
+		eq(x, nil); eq(why, "clear")
+	end
+	local x, y = at(R(10, 100, 1178, 900), V, 1)
+	eq(x, 1338); eq(y, 540)
+	truthy(x > 1178 and x < 1438, "between the planner and the town window")
+	eq((at(R(700, 100, 1910, 900), V, 1)), 540)
+	eq((at(R(10, 100, 1178, 900), V, 1.5)), 1178 + 240)
+	-- 160 is off the screen: half way to its edge
+	eq((at(R(0, 100, 1800, 900), V, 1)), 1860)
+	eq((at(R(120, 100, 1920, 900), V, 1)), 60)
+	eq((at(R(0, 100, 1821, 900), V, 1)), nil); eq(select(2, at(R(0, 100, 1821, 900), V, 1)), "narrow")
+	eq(select(2, at(R(0, 100, 1700, 900), { w = 1920, h = 1080 }, 2.5)), "narrow")
+	-- what is not known
+	for _, bad in ipairs({ { nil, V, 1, "rect" }, { R(10, 100, 1178, 900), nil, 1, "view" }, { R(10, 100, 1178, 900), V, nil, "scale" },
+		{ R(10, 100, 1178, 900), V, 0, "scale" }, { R(10, 100, 1178, 900), V, 0 / 0, "scale" }, { R(10, 100, 1178, 900), { w = 0 / 0, h = 5 }, 1, "view" } }) do
+		local t, why = geometry.besideRect(bad[1], bad[2], bad[3])
+		eq(t, nil); eq(why, bad[4])
+	end
+end)
+
+test("spec 11.91 shift: the planner over the screen's middle: the camera is sent once, less the ground between the middle and the free point; else the depot is the middle, a warn only for what cannot be read", function()
+	local function one(set, x, y, warnN, why)
+		showing(function(w, D, G, m, C)
+			C.rect = { x0 = 10, y0 = 100, x1 = 1178, y1 = 900 }
+			w.add(801)
+			D.logs = {}
+			set(C, m)
+			w.show(1)
+			eq(#C.moves, 1); near(C.moves[1][1], x, 1e-6); near(C.moves[1][2], y, 1e-6)
+			eq(warns(D), warnN)
+			local s = bridge.farDepotState(m).shownDepot
+			eq(s.why, why)
+			if why then eq(s.shifted, false) else
+				near(s.shifted.dx, -x, 1e-6)
+				eq(s.at.x, 0); eq(s.at.y, 5000, "where the depot is, not the camera")
+			end
+			w.show(1)
+			eq(warns(D), warnN > 0 and warns(D) or 0)
+		end)
+	end
+	-- 1338 - 960 px at 2 m
+	one(function() end, -756, 5000, 0, nil)
+	one(function(C) C.rect = { x0 = 700, y0 = 100, x1 = 1910, y1 = 900 } end, 840, 5000, 0, nil)
+	one(function(C, m) m.resize.uiScale = 1.5 end, -2 * (1178 + 240 - 960), 5000, 0, nil)
+	-- (a turned camera: the difference is taken as it is)
+	one(function(C) C.ground = function(px, py) return 3 * py, 2 * px end end, 0, 5000 - 756, 0, nil)
+	one(function(C) C.rect = { x0 = 0, y0 = 0, x1 = 900, y1 = 900 } end, 0, 5000, 0, "clear")
+	one(function(C) C.rect = { x0 = 50, y0 = 100, x1 = 1870, y1 = 900 } end, 0, 5000, 0, "narrow")
+	one(function(C, m) m.resize.uiScale = nil end, 0, 5000, 0, "scale")
+	one(function(C) C.view.z = 377 end, 0, 5000, 0, "toofar")
+	one(function(C) C.view.z = 378 end, -756, 5000, 0, nil)
+	one(function(C) C.groundWhy = "nohit" end, 0, 5000, 0, "nohit")
+	one(function(C) C.groundWhy = "error: x" end, 0, 5000, 1, "unread")
+	one(function(C) C.rect = nil end, 0, 5000, 1, "unread")
+	one(function(C) C.view = nil end, 0, 5000, 1, "unread")
+end)
+
+test("spec 11.91 shift: the real reads: the ground under a screen point (two depths, the terrain between), the screen and the camera's distance; what fails says so and raises nothing", function()
+	local real = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
+	local keep = api.gui.camera
+	local got = {}
+	local cam = { screen2World = function(v) return { x = v.x, y = v.y, z = v.z == 0 and 100 or -100 } end,
+		traceToTerrain = function(a, b, off, n) got = { a, b, off, n }; return { x = a.x * 2, y = b.y * 3, z = 0 } end,
+		getSize = function() return { x = 1920, y = 1080 } end, getCameraData = function() return { x = 1, y = 2, z = 900 } end }
+	api.gui.camera = cam
+	local ok, err = pcall(function()
+		local x, y = real.groundAt(100, 200)
+		eq(x, 200); eq(y, 600); eq(got[1].z, 100); eq(got[2].z, -100); eq(got[3], 0); eq(got[4], 30)
+		local v = real.cameraView()
+		eq(v.w, 1920); eq(v.h, 1080); eq(v.z, 900)
+		cam.traceToTerrain = function() return nil end
+		local a, why = real.groundAt(1, 2)
+		eq(a, nil); eq(why, "nohit")
+		cam.traceToTerrain = function() return { x = 0 / 0, y = 1 } end
+		a, why = real.groundAt(1, 2)
+		eq(a, nil); truthy(why ~= "nohit" and type(why) == "string")
+		cam.screen2World = function() error("gone") end
+		a, why = real.groundAt(1, 2)
+		eq(a, nil); truthy(why:find("gone", 1, true))
+		cam.getSize = function() error("gone") end
+		a, why = real.cameraView()
+		eq(a, nil); truthy(why:find("gone", 1, true))
+	end)
+	api.gui.camera = keep
+	truthy(ok, err)
+end)
+
+test("spec 11.91 shift: bridge.plannerNow reads the planner's own node, in screen px; not another planner's", function()
+	farWindow(function(w, D, G, m)
+		local keep, keepSize = fakeRect, api.gui.camera.getSize
+		local ok, err = pcall(function()
+			local nodes = w.ui.nodes()
+			local was = nodes.planner
+			local r = { 0.1, 0.2, 0.5, 0.9 }
+			nodes.planner = { get = function() return { getPosition = function(_, gx, gy)
+				return { x = r[1] + gx * (r[3] - r[1]), y = r[2] + gy * (r[4] - r[2]) } end } end }
+			api.gui.camera.getSize = function() return { x = 1000, y = 500 } end
+			local px = assert(bridge.plannerNow(m))
+			near(px.x0, 100); near(px.y1, 450)
+			r = { 100, 50, 900, 700 }
+			px = assert(bridge.plannerNow(m))
+			eq(px.x1, 900)
+			local a, why = bridge.plannerNow({})
+			eq(a, nil); truthy(type(why) == "string")
+			nodes.planner = nil
+			a, why = bridge.plannerNow(m)
+			eq(a, nil); truthy(type(why) == "string")
+			nodes.planner = was
+		end)
+		fakeRect, api.gui.camera.getSize = keep, keepSize
+		if not ok then error(err, 0) end
+	end)
+end)
+
+------------------------------------------------------------------------
+-- the rows, no dialog, the words
+------------------------------------------------------------------------
+test("spec 11.91 rows fail: a part that cannot be made when the window draws: one TextView with the whole text, no error out, one warn; the answer still works", function()
+	showing(function(w, D, G, m, C)
+		w.add(801)
+		local full = bridge.farDepotState(m).text
+		local keep = rawget(builtin, "ScrollArea") or builtin.ScrollArea
+		builtin.ScrollArea = function() error("no such part") end
+		local ok, tree = pcall(w.rows)
+		builtin.ScrollArea = keep
+		truthy(ok, tree)
+		local tv = widgets(tree, "TextView")
+		eq(#tv, 1); eq(tv[1].params.text, full); eq(#widgets(tree, "Button"), 0)
+		truthy(tv[1].params.meta.class:find("font-scale-body", 1, true))
+		eq(#tree.hooks.unmount, 1, "a window taken away is still noticed")
+		eq(warns(D), 1)
+		-- react without onUnmount: the rows all the same
+		local keepU = react.onUnmount
+		react.onUnmount = nil
+		ok, tree = pcall(w.rows)
+		react.onUnmount = keepU
+		truthy(ok, tree)
+		eq(#widgets(tree, "Button"), 1)
+		w.answer("ok")
+		eq(#D.buys, 1)
+	end)
+end)
+
+test("spec 11.91 no dialog: the failure's dialog has the whole text with the names, nothing is bought", function()
+	showing(function(w, D, G, m, C)
+		w.noWindow = true
+		w.add(801)
+		eq(#D.buys, 0)
+		local p = assert(w.notice(), "not told")
+		truthy(p.displayText:find("BHP_FARDEPOT_NAMED", 1, true) == 1 and p.displayText:find("depot=West Yard", 1, true), p.displayText)
+		truthy(p.displayText:find("\nBHP_FARDEPOT_ASK\nBHP_FARDEPOT_NOTYET_ADD$"), p.displayText)
+		p.onClose(); runJoins()
+		newGroup(m, "g313", 1); newGroup(m, "g312", 1)
+		truthy(w.build())
+		local text = assert(w.notice(), "not told").displayText
+		eq(select(2, text:gsub("depot=West Yard", "")), 2); truthy(text:find("\nBHP_FARDEPOT_ASK\nBHP_FARDEPOT_NOTYET$"), text)
+		eq(#D.buys, 0)
+	end)
+end)
+
+test("spec 11.91 rows: the text and the button side by side are as wide as base's text (400) in the 13 languages at every font size; each class has its rule", function()
+	local f = assert(loadfile(root .. "/content/gui/bus_hub_planner/bhp.css.lua"))
+	local keep = package.loaded["::/gui/main/stylesheetutil.lua"]
+	package.loaded["::/gui/main/stylesheetutil.lua"] = { makeAdder = function(r)
+		return function(sel, st) r[sel] = st end
+	end }
+	local env = setmetatable({}, { __index = _G })
+	setfenv(f, env)
+	f()
+	local css = env.data()
+	package.loaded["::/gui/main/stylesheetutil.lua"] = keep
+	local PRE = "Window!popover!dialog R::DialogWindowContent "
+	eq(css[PRE .. "ScrollArea!bhp-fardepot-rows"].maxSize[2], 240)
+	for _, lang in ipairs(LANGS) do
+		local label = langStrings(lang).BHP_FARDEPOT_SHOW
+		for scale, F in pairs(section.FONT_SCALES) do
+			local r = section.farRow(label, scale)
+			local rule = assert(css[PRE .. "TextView!" .. section.farRowClass(r.text)], lang .. " no rule for " .. r.text)
+			eq(rule.size[1], r.text); eq(rule.textAutoWrap, true)
+			truthy(r.button >= section.textWidth(label, F.body) + 16, lang)
+			truthy(r.text + r.button <= 400, lang .. " " .. scale .. ": " .. r.text .. " + " .. r.button)
+			truthy(r.text >= 200, lang .. " " .. scale .. ": the text has only " .. r.text)
+		end
+	end
+	showing(function(w, D, G, m, C)
+		w.add(801)
+		local tree = w.rows()
+		eq(#widgets(tree, "ScrollArea"), 1); eq(#widgets(tree, "Button"), 1)
+		for _, n in ipairs(find(tree, function(x) return type(x.params) == "table" and type(x.params.meta) == "table" and x.params.meta.class end)) do
+			for c in n.params.meta.class:gmatch("bhp%-[%w%-]+") do
+				local seen = false
+				for sel in pairs(css) do if type(sel) == "string" and (sel .. " "):find("!" .. c:gsub("%-", "%%-") .. "[ !]") then seen = true end end
+				truthy(seen, "no rule for " .. c)
+			end
+		end
+	end)
+end)
+
+test("spec 11.91: the new texts in the 13 languages with the same values as English", function()
+	for _, lang in ipairs(LANGS) do
+		local strs = langStrings(lang)
+		local got = {}
+		for n in tostring(strs.BHP_FARDEPOT_NAMED):gmatch("{(%w+)}") do got[#got + 1] = n end
+		table.sort(got)
+		eq(table.concat(got, ","), "depot,km,line", lang)
+		truthy(type(strs.BHP_FARDEPOT_SHOW) == "string" and strs.BHP_FARDEPOT_SHOW ~= "", lang)
+	end
+	eq(langStrings("ja").BHP_FARDEPOT_NAMED, "{line}: 車庫「{depot}」まで約 {km} km"); eq(langStrings("ja").BHP_FARDEPOT_SHOW, "車庫を見る")
+	eq(langStrings("en").BHP_FARDEPOT_SHOW, "Show depot")
+end)
+end
+
+------------------------------------------------------------------------
+-- spec 11.87: buses and trams switched on lines that run vehicles
+------------------------------------------------------------------------
+do
+local SWITCH_TEXT = { BHP_SWITCH_ROW_TRAM = "bus>tram {group} sell={sell} buy={buy}",
+	BHP_SWITCH_ROW_BUS = "tram>bus {group} sell={sell} buy={buy}",
+	BHP_SWITCH_ROW_SELL_BUS = "sellbus {group} {sell}", BHP_SWITCH_ROW_SELL_TRAM = "selltram {group} {sell}",
+	BHP_SWITCH_ROW_BUY_BUS = "buybus {group} {buy}", BHP_SWITCH_ROW_BUY_TRAM = "buytram {group} {buy}",
+	BHP_SWITCH_MORE = "more {n}", BHP_SWITCH_CONSIST = "with {consist}", BHP_SWITCH_DIFF = "diff {cost}",
+	BHP_SWITCH_COST = "cost {cost}", BHP_SWITCH_WHY = "{group}: {why}", BHP_SWITCH_STOPPED = "stopped {done}/{n}",
+	BHP_SWITCH_UNSOLD = "unsold {n}", BHP_SWITCH_INDEPOT = "indepot {n}", BHP_SWITCH_LATE = "late {n}", BHP_SWITCH_LAST = "last {group}", BHP_OTHER_KIND = "otherkind {n}",
+	BHP_WHY_TRAMREFUSED = "tramrefused {n}", BHP_WHY_REFUSED = "refused {n}" }
+local P2P = { 310, 312, 311, 312 }
+local function lines(bus, tram) return { [801] = { groups = P2P, veh = { bus = bus or 0, tram = tram or 0, other = 0 } } } end
+-- line 1 of the group read from them is 803, 2 is 802
+local function loops(bus, tram, bus2, tram2)
+	return { [803] = { groups = { 310, 313, 312, 311 }, veh = { bus = bus, tram = tram, other = 0 } },
+		[802] = { groups = { 310, 311, 312, 313 }, veh = { bus = bus2 or bus, tram = tram2 or tram, other = 0 } } }
+end
+
+-- farWindow with the sales answered by the game too. S.ev: what was sent,
+-- in order ("buy tram 801", "sell bus 801", "update 801", "create", "destroy
+-- 802", "move 802>803"); S.facts[v]: what read.vehicleFacts tells of a
+-- vehicle; S.refuseSell, S.refuseLine (a bought vehicle the line does not
+-- take); S.problems, S.noLay. S.build() presses 路線を作る, S.q() the
+-- question's params, S.ans(how) closes it, S.go() all of it with yes
+local function sw(fn, start)
+	-- (the default streets: one test's track is not the next one's)
+	local keepStreets = fakeStreets
+	fakeStreets = nil
+	local okW, errW = pcall(farWindow, function(w, D, G, m)
+		local S = { ev = {}, facts = {}, problems = 0 }
+		local keep = { send = api.cmd.sendCommand, sell = api.cmd.makeVehicleSellCmd, facts = fakeRead.vehicleFacts,
+			buy = build.buyConsist, lay = build.layTrack, prob = fakeRead.lineProblems, t = _, near = fakeNearDepots,
+			stopModes = fakeRead.stopModes, stops = fakeRead.lineStops, nodes = fakeRead.lineNodes, find = fakeRead.findPath }
+		D.depotOf = function() return 700 end
+		local function ev(...) S.ev[#S.ev + 1] = table.concat({ ... }, " ") end
+		api.cmd.makeVehicleSellCmd = function(vs) return { kind = "sell", v = vs[1] } end
+		api.cmd.sendCommand = function(cmd, cb)
+			if cmd.kind == "sell" then
+				sent[#sent + 1] = cmd
+				local on = 0
+				for l, x in pairs(G.lines) do for _, v in ipairs(x.vs) do if v == cmd.v then on = l end end end
+				if S.refuseSell and (S.refuseSell == true or S.refuseSell[on]) then
+					ev("nosell", G.carrier[cmd.v], on)
+					return cb({}, false, {})
+				end
+				ev("sell", G.carrier[cmd.v], on)
+				S.sold = S.sold or {}
+				S.sold[#S.sold + 1] = cmd.v
+				for l, x in pairs(G.lines) do
+					for i = #x.vs, 1, -1 do if x.vs[i] == cmd.v then table.remove(x.vs, i); G.sync(l) end end
+				end
+				return cb({}, true, {})
+			end
+			if cmd.kind == "setline" then
+				for l, x in pairs(G.lines) do for _, v in ipairs(x.vs) do if v == cmd.v then ev("move", l .. ">" .. cmd.line) end end end
+			elseif cmd.kind == "update" or cmd.kind == "destroy" then ev(cmd.kind, cmd.entity)
+			elseif cmd.kind == "create" then ev("create") end
+			return keep.send(cmd, cb)
+		end
+		fakeRead.vehicleFacts = function(v)
+			if S.facts[v] ~= nil then return S.facts[v] or nil end
+			local c = G.carrier[v]
+			return { mine = true, passenger = true, kind = (c == "bus" or c == "tram") and c or nil }
+		end
+		fakeRead.lineProblems = function() return S.problems end
+		build.buyConsist = function(kind, line, row, i, x, y, done, sink, at)
+			if S.refuseLine then
+				local v = G.vehicle(kind)
+				ev("buynoline", kind, line)
+				return done(false, "setline", { line = line, vehicle = v })
+			end
+			return keep.buy(kind, line, row, i, x, y, function(ok, why, info)
+				ev(ok and "buy" or "nobuy", kind, line)
+				return done(ok, why, info)
+			end, sink, at)
+		end
+		build.layTrack = function(id, want, done)
+			S.laid = (S.laid or 0) + 1
+			if S.noLay then return done(false, "refused", 0) end
+			for _, e in ipairs(w.opened.m.snap.streets) do if e.id == id then e.track, e.tram = want, true end end
+			done(true, nil, 10)
+		end
+		-- (farWindow's own vehicles are made before its table of trams)
+		for v, c in pairs(G.carrier) do if c == "tram" then fakeTramVehicles[v] = true end end
+		_ = function(k) return SWITCH_TEXT[k] or keep.t(k) end
+		function S.m() return w.opened.m end
+		function S.g(line) return glGroup(w.opened.m, line or 801) or w.opened.m.state.groups[1] end
+		function S.mode(mode, line) return controls.setMode(S.m(), S.g(line).id, mode) end
+		function S.build() S.ev = {}; return w.build() end
+		function S.q() return w.up[dlg.SWITCH_KEY] end
+		function S.ans(how)
+			local p = assert(S.q(), "no question is up: " .. tostring(S.m().message))
+			if how == "ok" then p.onClose(); p.choices[1].onClick()
+			elseif how == "cancel" or how == "enter" then p.onClose(); p.choices[2].onClick()
+			elseif how == "esc" then p.choices[p.onBackChoiceIndex].onClick(); p.onClose()
+			else p.onClose() end
+			runJoins()
+		end
+		function S.go()
+			truthy(S.build(), "not built")
+			S.ans("ok")
+			-- (a stop's dialog of before)
+			local n = w.notice()
+			if n then n.onClose(); runJoins() end
+		end
+		function S.seq() return table.concat(S.ev, ", ") end
+		function S.n(line, kind)
+			local n = 0
+			for _, v in ipairs(G.lines[line] and G.lines[line].vs or {}) do if G.carrier[v] == kind then n = n + 1 end end
+			return n
+		end
+		function S.status(line) return planMod.status(S.m().state, S.g(line)) end
+		local ok, err = pcall(fn, S, w, D, G, m)
+		api.cmd.sendCommand, api.cmd.makeVehicleSellCmd, fakeRead.vehicleFacts = keep.send, keep.sell, keep.facts
+		build.buyConsist, build.layTrack, fakeRead.lineProblems, _, fakeNearDepots = keep.buy, keep.lay, keep.prob, keep.t, keep.near
+		fakeRead.stopModes, fakeRead.lineStops, fakeRead.lineNodes, fakeRead.findPath = keep.stopModes, keep.stops, keep.nodes,
+			keep.find
+		fakeTramOnly = {}
+		if not ok then error(err, 0) end
+	end, start or lines(3))
+	fakeStreets = keepStreets
+	if not okW then error(errW, 0) end
+end
+local function has(text, what) truthy(tostring(text):find(what, 1, true), "no \"" .. what .. "\" in: " .. tostring(text)) end
+local function hasNot(text, what) eq(tostring(text):find(what, 1, true), nil, "\"" .. what .. "\" in: " .. tostring(text)) end
+
+test("spec 11.87 press: both kinds can be pressed while vehicles run, both ways, and the press sends nothing", function()
+	for _, c in ipairs({ { "bus", "tram", 3, 0 }, { "tram", "bus", 0, 3 } }) do
+		sw(function(S, w)
+			local n = #sent
+			w.draw()
+			local segs = find(w.screen, function(x) return x.widget == "ToggleButtonGroup" and x.params.meta
+				and tostring(x.params.meta.class):find("bhp-seg-mode", 1, true) end)
+			for i = 1, 2 do
+				eq(segs[1].params.buttons[i].meta.class, nil, "grey")
+				hasNot(segs[1].params.buttons[i].meta.tooltip, "BHP_TIP_MODE_LOCKED")
+			end
+			segs[1].params.onValueChange(c[2] == "tram" and 2 or 1, 1)
+			eq(planMod.mode(S.g()), c[2]); eq(S.status(), "changed")
+			runJoins()
+			eq(#sent, n, "a command sent by the press"); eq(S.q(), nil)
+			model.undo(S.m())
+			eq(planMod.mode(S.g()), c[1]); eq(S.status(), "built")
+		end, lines(c[3], c[4]))
+	end
+end)
+
+test("spec 11.87 press: a tram-only stop still refuses the bus while trams run, with its reason", function()
+	sw(function(S)
+		planMod.stop(S.m().state, "g312").tramOnly = true
+		eq(model.modeRefused(S.m(), S.g()).bus, "BHP_TIP_MODE_TRAMONLY")
+		eq(S.mode("bus"), false); eq(planMod.mode(S.g()), "tram")
+	end, lines(0, 2))
+end)
+
+test("spec 11.87 before: the question's numbers, the difference, the track's line; やめる, Enter, Esc, a click outside: nothing sent, the plan as it was", function()
+	for _, how in ipairs({ "cancel", "enter", "esc", "outside" }) do
+		sw(function(S, w, D, G)
+			for i, v in ipairs(G.lines[801].vs) do fakeVehicleValues[v] = 100 * i end
+			S.mode("tram")
+			local n = #sent
+			S.build()
+			local p = assert(S.q(), "not asked: " .. tostring(S.m().message))
+			eq(p.windowTitle, "BHP_SWITCH_TITLE")
+			has(p.displayText, "sell=3 buy=3"); has(p.displayText, "bus>tram ")
+			has(p.displayText, "with " .. model.chosen(S.m(), "tram").label); has(p.displayText, "diff "); has(p.displayText, "BHP_SWITCH_TRACK")
+			hasNot(p.displayText, "BHP_SWITCH_NORUN")
+			has(p.displayText, "diff " .. require(P .. "present.lua").money(3 * 2000 - 600))
+			eq(p.choices[1].text, "BHP_SWITCH_OK"); eq(p.choices[2].text, "BHP_REPLACE_CANCEL")
+			eq(p.choices[1].isSecondary, true)
+			-- while it is up: no second build, no 1 編成増やす, no reading again
+			eq(controls.build(S.m(), build, function() end), false)
+			eq(model.addConsist(S.m(), build, S.g().id, 1, function() end), false)
+			eq(controls.rereadWait(S.m()), "switch"); eq(controls.canReread(S.m()), false)
+			S.ans(how)
+			eq(S.q(), nil); eq(#sent, n, how); eq(#S.ev, 0); eq(S.laid, nil)
+			eq(S.g().switch, nil); eq(S.status(), "changed"); eq(planMod.mode(S.g()), "tram"); eq(w.notice(), nil)
+			-- asked again at the next press
+			S.build()
+			truthy(S.q())
+		end)
+	end
+end)
+
+test("spec 11.87 before: no consist, no depot anywhere, a hub that takes no trams: nothing sent, the reason told; a far depot alone goes on", function()
+	local cases = {
+		consist = { function(S) S.m().consists.tram = { list = {}, why = "empty" } end, "BHP_NO_TRAM_CONSIST" },
+		depot = { function() fakeNearDepots = { bus = 600 } end, "BHP_SWITCH_NODEPOT_TRAM" },
+		hub = { function(S) S.hub = build.hubRefusesTrams; build.hubRefusesTrams = function() return true end end, "BHP_HUB_NOTRAM" },
+	}
+	for name, c in pairs(cases) do
+		sw(function(S, w)
+			S.mode("tram")
+			local n = #sent
+			c[1](S)
+			S.build()
+			if S.hub then build.hubRefusesTrams = S.hub end
+			eq(S.q(), nil, name); eq(#sent, n, name); eq(#S.ev, 0, name)
+			has(S.m().message, c[2]); eq(S.m().messageKind, "fail"); truthy(w.notice(), name)
+			eq(S.g().switch, nil); eq(S.status(), "changed")
+		end)
+	end
+	-- the other groups are not built either
+	sw(function(S, w, D, G, m)
+		newGroup(m, "g313", 1)
+		S.mode("tram")
+		fakeNearDepots = {}
+		S.build()
+		eq(#S.ev, 0)
+	end)
+	sw(function(S, w, D)
+		D.depotOf = function() return 701 end
+		S.mode("tram")
+		S.go()
+		truthy(w.far(), "not asked about the far depot")
+	end)
+end)
+
+test("spec 11.87 before: tram to bus is told no when a stop of the line is for trams only or a stretch cannot be run by a bus; unread: it goes on", function()
+	local function stopsOf(groups, wps)
+		return function()
+			local out = {}
+			for i, g in ipairs(groups) do out[i] = { group = g, station = 0, terminal = 0, waypoints = 0, wps = i == 1 and wps or nil } end
+			return out
+		end
+	end
+	local function nodes() local out = {} for i = 1, 4 do out[i] = { { entity = 900 + i, index = 0 } } end return out end
+	local function open(fn) sw(function(S, w, D, G, m)
+		fakeRead.lineStops, fakeRead.lineNodes = stopsOf(P2P), nodes
+		fakeRead.stopModes = function() return { bus = true, tram = true } end
+		fakeRead.findPath = function() return { steps = {}, ms = 1 } end
+		S.mode("bus")
+		fn(S, w, m)
+	end, lines(0, 3)) end
+	open(function(S, w)
+		fakeRead.stopModes = function(g) return { bus = g ~= 311, tram = true } end
+		S.build()
+		has(S.m().message, "BHP_SWITCH_STOP_TRAMONLY"); eq(S.q(), nil); eq(#S.ev, 0)
+	end)
+	open(function(S, w, m)
+		fakeRead.findPath = function(_, _, mode) if mode == "BUS" then return false end return { steps = {}, ms = 1 } end
+		m.vanillaOn = true
+		local keep = model.searchLine
+		model.searchLine = function() return { legs = { { source = "vanilla" }, { source = "vanilla" }, { source = "vanilla" }, { source = "vanilla" } } } end
+		S.build()
+		model.searchLine = keep
+		has(S.m().message, "BHP_SWITCH_LEG_STD"); eq(#S.ev, 0)
+	end)
+	-- 標準 cannot be chosen: go on with the trams
+	open(function(S, w, m)
+		fakeRead.findPath = function(_, _, mode) if mode == "BUS" then return false end return { steps = {}, ms = 1 } end
+		m.vanillaOn = false
+		S.build()
+		has(S.m().message, "BHP_SWITCH_LEG_GOON"); eq(#S.ev, 0)
+	end)
+	-- a search that does not answer: not refused, one warn
+	open(function(S, w, m)
+		fakeRead.findPath = function() return nil end
+		S.build()
+		truthy(S.q(), tostring(S.m().message))
+	end)
+end)
+
+test("spec 11.87 before: several groups a row each, five at most; a dialog that cannot be shown, the planner closed, a change after the question: nothing sent", function()
+	local many = {}
+	for i = 1, 6 do many[820 + i] = { groups = ({ { 310, 311 }, { 310, 312 }, { 310, 313 }, { 310, 314 }, { 311, 312 }, { 311, 313 } })[i],
+		veh = { bus = i, tram = 0, other = 0 } } end
+	sw(function(S)
+		for i = 1, 6 do S.mode("tram", 820 + i) end
+		S.build()
+		local text = S.q().displayText
+		local _n = select(2, text:gsub("bus>tram", ""))
+		eq(_n, 5, text); has(text, "more 1")
+		eq(select(2, text:gsub("with ", "")), 1, "the consist once")
+	end, many)
+	sw(function(S, w)
+		S.mode("tram")
+		local keep = dlg.openSwitch
+		dlg.openSwitch = function() return false, "no room" end
+		S.build()
+		dlg.openSwitch = keep
+		eq(#S.ev, 0); has(S.m().message, "BHP_SWITCH_NODIALOG"); eq(S.m().switchAsk, nil)
+	end)
+	sw(function(S, w, D, G, m)
+		S.mode("tram")
+		S.build()
+		local p = S.q()
+		w.ui.close()
+		eq(S.q(), nil); eq(m.switchAsk, nil)
+		p.onClose(); p.choices[1].onClick(); runJoins()
+		eq(#S.ev, 0)
+	end)
+	for what, change in pairs({
+		plan = function(S) model.leave(S.m(), "g311") end,
+		consist = function(S)
+			local c = S.m().consists.tram
+			c.list[2] = { key = "other", label = "Other", price = 1 }
+			c.chosen = "other"
+		end,
+		vehicles = function(S, G) table.remove(G.lines[801].vs); G.sync(801) end,
+	}) do
+		sw(function(S, w, D, G)
+			S.mode("tram")
+			S.build()
+			change(S, G)
+			S.ans("ok")
+			eq(#S.ev, 0, what); has(S.m().message, "BHP_SWITCH_CHANGED"); eq(S.g().switch, nil)
+		end)
+	end
+end)
+
+test("spec 11.87 chain: three buses become three trams, a purchase then a sale each time, the line rewritten first; built, one press", function()
+	sw(function(S, w, D, G)
+		S.mode("tram")
+		S.go()
+		eq(S.seq(), "update 801, buy tram 801, sell bus 801, buy tram 801, sell bus 801, buy tram 801, sell bus 801")
+		truthy(S.laid > 0, "no track laid")
+		eq(S.n(801, "tram"), 3); eq(S.n(801, "bus"), 0)
+		eq(S.status(), "built"); eq(S.g().switch, nil); eq(S.m().busy, false)
+		hasNot(S.m().message, "otherkind"); hasNot(S.m().message, "stopped"); eq(S.m().messageKind, "done")
+		-- its own purchases and sales are no change of the lines
+		reads(S.m(), 3)
+		eq(changed(S.m()), "")
+	end)
+end)
+
+test("spec 11.87 chain: three trams become three buses; the line is rewritten once, last", function()
+	sw(function(S)
+		S.mode("bus")
+		S.go()
+		eq(S.seq(), "buy bus 801, sell tram 801, buy bus 801, sell tram 801, buy bus 801, sell tram 801, update 801")
+		eq(S.status(), "built"); eq(S.g().switch, nil); eq(S.n(801, "bus"), 3)
+	end, lines(0, 3))
+end)
+
+test("spec 11.87 chain: the first purchase refused sells none, the group stays changed and nothing is kept in the save; tram to bus is not rewritten", function()
+	for _, c in ipairs({ { "tram", 3, 0, "update 801, nobuy tram 801" }, { "bus", 0, 3, "nobuy bus 801" } }) do
+		sw(function(S, w, D)
+			S.mode(c[1])
+			local rows = model.storeRoutes
+			local made
+			model.storeRoutes = function(_, x) made = x end
+			D.refuse[801] = true
+			S.go()
+			model.storeRoutes = rows
+			eq(S.seq(), c[4]); eq(S.status(), "changed"); eq(made and #made or 0, 0, "a route row written")
+			has(S.m().message, "stopped 0/3"); has(S.m().message, "refused 3"); has(S.m().message, "BHP_SWITCH_KEEP")
+			hasNot(S.m().message, "otherkind")
+			eq(S.g().switch.targets[1], 3)
+		end, lines(c[2], c[3]))
+	end
+end)
+
+test("spec 11.87 chain: the second purchase refused: one sold, two left; the next press goes on with the two alone", function()
+	for _, c in ipairs({ { "tram", 3, 0 }, { "bus", 0, 3 } }) do
+		sw(function(S, w, D)
+			S.mode(c[1])
+			local old = c[1] == "tram" and "bus" or "tram"
+			D.refuse[801] = 1
+			S.go()
+			eq(S.n(801, old), 2); eq(S.n(801, c[1]), 1); has(S.m().message, "stopped 1/3"); eq(S.status(), "changed")
+			D.refuse[801] = nil
+			S.build()
+			has(S.q().displayText, "sell=2 buy=2")
+			S.ans("ok")
+			eq(S.n(801, old), 0); eq(S.n(801, c[1]), 3); eq(S.status(), "built")
+		end, lines(c[2], c[3]))
+	end
+end)
+
+test("spec 11.87 chain: a sale refused stops the line; pressed again and again the vehicles never pass the number at the start by more than the one bought", function()
+	sw(function(S)
+		S.mode("tram")
+		S.refuseSell = true
+		S.go()
+		eq(S.n(801, "tram"), 1); eq(S.n(801, "bus"), 3); eq(S.status(), "changed"); has(S.m().message, "BHP_VMENU_SELL_FAILED")
+		for _ = 1, 4 do S.go() end
+		eq(S.n(801, "tram"), 3, "more trams than at the start"); eq(S.n(801, "bus"), 3)
+		-- all bought, the sales left alone
+		S.refuseSell = nil
+		S.build()
+		has(S.q().displayText, "sellbus"); hasNot(S.q().displayText, "with ")
+		S.ans("ok")
+		eq(S.seq():find("buy", 1, true), nil, S.seq()); eq(S.n(801, "bus"), 0); eq(S.status(), "built")
+	end)
+end)
+
+test("spec 11.87 chain: a street the track cannot be laid on, or a line with a problem: not a tram bought, not a bus sold", function()
+	-- (the snapshot's streets meet at their ends here, with two across: the
+	-- lines have ways to lay track on)
+	local function meet(m)
+		local list = m.snap.streets
+		for i, x in ipairs({ 500, 500, 700, 700 }) do
+			local y = i % 2 == 1 and 500 or 600
+			list[#list + 1] = { id = 5200 + i, x0 = x, y0 = y, x1 = x, y1 = y + 100, len = 100 }
+			for k, v in pairs(list[1]) do if list[#list][k] == nil then list[#list][k] = v end end
+		end
+		m.streetById = {}
+		for _, e in ipairs(list) do
+			e.node0, e.node1 = 20000 + e.x0 + e.y0 / 100, 20000 + e.x1 + e.y1 / 100
+			m.streetById[e.id] = e
+		end
+		m.streetsRev, m.routers, m.routes = (m.streetsRev or 0) + 1, nil, {}
+	end
+	sw(function(S, w, D, G, m)
+		meet(m)
+		S.mode("tram")
+		eq(model.routeInfo(m, S.g()).noWayLegs, 0)
+		S.go()
+		truthy(S.laid > 2, "no track laid"); eq(S.n(801, "tram"), 3); eq(S.status(), "built")
+	end)
+	sw(function(S, w, D, G, m)
+		meet(m)
+		S.mode("tram")
+		S.noLay = true
+		S.go()
+		eq(S.seq(), "", "nothing rewritten, bought or sold"); eq(S.status(), "changed"); has(S.m().message, "stopped 0/3")
+	end)
+	sw(function(S)
+		S.mode("tram")
+		S.problems = 2
+		S.go()
+		eq(S.seq(), "update 801"); eq(S.status(), "changed"); has(S.m().message, "BHP_TRAM_NOPATH")
+	end)
+end)
+
+test("spec 11.87 chain: a bought vehicle its line does not take is sold at once; not sold, it is told", function()
+	sw(function(S)
+		S.mode("tram")
+		S.refuseLine = true
+		S.go()
+		eq(S.seq(), "update 801, buynoline tram 801, sell tram 0"); hasNot(S.m().message, "indepot"); eq(S.status(), "changed")
+		S.refuseSell = true
+		S.go()
+		has(S.m().message, "indepot 1"); eq(S.n(801, "bus"), 3)
+	end)
+end)
+
+test("spec 11.87 chain: a far depot: やめる sells none and leaves the group changed; この車庫で購入 goes on to the end", function()
+	for _, c in ipairs({ { "tram", 3, 0 }, { "bus", 0, 3 } }) do
+		sw(function(S, w, D)
+			D.depotOf = function() return 701 end
+			S.mode(c[1])
+			S.go()
+			truthy(w.far(), "not asked"); eq(S.seq():find("sell", 1, true), nil); eq(S.status(), "changed")
+			w.answer("cancel")
+			eq(S.seq():find("sell", 1, true), nil); eq(S.status(), "changed"); has(S.m().message, "stopped 0/3")
+			local n = w.notice()
+			if n then n.onClose(); runJoins() end
+			S.go()
+			w.answer("ok")
+			eq(S.n(801, c[1]), 3); eq(S.n(801, c[1] == "tram" and "bus" or "tram"), 0)
+			eq(S.status(), "built"); eq(S.g().switch, nil); eq(S.m().busy, false)
+			if c[1] == "bus" then eq(S.ev[#S.ev], "update 801") end
+		end, lines(c[2], c[3]))
+	end
+	-- the plan changed while the question was up: not gone on with
+	sw(function(S, w, D)
+		D.depotOf = function() return 701 end
+		S.mode("tram")
+		S.go()
+		planMod.stop(S.m().state, "g311").group = nil
+		w.answer("ok")
+		eq(#D.buys, 0); eq(S.n(801, "bus"), 3); eq(S.status(), "changed")
+	end)
+end)
+
+test("spec 11.87 chain: a loop both ways: its lines each their own number; one finished alone keeps the group changed", function()
+	sw(function(S, w, D)
+		S.mode("tram", 803)
+		D.refuse[802] = 1
+		S.go()
+		eq(S.n(803, "tram"), 3); eq(S.n(803, "bus"), 0); eq(S.n(802, "tram"), 1); eq(S.n(802, "bus"), 2)
+		eq(S.status(803), "changed"); has(S.m().message, "stopped 4/6")
+		D.refuse[802] = nil
+		S.go()
+		eq(S.seq():gsub("update %d+, ", ""), "buy tram 802, sell bus 802, buy tram 802, sell bus 802")
+		eq(S.status(803), "built")
+	end, loops(3, 0))
+end)
+
+local function shape(S, kind, line)
+	truthy(model.act(S.m(), "x", function(st) return planMod.setKind(st, S.g(line).id, kind) end))
+end
+
+test("spec 11.87 chain: with out-and-back to both ways: the new line gets as many as the first; none bought for it: it goes; again: three", function()
+	sw(function(S, w, D, G)
+		shape(S, "loop")
+		S.mode("tram")
+		local keep = D.depotOf
+		D.depotOf = function(line) if line == 801 then return 700 end return nil end
+		S.go()
+		local line2 = G.made
+		eq(S.n(801, "tram"), 3); eq(S.n(801, "bus"), 0); eq(G.lines[line2], nil, "the empty line stays")
+		has(S.seq(), "destroy " .. line2); eq(#S.g().lines, 1); eq(S.status(), "changed")
+		D.depotOf = keep
+		S.build()
+		has(S.q().displayText, "buytram"); has(S.q().displayText, " 3")
+		S.ans("ok")
+		eq(#S.g().lines, 2); eq(S.n(S.g().lines[2], "tram"), 3); eq(S.status(), "built")
+	end)
+	-- stopped after the second line's first: the rest alone at the next press
+	sw(function(S, w, D, G)
+		shape(S, "loop")
+		S.mode("tram")
+		local n = {}
+		D.depotOf = function(line) return 700 end
+		D.refuse = setmetatable({}, { __index = function(_, l) return l ~= 801 and 1 or nil end })
+		S.go()
+		local line2 = S.g().lines[2]
+		eq(S.n(line2, "tram"), 1); eq(S.status(), "changed")
+		D.refuse = {}
+		S.go()
+		eq(S.n(line2, "tram"), 3); eq(S.n(801, "tram"), 3); eq(S.status(), "built")
+	end)
+end)
+
+test("spec 11.87 chain: with both ways to out-and-back: the second line's are sold first, all bought on line 1, the line goes when it is empty", function()
+	sw(function(S, w, D, G)
+		S.mode("tram", 803)
+		shape(S, "loop1", 803)
+		D.refuse[803] = 2
+		-- (each line's change told as BHP's own, or the watch reads the lines
+		-- again and drops the mark)
+		local keepOwn, own = model.ownVehicles, {}
+		model.ownVehicles = function(m2, l, ...) if l ~= nil then own[l] = true end return keepOwn(m2, l, ...) end
+		S.go()
+		model.ownVehicles = keepOwn
+		eq(own[802], true, "the line sold from"); eq(own[803], true, "the line bought for")
+		eq(S.seq(), "update 803, buy tram 803, sell bus 802, buy tram 803, sell bus 802, nobuy tram 803")
+		truthy(G.lines[802], "a line with buses deleted"); eq(S.n(802, "bus"), 1); eq(S.status(803), "changed")
+		D.refuse[803] = nil
+		S.go()
+		eq(S.n(803, "tram"), 6); eq(S.n(803, "bus"), 0); eq(G.lines[802], nil); eq(S.status(803), "built")
+		eq(S.ev[#S.ev], "destroy 802"); eq(#S.g(803).lines, 1)
+	end, loops(3, 0))
+	-- a tram on the line that goes is moved, not sold
+	sw(function(S, w, D, G)
+		S.mode("tram", 803)
+		S.refuseSell = { [803] = true }
+		S.go()
+		S.refuseSell = nil
+		eq(S.n(802, "tram"), 3)
+		shape(S, "loop1", 803)
+		S.go()
+		has(S.seq(), "move 802>803"); hasNot(S.seq(), "sell tram"); eq(S.n(803, "tram"), 6); eq(S.n(803, "bus"), 0)
+		eq(G.lines[802], nil); eq(S.status(803), "built")
+	end, loops(3, 0))
+end)
+
+test("spec 11.87 chain: the mark stays over Undo; turned back to the kind it had, or a stop added taken back, the group is changed still and the press brings the lines to one kind", function()
+	sw(function(S, w, D)
+		S.mode("tram")
+		D.refuse[801] = 1
+		S.go()
+		truthy(model.leave(S.m(), "g311"))
+		model.undo(S.m())
+		eq(S.g().switch.targets[1], 3); eq(S.status(), "changed")
+		D.refuse[801] = nil
+		S.mode("bus")
+		eq(planMod.signature(S.m().state, S.g()), S.g().built); eq(S.status(), "changed", "the mark")
+		truthy(#model.orange(S.m(), S.g()) > 0)
+		S.build()
+		has(S.q().displayText, "tram>bus"); has(S.q().displayText, "sell=1 buy=1")
+		S.ans("ok")
+		eq(S.n(801, "bus"), 3); eq(S.n(801, "tram"), 0); eq(S.status(), "built"); eq(S.g().switch, nil)
+	end)
+end)
+
+test("spec 11.87 chain: nothing to buy: the consist and the depot are not asked for; nothing to sell either: no question", function()
+	sw(function(S, w, D, G)
+		S.mode("tram")
+		S.refuseSell = true
+		for _ = 1, 3 do S.go() end
+		S.refuseSell = nil
+		fakeNearDepots = {}
+		S.m().consists.tram = { list = {}, why = "empty" }
+		S.build()
+		truthy(S.q(), tostring(S.m().message))
+		S.ans("ok")
+		eq(S.n(801, "bus"), 0); eq(S.status(), "built")
+	end)
+	-- the buses all bought, the line not yet the buses'
+	sw(function(S, w, D, G)
+		S.mode("bus")
+		local keep = api.cmd.sendCommand
+		api.cmd.sendCommand = function(cmd, cb)
+			if cmd.kind == "update" then return cb({}, false, {}) end
+			return keep(cmd, cb)
+		end
+		S.go()
+		api.cmd.sendCommand = keep
+		eq(S.n(801, "bus"), 3); eq(S.n(801, "tram"), 0); eq(S.status(), "changed"); truthy(S.g().switch)
+		S.build()
+		eq(S.q(), nil); eq(S.seq(), "update 801"); eq(S.status(), "built")
+	end, lines(0, 3))
+end)
+
+test("spec 11.87 chain: opened again half way (buses 2, trams 1), the group read as buses goes on to three trams; the group whose kind is not changed sells none", function()
+	sw(function(S)
+		eq(planMod.mode(S.g()), "bus")
+		S.mode("tram")
+		S.build()
+		has(S.q().displayText, "sell=2 buy=2")
+		S.ans("ok")
+		eq(S.n(801, "tram"), 3); eq(S.n(801, "bus"), 0); eq(S.status(), "built")
+	end, lines(2, 1))
+	sw(function(S)
+		truthy(model.leave(S.m(), "g311"))
+		eq(S.status(), "changed")
+		truthy(S.build())
+		eq(S.q(), nil); eq(S.seq(), "update 801"); eq(S.n(801, "tram"), 1); has(S.m().message, "otherkind 1")
+	end, lines(2, 1))
+end)
+
+test("spec 11.87 guard: a vehicle gone, on another line, another's, a truck, a monorail, one that does not read, a protected one is not sold", function()
+	local cases = {
+		other = { mine = false, passenger = true, kind = "bus" }, truck = { mine = true, passenger = false, kind = "bus" },
+		monorail = { mine = true, passenger = true }, unread = false,
+	}
+	for name, facts in pairs(cases) do
+		sw(function(S, w, D, G)
+			local v = G.lines[801].vs[1]
+			S.facts[v] = facts
+			S.mode("tram")
+			S.build()
+			has(S.q().displayText, "sell=2 buy=2")
+			S.ans("ok")
+			for _, x in ipairs(S.sold) do truthy(x ~= v, name) end
+			eq(S.n(801, "bus"), 1, name); eq(S.n(801, "tram"), 2, name); has(S.m().message, "unsold 1")
+			hasNot(S.m().message, "otherkind"); eq(S.status(), "built", name)
+		end)
+	end
+	-- protected by a mission: the table there, and not there
+	for _, there in ipairs({ true, false }) do
+		sw(function(S, w, D, G)
+			local v = G.lines[801].vs[1]
+			w.ui.current().gameCtx.filters = there and { get = function() return { protectedEntities = { [v] = true } } end } or nil
+			S.mode("tram")
+			S.go()
+			eq(S.n(801, "bus"), there and 1 or 0)
+		end)
+	end
+	-- a tram that cannot be sold: the line stays the trams'
+	sw(function(S, w, D, G)
+		S.facts[G.lines[801].vs[1]] = false
+		S.mode("bus")
+		S.go()
+		eq(S.n(801, "tram"), 1); eq(S.n(801, "bus"), 2); hasNot(S.seq(), "update"); eq(S.status(), "changed")
+		has(S.m().message, "unsold 1")
+	end, lines(0, 3))
+	-- moved to another line, or gone, while the chain runs
+	sw(function(S, w, D, G)
+		S.mode("tram")
+		S.build()
+		local keep, vs = build.buyConsist, { G.lines[801].vs[1], G.lines[801].vs[2] }
+		build.buyConsist = function(...)
+			if vs then
+				G.set(777, { groups = { 313, 314 } })
+				table.remove(G.lines[801].vs, 1); table.remove(G.lines[801].vs, 1)
+				table.insert(G.lines[777].vs, vs[1]); G.sync(801); G.sync(777)
+				vs = nil
+			end
+			return keep(...)
+		end
+		S.ans("ok")
+		build.buyConsist = keep
+		eq(#G.lines[777].vs, 1, "sold on another line"); eq(#S.sold, 1); eq(S.n(801, "bus"), 0)
+	end)
+end)
+
+-- (the message starts with the lines' sentence)
+local function builtTold(S) return (tostring(S.m().message) .. " "):find("BHP_BUILT[^_]") ~= nil end
+-- a vehicle put on line l by somebody else
+local function put(G, l, kind)
+	local v = G.vehicle(kind)
+	table.insert(G.lines[l].vs, v)
+	G.sync(l)
+	return v
+end
+local function sold(S, v)
+	for _, x in ipairs(S.sold or {}) do if x == v then return true end end
+	return false
+end
+-- base's protected entities at the question; p.t: the table now, p.fail: it cannot be read
+local function filters(w, t)
+	local p = { t = t }
+	w.ui.current().gameCtx.filters = { get = function() if p.fail then error("gone", 0) end return { protectedEntities = p.t } end }
+	return p
+end
+-- fn once, as the build comes to its track (between the question and the lines)
+local function atLay(fn)
+	local keep = build.layAll
+	build.layAll = function(...)
+		build.layAll = keep
+		fn()
+		return keep(...)
+	end
+end
+
+test("spec 11.87 guard: the planner closed while the track is laid: a protected vehicle is still not sold, by the table still there, else by the question's copy", function()
+	for _, how in ipairs({ "alive", "unread", "replaced" }) do
+		sw(function(S, w, D, G)
+			local v, v2 = G.lines[801].vs[1], G.lines[801].vs[2]
+			local p = filters(w, { [v] = true })
+			S.mode("tram")
+			S.build()
+			has(S.q().displayText, "sell=2 buy=2")
+			atLay(function()
+				w.ui.close()
+				p.fail = how == "unread"
+				if how == "replaced" then p.t = { [v] = true, [v2] = true } end
+			end)
+			S.ans("ok")
+			eq(sold(S, v), false, how); eq(sold(S, v2), how ~= "replaced", how)
+			eq(S.n(801, "bus"), how == "replaced" and 2 or 1, how)
+		end)
+	end
+	-- there at the question but not to be read: not taken for "none protected"
+	sw(function(S, w, D, G)
+		filters(w, {}).fail = true
+		S.mode("tram")
+		S.build()
+		eq(S.q(), nil); eq(S.n(801, "bus"), 3); has(S.m().message, "unsold 3")
+	end)
+end)
+
+test("spec 11.87 guard: only the vehicles the question told are sold; one added since stays, the group is changed, the next press asks about it", function()
+	sw(function(S, w, D, G)
+		S.mode("tram")
+		S.build()
+		local v
+		atLay(function() v = put(G, 801, "bus") end)
+		S.ans("ok")
+		eq(#S.sold, 3); eq(sold(S, v), false); eq(S.n(801, "tram"), 3); eq(S.status(), "changed")
+		has(S.m().message, "late 1"); hasNot(S.m().message, "stopped")
+		local n = w.notice()
+		if n then n.onClose(); runJoins() end
+		S.build()
+		has(S.q().displayText, "sell=1 buy=1")
+		S.ans("ok")
+		eq(S.n(801, "tram"), 4); eq(S.n(801, "bus"), 0); eq(S.status(), "built")
+	end)
+	-- trams to buses: the line stays the trams' for the one added
+	sw(function(S, w, D, G)
+		S.mode("bus")
+		S.build()
+		local keep, v = build.buyConsist, nil
+		build.buyConsist = function(...) v = v or put(G, 801, "tram") return keep(...) end
+		S.ans("ok")
+		build.buyConsist = keep
+		eq(sold(S, v), false); eq(S.n(801, "tram"), 1); eq(S.n(801, "bus"), 3); hasNot(S.seq(), "update")
+		eq(S.status(), "changed")
+	end, lines(0, 3))
+	-- while the far depot is asked about
+	sw(function(S, w, D, G)
+		local p = filters(w, {})
+		D.depotOf = function() return 701 end
+		S.mode("tram")
+		S.go()
+		local v, first = put(G, 801, "bus"), G.lines[801].vs[1]
+		p.t = { [first] = true }
+		w.answer("ok")
+		eq(sold(S, v), false, "added"); eq(sold(S, first), false, "protected since"); eq(#S.sold, 2); eq(S.status(), "changed")
+	end)
+end)
+
+-- fn, with the fewest vehicles line l ever had meanwhile (after each command)
+local function fewest(G, l, fn)
+	local least, keep = #G.lines[l].vs, api.cmd.sendCommand
+	api.cmd.sendCommand = function(cmd, cb)
+		return keep(cmd, function(...)
+			if G.lines[l] then least = math.min(least, #G.lines[l].vs) end
+			return cb(...)
+		end)
+	end
+	local ok, err = pcall(fn)
+	api.cmd.sendCommand = keep
+	if not ok then error(err, 0) end
+	return least
+end
+test("spec 11.87 never empty: vehicles swapped while the track is laid, protected and freed, a table not read once, one protected at the question alone: the next press gives as many of the new kind, never none on the way", function()
+	-- the press that stops, then the next one: three of the new kind, bought
+	-- and sold one by one
+	local function again(S, G, name, to, from)
+		eq(S.status(), "changed", name)
+		local n = #(S.sold or {})
+		local least = fewest(G, 801, function() S.go() end)
+		eq(S.n(801, to), 3, name); eq(S.n(801, from), 0, name); eq(S.status(), "built", name); eq(#S.sold, 3, name)
+		truthy(least >= 3, name .. ": " .. least .. " left on the way")
+		truthy(#S.sold > n, name)
+	end
+	for _, c in ipairs({ { "bus", "tram" }, { "tram", "bus" } }) do
+		local from, to = c[1], c[2]
+		local start = lines(from == "bus" and 3 or 0, from == "tram" and 3 or 0)
+		-- all protected, or the table there but not read: nothing is asked
+		for _, how in ipairs({ "protected", "unread" }) do
+			sw(function(S, w, D, G)
+				local p = filters(w, {})
+				if how == "unread" then p.fail = true end
+				for _, v in ipairs(G.lines[801].vs) do p.t[v] = true end
+				S.mode(to)
+				S.build()
+				eq(S.q(), nil); eq(S.sold, nil); eq(S.n(801, from), 3); has(S.m().message, "unsold 3")
+				local n = w.notice()
+				if n then n.onClose(); runJoins() end
+				if how == "protected" and to == "tram" then
+					-- (what is left cannot be sold: that is the end of it)
+					eq(S.status(), "built")
+				else
+					p.t, p.fail = {}, nil
+					again(S, G, from .. " " .. how, to, from)
+				end
+			end, start)
+		end
+		-- the table not read when the build begins, only then
+		sw(function(S, w, D, G)
+			local p = filters(w, {})
+			p.fail = true
+			S.mode(to)
+			local kindswitch = require(P .. "kindswitch.lua")
+			local keep = kindswitch.guard
+			kindswitch.guard = function() local g = keep(); return function() local r = g(); p.fail = nil; return r end end
+			S.build()
+			kindswitch.guard = keep
+			eq(S.q(), nil); eq(S.sold, nil)
+			local n = w.notice()
+			if n then n.onClose(); runJoins() end
+			has(S.m().message, "late 3")
+			again(S, G, from .. " not read once", to, from)
+		end, start)
+		-- one protected at the question alone
+		sw(function(S, w, D, G)
+			local p = filters(w, { [G.lines[801].vs[1]] = true })
+			S.mode(to)
+			S.build()
+			has(S.q().displayText, "sell=2 buy=2")
+			local keep = build.buyConsist
+			build.buyConsist = function(...) p.t = {}; return keep(...) end
+			S.ans("ok")
+			build.buyConsist = keep
+			local n = w.notice()
+			if n then n.onClose(); runJoins() end
+			eq(S.n(801, to), 2); eq(S.n(801, from), 1); has(S.m().message, "late 1")
+			again(S, G, from .. " one protected", to, from)
+		end, start)
+	end
+	-- the player's other three buses while the track is laid
+	sw(function(S, w, D, G)
+		S.mode("tram")
+		S.build()
+		atLay(function()
+			G.lines[801].vs = {}
+			for _ = 1, 3 do put(G, 801, "bus") end
+		end)
+		S.ans("ok")
+		eq(S.sold, nil); eq(S.n(801, "bus"), 3); has(S.m().message, "late 3")
+		local n = w.notice()
+		if n then n.onClose(); runJoins() end
+		again(S, G, "swapped", "tram", "bus")
+	end)
+	-- the same with a second line to make: it gets as many as the first
+	sw(function(S, w, D, G)
+		shape(S, "loop")
+		S.mode("tram")
+		S.build()
+		atLay(function()
+			G.lines[801].vs = {}
+			for _ = 1, 3 do put(G, 801, "bus") end
+		end)
+		S.ans("ok")
+		eq(S.status(), "changed")
+		local n = w.notice()
+		if n then n.onClose(); runJoins() end
+		S.go()
+		eq(S.n(801, "tram"), 3); eq(S.n(801, "bus"), 0); eq(S.n(S.g().lines[2], "tram"), 3); eq(S.status(), "built")
+	end)
+end)
+test("spec 11.87 never empty: the last of the old kind is not sold while its line has none of the new one", function()
+	-- (the player sells the new ones as they come)
+	local function robbed(S, G, fn, only)
+		local keep = build.buyConsist
+		build.buyConsist = function(kind, line, row, i, x, y, done, sink, at)
+			return keep(kind, line, row, i, x, y, function(ok, why, info)
+				if ok and (only == nil or line == only) then
+					local vs = G.lines[line].vs
+					for j = #vs, 1, -1 do if vs[j] == info.vehicle then table.remove(vs, j) end end
+					G.sync(line)
+					S.facts[info.vehicle] = false
+				end
+				return done(ok, why, info)
+			end, sink, at)
+		end
+		fn()
+		build.buyConsist = keep
+	end
+	sw(function(S, w, D, G)
+		S.mode("tram")
+		robbed(S, G, function() S.go() end)
+		eq(S.n(801, "bus"), 1); eq(S.n(801, "tram"), 0); eq(S.status(), "changed"); has(S.m().message, "stopped "); has(S.m().message, "last ")
+		S.go()
+		eq(S.n(801, "tram"), 3); eq(S.n(801, "bus"), 0); eq(S.status(), "built")
+	end)
+	-- moved to another line, it does not run this one either
+	sw(function(S, w, D, G)
+		S.mode("tram")
+		robbed(S, G, function()
+			local keep = fakeRead.vehicleFacts
+			fakeRead.vehicleFacts = function(v)
+				if S.facts[v] == false then return { mine = true, passenger = true, kind = "tram", line = 777 } end
+				return keep(v)
+			end
+			S.go()
+			fakeRead.vehicleFacts = keep
+		end)
+		eq(S.n(801, "bus"), 1)
+	end)
+	-- the other line's new ones do not run it
+	sw(function(S, w, D, G)
+		S.mode("tram", 803)
+		robbed(S, G, function() S.go() end, 802)
+		eq(S.n(803, "tram"), 3); eq(S.n(802, "bus"), 1); eq(S.status(803), "changed")
+	end, loops(3, 0))
+	-- (an old one sent to the other line on the way: alone there, it stays)
+	sw(function(S, w, D, G)
+		S.mode("tram", 803)
+		S.build()
+		local keep, v = build.buyConsist, nil
+		build.buyConsist = function(...)
+			if not v then
+				v = table.remove(G.lines[803].vs)
+				table.insert(G.lines[802].vs, v)
+				G.sync(803); G.sync(802)
+			end
+			return keep(...)
+		end
+		S.ans("ok")
+		build.buyConsist = keep
+		eq(sold(S, v), false); eq(S.n(802, "bus"), 1); eq(S.status(803), "changed")
+	end, loops(3, 0, 0, 0))
+	-- one just bought that the game's list does not have yet is there
+	sw(function(S, w, D, G)
+		S.mode("tram")
+		S.build()
+		local keep = fakeRead.lineVehicleIds
+		fakeRead.lineVehicleIds = function(l)
+			local out = {}
+			for _, v in ipairs(keep(l)) do if G.carrier[v] ~= "tram" then out[#out + 1] = v end end
+			return out
+		end
+		S.ans("ok")
+		fakeRead.lineVehicleIds = keep
+		eq(#S.sold, 1); eq(S.n(801, "bus"), 0)
+	end, lines(1))
+	-- the line that goes keeps its last too while the one that stays has none
+	sw(function(S, w, D, G)
+		S.mode("tram", 803)
+		shape(S, "loop1", 803)
+		robbed(S, G, function() S.go() end)
+		truthy(G.lines[802]); truthy(#G.lines[802].vs + #G.lines[803].vs >= 2); eq(S.n(802, "bus") >= 1, true); eq(S.n(803, "bus") >= 1, true)
+		eq(S.status(803), "changed")
+		S.go()
+		eq(S.n(803, "tram"), 6); eq(S.n(803, "bus"), 0); eq(G.lines[802], nil); eq(S.status(803), "built")
+	end, loops(3, 0))
+end)
+test("spec 11.87 never empty: vehicles of the old kind sent to a line that had none are changed there too, no more bought than vehicles are there", function()
+	local function send(S, G, from, to, n)
+		for _ = 1, n do
+			for i, v in ipairs(G.lines[from].vs) do
+				if G.carrier[v] == "bus" then table.insert(G.lines[to].vs, (table.remove(G.lines[from].vs, i))) break end
+			end
+		end
+		G.sync(from); G.sync(to)
+	end
+	-- out of money with some left, those sent to the empty second line
+	for _, left in ipairs({ 1, 3 }) do
+		sw(function(S, w, D, G)
+			S.mode("tram", 803)
+			D.refuse[803], D.refuse[802] = 4 - left, 0
+			S.go()
+			eq(S.n(803, "bus"), left)
+			send(S, G, 803, 802, left)
+			model.refreshLive(S.m())
+			eq(model.toBuy(S.m()).tram, left, "the build button's number")
+			S.build()
+			has(S.q().displayText, "sell=" .. left .. " buy=" .. left)
+			-- once more stopped, after the second line's one
+			D.refuse = { [803] = 4 - left, [802] = 1 }
+			S.ans("ok")
+			local n = w.notice()
+			if n then n.onClose(); runJoins() end
+			D.refuse = {}
+			if left > 1 then eq(S.status(803), "changed"); S.go() end
+			eq(S.status(803), "built"); eq(S.n(802, "bus"), 0); truthy(S.n(802, "tram") >= 1)
+			eq(S.n(803, "tram") + S.n(802, "tram"), 4)
+		end, loops(4, 0, 0, 0))
+	end
+	-- one of the player's own trams stands in for the one sent off: the first
+	-- line keeps its number, one more is bought, and both numbers tell it
+	sw(function(S, w, D, G)
+		S.mode("tram", 803)
+		D.refuse[803], D.refuse[802] = 2, 0
+		S.go()
+		send(S, G, 803, 802, 1)
+		put(G, 803, "tram")
+		D.refuse = {}
+		model.refreshLive(S.m())
+		eq(model.toBuy(S.m()).tram, 2)
+		S.build()
+		has(S.q().displayText, "sell=2 buy=2")
+		S.ans("ok")
+		eq(S.n(803, "tram"), 4); eq(S.n(802, "tram"), 1); eq(S.n(803, "bus") + S.n(802, "bus"), 0); eq(S.status(803), "built")
+	end, loops(4, 0, 0, 0))
+	-- its sale refused once: the next press does not buy again
+	sw(function(S, w, D, G)
+		S.mode("tram", 803)
+		D.refuse[803], D.refuse[802] = 3, 0
+		S.go()
+		send(S, G, 803, 802, 1)
+		D.refuse = {}
+		S.refuseSell = true
+		S.go()
+		S.refuseSell = nil
+		S.build()
+		has(S.q().displayText, "sellbus"); hasNot(S.q().displayText, "buy=")
+		S.ans("ok")
+		eq(S.n(803, "tram") + S.n(802, "tram"), 4); eq(S.status(803), "built")
+	end, loops(4, 0, 0, 0))
+	-- no line has one to spare: one more is bought, and the question tells it
+	sw(function(S, w, D, G)
+		S.mode("tram", 803)
+		S.refuseSell = true
+		S.go()
+		S.refuseSell = nil
+		-- (a tram each bought so far; the first line's others by hand)
+		while S.n(803, "tram") < 4 do put(G, 803, "tram") end
+		send(S, G, 803, 802, 4)
+		S.build()
+		has(S.q().displayText, "sell=4 buy=1")
+		S.ans("ok")
+		eq(S.n(802, "tram"), 1); eq(S.n(802, "bus"), 0); eq(S.n(803, "tram"), 4); eq(S.status(803), "built")
+	end, loops(4, 0, 0, 0))
+end)
+test("spec 11.87 never empty: one that cannot be sold still runs its line: the last one that can is sold", function()
+	-- (the new ones sold by the player as they come)
+	sw(function(S, w, D, G)
+		S.facts[G.lines[801].vs[1]] = { mine = true, passenger = false, kind = "bus" }
+		S.mode("tram")
+		local keep = build.buyConsist
+		build.buyConsist = function(kind, line, row, i, x, y, done, sink, at)
+			return keep(kind, line, row, i, x, y, function(ok, why, info)
+				for j = #G.lines[line].vs, 1, -1 do if G.lines[line].vs[j] == info.vehicle then table.remove(G.lines[line].vs, j) end end
+				G.sync(line)
+				S.facts[info.vehicle] = false
+				return done(ok, why, info)
+			end, sink, at)
+		end
+		S.go()
+		build.buyConsist = keep
+		eq(#S.sold, 2); eq(S.n(801, "bus"), 1); hasNot(S.m().message, "last ")
+	end)
+end)
+test("spec 11.87 never empty: one moved over from the line that goes, not in the game's list yet, runs the line it came to", function()
+	sw(function(S, w, D, G)
+		S.mode("tram", 803)
+		S.refuseSell = true
+		S.go()
+		S.refuseSell = nil
+		eq(S.n(802, "tram"), 1)
+		-- (line 803's own tram gone, all there are stand on the other: nothing to buy)
+		for i = #G.lines[803].vs, 1, -1 do if G.carrier[G.lines[803].vs[i]] == "tram" then table.remove(G.lines[803].vs, i) end end
+		G.sync(803)
+		put(G, 802, "tram")
+		shape(S, "loop1", 803)
+		S.build()
+		local keep = fakeRead.lineVehicleIds
+		fakeRead.lineVehicleIds = function(l)
+			local out = {}
+			for _, v in ipairs(keep(l)) do if l ~= 803 or G.carrier[v] ~= "tram" then out[#out + 1] = v end end
+			return out
+		end
+		S.ans("ok")
+		fakeRead.lineVehicleIds = keep
+		hasNot(S.m().message, "last "); eq(S.n(803, "bus") + S.n(802, "bus"), 0)
+	end, loops(1, 0))
+end)
+test("spec 11.87 never empty: a second line that was there with nothing on it is not deleted when the switch stops", function()
+	sw(function(S, w, D, G)
+		S.mode("tram", 803)
+		D.refuse[803], D.refuse[802] = 1, 1
+		S.go()
+		truthy(G.lines[802], "deleted"); hasNot(S.seq(), "destroy"); eq(#S.g(803).lines, 2); eq(S.status(803), "changed")
+	end, loops(3, 0, 0, 0))
+end)
+test("spec 11.87 chain: a bought vehicle its line does not take is judged before it is sold: another's or protected, it stays and is told", function()
+	for _, how in ipairs({ "other", "protected" }) do
+		sw(function(S, w, D, G)
+			local p = filters(w, {})
+			S.mode("tram")
+			S.refuseLine = true
+			local keep, v = build.buyConsist, nil
+			build.buyConsist = function(kind, line, row, i, x, y, done, sink, at)
+				return keep(kind, line, row, i, x, y, function(ok, why, info)
+					v = info.vehicle
+					if how == "other" then S.facts[v] = { mine = false, passenger = true, kind = "tram" } else p.t = { [v] = true } end
+					return done(ok, why, info)
+				end, sink, at)
+			end
+			S.go()
+			build.buyConsist = keep
+			truthy(v); eq(sold(S, v), false, how); has(S.m().message, "indepot 1")
+		end)
+	end
+end)
+test("spec 11.87 chain: gone on with, no more is bought than vehicles are left to change: stopped, turned back, the shape changed, one bought put on its line later", function()
+	-- (the purchases of all presses; a refused one is none)
+	local function buys(S, G, fn)
+		local n, keep = 0, build.buyConsist
+		build.buyConsist = function(kind, line, row, i, x, y, done, sink, at)
+			return keep(kind, line, row, i, x, y, function(ok, ...) if ok then n = n + 1 end return done(ok, ...) end, sink, at)
+		end
+		local ok, err = pcall(fn)
+		build.buyConsist = keep
+		if not ok then error(err, 0) end
+		return n
+	end
+	-- out of money again and again
+	sw(function(S, w, D, G)
+		S.mode("tram")
+		eq(buys(S, G, function()
+			for i = 0, 2 do
+				D.refuse[801] = i
+				S.go(); S.go()
+				eq(S.n(801, "tram") + S.n(801, "bus"), 3)
+			end
+			D.refuse[801] = nil
+			S.go()
+		end), 3)
+		eq(S.n(801, "tram"), 3); eq(S.status(), "built")
+	end)
+	-- to trams, back to buses and to trams again, one changed each time
+	sw(function(S, w, D, G)
+		eq(buys(S, G, function()
+			S.mode("tram")
+			D.refuse[801] = 1
+			S.go()
+			S.mode("bus")
+			D.refuse[801] = 1
+			S.go()
+			S.mode("tram")
+			D.refuse[801] = nil
+			S.go()
+		end), 3)
+		eq(S.n(801, "tram"), 3); eq(S.n(801, "bus"), 0); eq(S.status(), "built")
+	end)
+	sw(function(S, w, D, G)
+		eq(buys(S, G, function()
+			S.mode("tram")
+			D.refuse[801] = 2
+			S.go()
+			S.mode("bus")
+			D.refuse[801] = nil
+			S.go()
+		end), 4)
+		eq(S.n(801, "bus"), 3); eq(S.n(801, "tram"), 0); eq(S.status(), "built")
+	end)
+	-- both ways to out-and-back half way, and the other way round
+	sw(function(S, w, D, G)
+		eq(buys(S, G, function()
+			S.mode("tram", 803)
+			D.refuse[802] = 1
+			S.go()
+			shape(S, "loop1", 803)
+			D.refuse[802] = nil
+			S.go()
+		end), 6)
+		eq(S.n(803, "tram"), 6); eq(S.n(803, "bus"), 0); eq(S.status(803), "built")
+	end, loops(3, 0))
+	sw(function(S, w, D, G)
+		eq(buys(S, G, function()
+			S.mode("tram")
+			D.refuse[801] = 1
+			S.go()
+			shape(S, "loop")
+			D.refuse[801] = nil
+			S.go()
+		end), 6)
+		eq(S.n(801, "tram"), 3); eq(S.n(S.g().lines[2], "tram"), 3); eq(S.status(), "built")
+	end)
+	-- the bought one left in the depot, put on the line by the player
+	sw(function(S, w, D, G)
+		S.mode("tram")
+		S.refuseLine, S.refuseSell = true, true
+		S.go()
+		has(S.m().message, "indepot 1")
+		table.insert(G.lines[801].vs, G.nextV); G.sync(801)
+		S.refuseLine, S.refuseSell = nil, nil
+		S.mode("bus")
+		S.build()
+		has(S.q().displayText, "selltram"); hasNot(S.q().displayText, "buy=")
+		S.ans("ok")
+		eq(S.n(801, "bus"), 3); eq(S.n(801, "tram"), 0)
+	end)
+	-- one that came late, before the lines or between two purchases, counts as
+	-- its line's own once the kind is turned back
+	for _, when in ipairs({ "lay", "buy" }) do
+		sw(function(S, w, D, G)
+			S.mode("tram")
+			S.build()
+			local keep, v = build.buyConsist, nil
+			if when == "lay" then atLay(function() put(G, 801, "bus") end)
+			else build.buyConsist = function(...) v = v or put(G, 801, "bus") return keep(...) end end
+			S.ans("ok")
+			build.buyConsist = keep
+			local n = w.notice()
+			if n then n.onClose(); runJoins() end
+			S.mode("bus")
+			S.build()
+			has(S.q().displayText, "sell=3 buy=3")
+			S.ans("ok")
+			eq(S.n(801, "bus"), 4); eq(S.n(801, "tram"), 0); eq(S.status(), "built")
+		end)
+	end
+	-- one the player bought himself for the switch counts as one of it, the kind
+	-- turned back or not
+	sw(function(S, w, D, G)
+		S.mode("tram")
+		D.refuse[801] = 1
+		S.go()
+		put(G, 801, "tram")
+		S.build()
+		has(S.q().displayText, "sell=2 buy=1")
+		D.refuse = {}
+		S.ans("ok")
+		eq(S.n(801, "tram"), 3); eq(S.n(801, "bus"), 0); eq(S.status(), "built")
+	end)
+	-- the second line, made on the way: as many as the first, and one put there since
+	sw(function(S, w, D, G)
+		shape(S, "loop")
+		S.mode("tram")
+		D.refuse = setmetatable({}, { __index = function(_, l) return l ~= 801 and 1 or nil end })
+		S.go()
+		local line2 = S.g().lines[2]
+		eq(S.n(line2, "tram"), 1); eq(S.status(), "changed")
+		put(G, line2, "bus")
+		D.refuse = {}
+		S.build()
+		has(S.q().displayText, "sell=1 buy=3")
+		S.ans("ok")
+		eq(S.n(line2, "tram"), 4); eq(S.n(line2, "bus"), 0); eq(S.n(801, "tram"), 3); eq(S.status(), "built")
+	end)
+	-- a press that takes one come late in, stopped itself: the next one still has it in
+	sw(function(S, w, D, G)
+		S.mode("tram")
+		S.build()
+		atLay(function() put(G, 801, "bus") end)
+		D.refuse[801] = 1
+		S.ans("ok")
+		local n = w.notice()
+		if n then n.onClose(); runJoins() end
+		D.refuse[801] = 2
+		S.go()
+		eq(S.n(801, "tram"), 2); eq(S.n(801, "bus"), 2)
+		D.refuse[801] = nil
+		S.build()
+		has(S.q().displayText, "sell=2 buy=2")
+		S.ans("ok")
+		eq(S.n(801, "tram"), 4); eq(S.n(801, "bus"), 0); eq(S.status(), "built")
+	end)
+end)
+test("spec 11.87 guard: a group whose switch was not asked about is not rewritten, bought for or sold from", function()
+	sw(function(S)
+		S.mode("tram")
+		local keep = model.switchWorks
+		model.switchWorks = function() return {} end
+		S.build()
+		model.switchWorks = keep
+		eq(S.q(), nil); eq(S.seq(), ""); eq(S.status(), "changed"); eq(S.n(801, "bus"), 3); has(S.m().message, "stopped 0/3")
+	end)
+end)
+
+test("spec 11.87 guard: the real game_read's vehicleFacts: a bus, a tram; a truck, a train, another's, nobody's, not read", function()
+	local real = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
+	local E, util = api.engine, api.engine.util
+	local keep = { E.getComponent, api.type.ComponentType, api.type.enum, api.res.cargoTypeRep.getPassengerCargoTypeId, util.getPlayer }
+	local function v(carrier, pax, owner) return { TV = { carrier = carrier, config = { capacities = { pax, 9 } } },
+		OW = owner and { player = owner } or nil } end
+	local vs = { v("C_ROAD", 40, 7), v("C_TRAM", 60, 7), v("C_ROAD", 0, 7), v("C_RAIL", 90, 7), v("C_ROAD", 40, 8), v("C_ROAD", 40),
+		{ TV = { config = {} }, OW = { player = 7 } }, {}, v("TRAM", 60, 7) }
+	vs[11] = v("C_ROAD", 40, -1)
+	local ok, err = pcall(function()
+		api.type.ComponentType = { TRANSPORT_VEHICLE = "TV", PLAYER_OWNED = "OW" }
+		api.type.enum = { Carrier = { TRAM = "C_TRAM", ROAD = "C_ROAD", RAIL = "C_RAIL" } }
+		api.res.cargoTypeRep.getPassengerCargoTypeId = function() return 0 end
+		util.getPlayer = function() return 7 end
+		E.getComponent = function(e, t)
+			if e == 10 then error("Invalid entity") end
+			return vs[e] and vs[e][t] or nil
+		end
+		local want = { "bus true true", "tram true true", "bus true false", "nil true true", "bus false true", "bus false true",
+			"nil true false", "none", "tram true true", "none" }
+		for i, x in ipairs(want) do
+			local f = real.vehicleFacts(i)
+			eq(f and table.concat({ tostring(f.kind), tostring(f.mine), tostring(f.passenger) }, " ") or "none", x, "vehicle " .. i)
+		end
+		-- the line it is on; not read: none
+		vs[1].TV.line = 801
+		eq(real.vehicleFacts(1).line, 801); eq(real.vehicleFacts(2).line, nil)
+		-- the player not read: nothing is the player's
+		util.getPlayer = function() return nil end
+		for _, i in ipairs({ 1, 6, 11 }) do eq(real.vehicleFacts(i).mine, false, "vehicle " .. i) end
+	end)
+	E.getComponent, api.type.ComponentType, api.type.enum, api.res.cargoTypeRep.getPassengerCargoTypeId, util.getPlayer =
+		keep[1], keep[2], keep[3], keep[4], keep[5]
+	if not ok then error(err, 0) end
+end)
+
+test("spec 11.87 guard: a vehicle protected, or no more to be read, after the first purchase is not sold", function()
+	for _, how in ipairs({ "protected", "unread" }) do
+		sw(function(S, w, D, G)
+			local p, v = filters(w, {}), G.lines[801].vs[3]
+			S.mode("tram")
+			S.build()
+			local keep = build.buyConsist
+			build.buyConsist = function(...)
+				if how == "protected" then p.t = { [v] = true } else S.facts[v] = false end
+				return keep(...)
+			end
+			S.ans("ok")
+			build.buyConsist = keep
+			eq(sold(S, v), false, how); eq(#S.sold, 2, how); has(S.m().message, "unsold 1")
+		end)
+	end
+end)
+
+test("spec 11.87 chain: a line with a vehicle on it is not deleted: the one that goes, and the one just made", function()
+	sw(function(S, w, D, G)
+		S.facts[G.lines[802].vs[1]] = false
+		S.mode("tram", 803)
+		shape(S, "loop1", 803)
+		S.go()
+		truthy(G.lines[802], "deleted with a bus on it"); eq(S.n(802, "bus"), 1); hasNot(S.seq(), "destroy"); has(S.m().message, "unsold 1")
+	end, loops(3, 0))
+	sw(function(S, w, D, G)
+		shape(S, "loop")
+		S.mode("tram")
+		local made
+		D.depotOf = function(line)
+			if line == 801 then return 700 end
+			made = line
+			put(G, line, "tram")
+			return nil
+		end
+		S.go()
+		truthy(made and G.lines[made], "deleted with a tram on it"); hasNot(S.seq(), "destroy")
+	end)
+end)
+
+test("spec 11.87 chain: the game's list still has the vehicles sold and moved: the group is built and the line that goes is deleted", function()
+	-- (the list as it was before the last commands)
+	local function lag(S, fn)
+		local keep = fakeRead.lineVehicleIds
+		local old = {}
+		fakeRead.lineVehicleIds = function(l)
+			local out, on = keep(l), {}
+			for _, v in ipairs(out) do on[v] = true end
+			old[l] = old[l] or {}
+			for _, v in ipairs(old[l]) do if not on[v] then on[v] = true; out[#out + 1] = v end end
+			old[l] = out
+			return { table.unpack(out) }
+		end
+		fn()
+		fakeRead.lineVehicleIds = keep
+	end
+	sw(function(S)
+		S.mode("tram")
+		lag(S, function() S.go() end)
+		eq(#S.sold, 3); eq(S.status(), "built", S.m().message)
+	end)
+	sw(function(S, w, D, G)
+		S.mode("tram", 803)
+		shape(S, "loop1", 803)
+		lag(S, function() S.go() end)
+		eq(#S.sold, 6); has(S.seq(), "destroy 802"); eq(S.status(803), "built", S.m().message)
+	end, loops(3, 0))
+	sw(function(S, w, D, G)
+		S.mode("tram", 803)
+		S.refuseSell = { [803] = true }
+		S.go()
+		S.refuseSell = nil
+		shape(S, "loop1", 803)
+		lag(S, function() S.go() end)
+		has(S.seq(), "move 802>803"); has(S.seq(), "destroy 802"); eq(S.status(803), "built", S.m().message)
+	end, loops(3, 0))
+end)
+
+test("spec 11.87 chain: a line's vehicles not read once the build runs, or at its end: nothing is taken for done, and it is told", function()
+	sw(function(S)
+		S.mode("tram")
+		S.build()
+		local keep = fakeRead.lineVehicleIds
+		atLay(function() fakeRead.lineVehicleIds = function() error("no list", 0) end end)
+		S.ans("ok")
+		fakeRead.lineVehicleIds = keep
+		eq(S.seq(), ""); eq(S.status(), "changed"); has(S.m().message, "BHP_SWITCH_UNREAD"); hasNot(S.m().message, "stopped 0/0")
+		eq(builtTold(S), false, S.m().message)
+	end)
+	sw(function(S)
+		S.mode("tram")
+		S.build()
+		local keep = fakeRead.lineVehicleIds
+		fakeRead.lineVehicleIds = function(l)
+			if S.sold and #S.sold == 3 then error("no list", 0) end
+			return keep(l)
+		end
+		S.ans("ok")
+		fakeRead.lineVehicleIds = keep
+		eq(S.status(), "changed"); has(S.m().message, "BHP_SWITCH_UNREAD")
+	end)
+end)
+
+test("spec 11.87 chain: the catenary not put up for a consist that needs it: not rewritten, bought or sold, and no line is told as made", function()
+	sw(function(S)
+		S.mode("tram")
+		local keep = model.wireBlock
+		model.wireBlock = function() return true end
+		S.go()
+		model.wireBlock = keep
+		eq(S.seq(), ""); eq(S.status(), "changed"); has(S.m().message, "BHP_WHY_NOWIRE"); has(S.m().message, "stopped 0/3")
+		eq(builtTold(S), false, S.m().message)
+	end)
+end)
+
+test("spec 11.87 chain: a second line just made goes when the trams have no way, and when the planner is closed over the far depot's question", function()
+	for _, how in ipairs({ "nopath", "closed" }) do
+		sw(function(S, w, D, G)
+			shape(S, "loop")
+			S.mode("tram")
+			if how == "nopath" then S.problems = 2 else D.depotOf = function() return 701 end end
+			S.go()
+			if how == "closed" then
+				truthy(w.far()); truthy(G.lines[G.made])
+				w.ui.close()
+			end
+			eq(G.lines[G.made], nil, "the empty line stays: " .. how); has(S.seq(), "destroy " .. G.made)
+			eq(#S.g().lines, 1); eq(S.status(), "changed"); eq(S.n(801, "bus"), 3)
+		end)
+	end
+end)
+
+test("spec 11.87 before: the buses left that cannot run are told: a tram-only stop, a way with no lane for them", function()
+	sw(function(S)
+		S.mode("tram")
+		planMod.stop(S.m().state, "g312").tramOnly = true
+		S.build()
+		has(S.q().displayText, "BHP_SWITCH_NORUN")
+	end)
+	sw(function(S, w, D, G, m)
+		S.mode("tram")
+		local keep = model.lineTramLegs
+		model.lineTramLegs = function() return { { source = "bhp", w = { edges = { 5001, 5002 } } } } end
+		S.build()
+		hasNot(S.q().displayText, "BHP_SWITCH_NORUN")
+		S.ans("cancel")
+		m.streetById[5002].road = false
+		S.build()
+		model.lineTramLegs = keep
+		m.streetById[5002].road = nil
+		has(S.q().displayText, "BHP_SWITCH_NORUN")
+	end)
+end)
+
+test("spec 11.87 before: a switch to trams that stopped half way, turned back where no bus can run: go on with the trams, not 標準", function()
+	sw(function(S, w, D, G, m)
+		S.mode("tram")
+		D.refuse[801] = 1
+		S.go()
+		S.mode("bus")
+		local keep, keepOn = model.busesBlocked, model.standardOn
+		model.busesBlocked, model.standardOn = function() return "leg" end, function() return true end
+		S.build()
+		model.busesBlocked, model.standardOn = keep, keepOn
+		eq(S.q(), nil); has(S.m().message, "BHP_SWITCH_LEG_GOON")
+	end)
+end)
+
+test("spec 11.87 press: what the build button is to buy: as many as the lines are short of, less after a stop", function()
+	sw(function(S, w, D)
+		S.g().veh = 7
+		S.mode("tram")
+		model.refreshLive(S.m())
+		eq(model.toBuy(S.m()).tram, 3)
+		D.refuse[801] = 1
+		S.go()
+		model.refreshLive(S.m())
+		eq(model.toBuy(S.m()).tram, 2)
+	end)
+	-- (by the number at the start, not by what stands there now: 1 and 3)
+	sw(function(S)
+		S.mode("tram")
+		S.refuseSell = true
+		S.go()
+		model.refreshLive(S.m())
+		eq(model.toBuy(S.m()).tram, 2)
+	end)
+	-- one come late is to be bought for as well, a protected one is not
+	sw(function(S, w, D, G)
+		S.mode("tram")
+		S.build()
+		atLay(function() put(G, 801, "bus") end)
+		S.ans("ok")
+		model.refreshLive(S.m())
+		eq(model.toBuy(S.m()).tram, 1)
+	end)
+	sw(function(S, w, D, G)
+		filters(w, { [G.lines[801].vs[1]] = true })
+		S.mode("bus")
+		S.go()
+		model.refreshLive(S.m())
+		eq(S.status(), "changed"); eq(model.toBuy(S.m()).bus, 0)
+	end, lines(0, 3))
+end)
+
+test("spec 11.87 before: the same vehicles in another order are no change", function()
+	sw(function(S, w, D, G)
+		S.mode("tram")
+		S.build()
+		local vs = G.lines[801].vs
+		vs[1], vs[3] = vs[3], vs[1]
+		S.ans("ok")
+		hasNot(S.m().message, "BHP_SWITCH_CHANGED"); eq(S.n(801, "tram"), 3); eq(S.status(), "built")
+	end)
+end)
+
+test("spec 11.87 e2e: state.switch, and mode and build with switch answer the question", function()
+	sw(function(S, w, D, G, m)
+		eq(bridge.switchState(m), nil)
+		eq(bridge.run({ seq = 1, op = "mode", args = { group = S.g().id, mode = "tram" } }).changed, true)
+		local r = bridge.run({ seq = 2, op = "build", args = {} })
+		eq(r.asked, true); eq(r.started, nil)
+		local st = proto.state({ town = 42, name = "M", plan = m.state, ui = bridge.snapshot() }).switch
+		eq(st.dialog.shown, true); has(st.dialog.text, "sell=3"); eq(#st.groups, 1); eq(st.groups[1].to, "tram")
+		eq(#st.lines, 1); eq(st.lines[1].line, 801); eq(#st.lines[1].sell, 3); eq(st.lines[1].left, 3)
+		r = bridge.run({ seq = 3, op = "build", args = { switch = false } })
+		eq(r.changed, true); eq(#S.ev, 0); eq(S.q(), nil)
+		r = bridge.run({ seq = 4, op = "build", args = { switch = true } })
+		runJoins()
+		eq(r.changed, true); eq(S.n(801, "tram"), 3)
+		st = proto.state({ town = 42, name = "M", plan = m.state, ui = bridge.snapshot() }).switch
+		eq(st.dialog, nil); eq(st.lines[1].bought, 3); eq(st.lines[1].sold, 3); eq(st.lines[1].left, 0)
+		local e = trace.read({ kind = "build.switch" }).entries
+		eq(#e, 1); eq(e[1].data.line, 801); eq(e[1].data.sold, 3); eq(e[1].data.bought, 3); eq(e[1].data.left, 0)
+	end)
+end)
+
+-- has: what the depots say at each question (nil: not read, why); the warning
+-- over the question's text, as the window draws it (nil: none)
+local WARN = "BHP_SWITCH_NOTOWNDEPOT"
+local function warns(D)
+	local n = 0
+	for _, l in ipairs(D.logs) do if l.level == nil or l.level == "warn" then n = n + 1 end end
+	return n
+end
+local function drawnWarn(S, w)
+	local tree = w.body(assert(S.q(), "not asked: " .. tostring(S.m().message)))
+	local tv = widgets(tree, "TextView")
+	truthy(#tv <= 1, "more than one text")
+	return tv[1] and tv[1].params or nil, tree
+end
+local function withDepots(has, fn)
+	local keep = fakeRead.townHasTramDepot
+	fakeRead.townHasTramDepot = has
+	local ok, err = pcall(fn)
+	fakeRead.townHasTramDepot = keep
+	if not ok then error(err, 0) end
+end
+
+test("spec 11.92 warn: no tram depot in the town: the question warns, in the state and the record too, and the switch goes on as before; with a depot nothing of it", function()
+	for _, has in ipairs({ false, true }) do
+		local asked = {}
+		withDepots(function(shape) asked[#asked + 1] = shape; return has end, function()
+			sw(function(S, w, D, G, m)
+				S.mode("tram")
+				S.build()
+				local tv = drawnWarn(S, w)
+				eq(tv and tv.text, not has and WARN or nil)
+				if tv then
+					truthy(tv.meta.class:find("bhp-dialog-warn", 1, true)); truthy(tv.meta.class:find("font-scale-body", 1, true))
+				end
+				hasNot(S.q().displayText, WARN)
+				eq(S.q().choices[1].enabled, nil, "切り替える is grey")
+				eq(#asked, 1); eq(asked[1], m.snap.shape)
+				eq(warns(D), 0)
+				local st = proto.state({ town = 42, name = "M", plan = m.state, ui = bridge.snapshot() }).switch
+				eq(st.dialog.warn, not has and WARN or nil); eq(st.dialog.text, S.q().displayText)
+				S.ans("ok")
+				eq(S.n(801, "tram"), 3); eq(S.n(801, "bus"), 0); eq(S.status(), "built")
+				local e = trace.read({ kind = "build.switchAsk" }).entries
+				eq(#e, 2)
+				for _, x in ipairs(e) do eq(x.data.noTownDepot, not has, x.data.answer) end
+			end)
+		end)
+	end
+end)
+
+test("spec 11.92 warn: the depots are read at each question, not from the planner's own list, which stays: one built after the planner opened, one pulled down", function()
+	local has = false
+	withDepots(function() return has end, function()
+		sw(function(S, w, D, G, m)
+			local depots, rev, key = m.depots, m.depotsRev, m.depotsKey
+			S.mode("tram")
+			for _, now in ipairs({ false, true, false }) do
+				has = now
+				S.build()
+				eq(drawnWarn(S, w) ~= nil, not now)
+				-- (built while it is up: this one keeps its warning)
+				has = not now
+				w.draw()
+				eq(m.switchAsk.dialog.warn ~= nil, not now)
+				S.ans("cancel")
+				eq(#S.ev, 0); eq(S.status(), "changed")
+			end
+			eq(m.depots, depots); eq(m.depotsRev, rev); eq(m.depotsKey, key)
+		end)
+	end)
+end)
+
+test("spec 11.92 warn: whether there is one is not read: no warning, one warn in the log, the question as before", function()
+	for _, has in ipairs({ function() return nil, "a depot", 7801 end, function() error("no such call") end }) do
+		withDepots(has, function()
+			sw(function(S, w, D, G, m)
+				S.mode("tram")
+				S.build()
+				eq(drawnWarn(S, w), nil); eq(warns(D), 1); eq(bridge.switchState(m).dialog.warn, nil)
+				eq(trace.read({ kind = "build.switchAsk" }).entries[1].data.noTownDepot, nil)
+				S.ans("ok")
+				eq(S.n(801, "tram"), 3)
+			end)
+		end)
+	end
+end)
+
+test("spec 11.92 warn: not for trams to buses, nor with no tram to buy (buses to sell alone, a line to write alone), and nothing is read; once for two groups", function()
+	local asked = 0
+	withDepots(function() asked = asked + 1; return false end, function()
+		sw(function(S, w)
+			S.mode("bus")
+			S.build()
+			eq(drawnWarn(S, w), nil)
+		end, lines(0, 3))
+		-- the works themselves: what to buy tells
+		sw(function(S, w, D, G, m)
+			for _, x in ipairs({ { to = "tram", buy = 0, sell = 2 }, { to = "tram", buy = 0, sell = 0 }, { to = "bus", buy = 2, sell = 2 } }) do
+				eq(model.noTownDepot(m, { { g = S.g(), w = x } }), false)
+			end
+			eq(model.noTownDepot(m, {}), false)
+			eq(asked, 0, "the depots were read")
+			eq(model.noTownDepot(m, { { g = S.g(), w = { to = "bus", buy = 1, sell = 1 } }, { g = S.g(), w = { to = "tram", buy = 1, sell = 0 } } }), true)
+		end)
+		asked = 0
+		sw(function(S, w)
+			S.mode("tram", 821); S.mode("tram", 822)
+			S.build()
+			eq(select(2, S.q().displayText:gsub("bus>tram", "")), 2)
+			eq(drawnWarn(S, w).text, WARN); eq(asked, 1)
+		end, { [821] = { groups = { 310, 311 }, veh = { bus = 1, tram = 0, other = 0 } },
+			[822] = { groups = { 310, 312 }, veh = { bus = 2, tram = 0, other = 0 } } })
+	end)
+end)
+
+test("spec 11.92 warn: the question taken away with no onClose: やめる, with the warning up as without", function()
+	withDepots(function() return false end, function()
+		sw(function(S, w, D, G, m)
+			S.mode("tram")
+			S.build()
+			local tv, tree = drawnWarn(S, w)
+			truthy(tv); eq(#tree.hooks.unmount, 1)
+			w.up[dlg.SWITCH_KEY] = nil
+			tree.hooks.unmount[1]()
+			truthy(m.switchAsk, "not inside the unmount")
+			runJoins()
+			eq(m.switchAsk, nil); eq(model.asking(m), false); eq(#S.ev, 0); eq(S.status(), "changed")
+		end)
+	end)
+end)
+
+test("spec 11.92 warn: its part cannot be made, when the question opens or when it is drawn: no error, the warning is in the text or in a plain one", function()
+	withDepots(function() return false end, function()
+		sw(function(S, w, D)
+			S.mode("tram")
+			-- opening: base's parts not there
+			local req = ug_require
+			ug_require = function(path) if path:find("builtin.lua", 1, true) then error("no module") end return req(path) end
+			local ok, err = pcall(S.build)
+			ug_require = req
+			truthy(ok, err)
+			local p = assert(S.q())
+			eq(p.makeContent, nil); eq(p.displayText:sub(1, #WARN + 1), WARN .. "\n"); has(p.displayText, "sell=3 buy=3")
+			eq(warns(D), 1)
+			S.ans("cancel")
+			-- drawing: the text with its class fails
+			S.build()
+			p = S.q()
+			hasNot(p.displayText, WARN)
+			local keep = builtin.TextView
+			builtin.TextView = function(t) if t.meta then error("no part") end return keep(t) end
+			local okD, node = pcall(p.makeContent)
+			builtin.TextView = keep
+			truthy(okD, node); eq(node.widget, "TextView"); eq(node.params.text, WARN); eq(warns(D), 2)
+			S.ans("ok")
+			eq(S.n(801, "tram"), 3)
+		end)
+	end)
+end)
+
+test("spec 11.92 warn: yellow, as wide as the question's text and wrapped, by a rule of its own; the words, ja and en", function()
+	local rule = cssRules()["Window!popover!dialog R::DialogWindowContent TextView!bhp-dialog-warn"]
+	truthy(rule, "no rule")
+	eq(rule.size[1], 400); eq(rule.textAutoWrap, true)
+	local yellow = cssRules()["TextView!bhp-rec-warn"].color
+	for i = 1, 4 do eq(rule.color[i], yellow[i]) end
+	eq(langStrings("ja")[WARN], "この町にはトラム車庫がありません。線路だけ敷かれて、車両を購入できないことがあります。")
+	eq(langStrings("en")[WARN], "There is no tram depot in this town. Track may be laid, but no trams bought.")
+	-- (the other languages: the test of the texts below)
+end)
+
+test("spec 11.87: the new texts in the 13 languages with the same values as English", function()
+	local want = {}
+	for k, s in pairs(langStrings("en")) do
+		if k:find("^BHP_SWITCH_") then want[k] = s end
+	end
+	local function names(s)
+		local got = {}
+		for n in s:gmatch("{(%w+)}") do got[#got + 1] = n end
+		table.sort(got)
+		return table.concat(got, ",")
+	end
+	truthy(want.BHP_SWITCH_TITLE and want.BHP_SWITCH_STOPPED)
+	for _, lang in ipairs(LANGS) do
+		local strs = langStrings(lang)
+		for k, s in pairs(want) do
+			truthy(type(strs[k]) == "string" and strs[k] ~= "", lang .. " " .. k)
+			eq(names(strs[k]), names(s), lang .. " " .. k)
+		end
+		eq(strs.BHP_TIP_MODE_LOCKED, nil); eq(strs.BHP_JOIN_TRAMONLY_BUSES, nil)
+	end
+	local ja = langStrings("ja")
+	eq(ja.BHP_SWITCH_TITLE, "バスとトラムの切り替え"); eq(ja.BHP_SWITCH_OK, "切り替える")
+	eq(ja.BHP_SWITCH_STOPPED, "{group}: {done}/{n} 編成を切り替えました。もう一度「路線を作る」を押すと、残りを続けます。")
+	eq(ja.BHP_SWITCH_KEEP, "プランナーを閉じたり「読み直す」を押したりする前に続けてください。")
+	eq(ja.BHP_SWITCH_UNSOLD, "売却できない車両が {n} 台残っています。")
+	eq(ja.BHP_SWITCH_NORUN, "切り替えが終わるまで、残ったバスは走れません。")
+end)
+end
 end)()
 end)()
 
@@ -75523,87 +80961,6 @@ test("spec 11.84 fresh: an option's stop the hub, one by hand still to place: th
 		eq(order[1], loose.name); eq(order[2], first.name, "then the one by hand")
 		eq(m.placeResult.hubPlaced, true)
 	end)
-end)
-
--- the hub a stop in the game, 301 on h1,0 at x = 240 (one platform, 6 m off
--- the street), with a group to build; it is gone from the game by the build
-local function goneHub(o, fn)
-	town84({ hubs = { RAIL_AT }, stops = { { entity = 301, x = 240, y = 6, edge = h(1, 0) },
-		{ entity = 302, x = 900, y = 0, edge = h(4, 0) } } }, function()
-		saveOld({ kind = "stop", id = "g301" }, nil, {})
-		local m = assert(model.open(84))
-		local hs = hubStop(m)
-		eq(hs.entity, 301); eq(hs.phys, true)
-		local g = assert(m.state.groups[1] or planMod.newStopGroup(m.state, "g302"))
-		truthy(#planMod.groupStops(m.state, g.id) > 0, "no group to build")
-		if o.change then o.change(hs) end
-		local keep, asked, made = { build.placeStop, build.makeLine }, {}, {}
-		build.placeStop = function(x, y, name, done, at)
-			asked[#asked + 1] = { x = x, y = y, name = name, at = at }
-			if name == hs.name and o.refuse then return done(nil, o.refuse) end
-			nextEntity = nextEntity + 1
-			alive[nextEntity] = true
-			done(nextEntity, x, y)
-		end
-		build.makeLine = function(seq, ...)
-			for _, e in ipairs(seq) do made[#made + 1] = e end
-			return keep[2](seq, ...)
-		end
-		alive[301] = o.stays == true
-		local ok, err = pcall(function()
-			local result
-			-- (its number another entity's by now: BHP-19)
-			if o.reused then
-				alive[301] = true
-				withComp({ [301] = "BASE_EDGE" }, function() result = runBuild(m) end)
-			else
-				result = runBuild(m)
-			end
-			fn(m, result, asked, made, hs)
-		end)
-		build.placeStop, build.makeLine = keep[1], keep[2]
-		if not ok then error(err, 0) end
-	end)
-end
-local function has(list, e)
-	for _, x in ipairs(list) do if x == e then return true end end
-	return false
-end
-
-test("spec 11.84 gone: the hub's stop deleted in the game with the window open is placed again on its street, where it was; the lines stop at the new one", function()
-	for _, reused in ipairs({ false, true }) do
-		goneHub({ reused = reused }, function(m, result, asked, made, hs)
-			eq(result.reason, nil)
-			truthy(#made > 0, "no line made"); eq(has(made, 301), false, "a line sent to the stop that is gone")
-			local a = assert(asked[1], "not placed again")
-			eq(a.name, hs.name); eq(a.at.edge, h(1, 0)); near(a.at.param, 0.2, 1e-3)
-			near(a.x, 240, 0.1); near(a.y, 0, 1e-6, "on the street, not on the platform")
-			truthy(hubStop(m).entity ~= 301); eq(has(made, hubStop(m).entity), true)
-			eq(hubStop(m).id, hs.id, "the same stop of the plan")
-		end)
-	end
-end)
-
-test("spec 11.84 gone: a hub's stop there is left alone; one that cannot be placed again stops the build with its reason and no line", function()
-	goneHub({ stays = true }, function(_, result, asked, made)
-		eq(result.reason, nil); eq(has(made, 301), true)
-		for _, a in ipairs(asked) do truthy(a.name ~= "S301") end
-	end)
-	goneHub({ refuse = "taken" }, function(m, result, _, made)
-		eq(result.reason, "hubstop:taken"); eq(#made, 0)
-		eq(m.state.groups[1].built, nil)
-	end)
-	-- its street not known, its platforms on two streets, a bus station, one for trams only
-	for what, o in pairs({
-		unread = { change = function(s) s.boxes = {} end },
-		split = { change = function(s) s.boxes[2] = copy(s.boxes[1]); s.boxes[2].edge = h(2, 0) end },
-		terminal = { change = function(s) s.terminal = true end },
-		tramOnly = { change = function(s) s.tramOnly = true end },
-	}) do
-		goneHub(o, function(_, result, asked, made)
-			eq(result.reason, "nohub", what); eq(#asked, 0, what); eq(#made, 0, what)
-		end)
-	end
 end)
 
 test("spec 11.84 by hand: a stop added to a plan with no hub and no stop chooses the hub; Undo takes back both", function()
@@ -75895,6 +81252,2509 @@ test("spec 11.84 lanes: BHP-137: the old plan's hub a train station, its stop a 
 		end)
 		fakeRead.readLanes, fakeRead.canFindPath, fakeRead.findPath, fakeRead.stopNodes = keep[1], keep[2], keep[3], keep[4]
 		if not ok then error(err, 0) end
+	end)
+end)
+
+------------------------------------------------------------------------
+-- a stop deleted in the game while the window is open (spec 11.88)
+------------------------------------------------------------------------
+-- town84 with GONE.take(e, ...): the stops deleted in the game: their
+-- groups stay with no station, their streets are laid again (another number:
+-- the old one + 1000) with no stop on them
+local GONE = {}
+local function town88(o, fn)
+	local laid, change = {}, o.change
+	o.change = function(streets)
+		for _, e in ipairs(streets) do
+			if laid[e.id] then e.id, e.free, e.objects = e.id + 1000, true, nil end
+		end
+		if change then change(streets) end
+	end
+	local taken = {}
+	function GONE.take(...)
+		for _, x in ipairs({ ... }) do
+			taken[x], fakeEmpty[x] = true, true
+			for i = #(o.stops or {}), 1, -1 do
+				if o.stops[i].entity == x then
+					if o.stops[i].edge then laid[o.stops[i].edge] = true end
+					table.remove(o.stops, i)
+				end
+			end
+			for i = #(o.hubs or {}), 1, -1 do if o.hubs[i].id == x then table.remove(o.hubs, i) end end
+		end
+		-- (the streets of it now, as the next read has them)
+		fakeRead.snapshot(84)
+	end
+	local ok, err = pcall(town84, o, function() fn(o) end)
+	for x in pairs(taken) do fakeEmpty[x] = nil end
+	if not ok then error(err, 0) end
+end
+local function stops5()
+	return { { entity = 301, x = 100, y = 0, edge = h(0, 0) }, { entity = 302, x = 900, y = 0, edge = h(4, 0) },
+		{ entity = 303, x = 100, y = 400, edge = h(0, 2) }, { entity = 304, x = 900, y = 400, edge = h(4, 2) },
+		{ entity = 305, x = 700, y = 200, edge = h(3, 1) } }
+end
+local function live(m, n, wait) for _ = 1, n or 1 do model.timedLive(m, build, wait) end end
+local function planned(m)
+	local out = {}
+	for _, s in ipairs(m.state.stops) do
+		if not s.phys then out[#out + 1] = string.format("%s@%.1f,%.1f %s", s.id, s.x, s.y, tostring(s.group)) end
+	end
+	table.sort(out)
+	return table.concat(out, ";")
+end
+local function groupIds(m, g)
+	local out = {}
+	for _, s in ipairs(planMod.groupStops(m.state, g.id)) do out[#out + 1] = s.id end
+	table.sort(out)
+	return table.concat(out, ",")
+end
+local function inPlan(m)
+	local out = {}
+	for _, s in ipairs(m.state.stops) do
+		local e = planMod.groupInGame(s)
+		if e then out[#out + 1] = e end
+	end
+	table.sort(out)
+	return table.concat(out, ",")
+end
+-- the station groups the lines sent stop at, one text a line
+local function lineSeqs()
+	local out = {}
+	for _, c in ipairs(sent) do
+		if c.kind == "create" or c.kind == "update" then out[#out + 1] = table.concat(c.line.seq, ">") end
+	end
+	return out
+end
+local function never(e)
+	for _, x in ipairs(lineSeqs()) do
+		truthy(not (">" .. x .. ">"):find(">" .. e .. ">", 1, true), "a line sent to " .. e .. ": " .. x)
+	end
+end
+-- a map of a town with lines 901 (from the terminal, or hub) and 902
+local function lines2(first)
+	return { [901] = { groups = { first, 301, 302, 305 }, veh = { bus = 1, tram = 0, other = 0 } },
+		[902] = { groups = { first, 303, 305 }, veh = { bus = 1, tram = 0, other = 0 } } }
+end
+local function groupOf(m, line)
+	for _, g in ipairs(m.state.groups) do if g.lines[1] == line then return g end end
+end
+
+test("spec 11.88 stands: a station or two is there; none, and no component, is not; a list that cannot be read is taken as there, with one warn", function()
+	local real = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
+	local logs, comp = {}, nil
+	real.log = function(key, _, level) logs[#logs + 1] = key .. ":" .. level end
+	real.comp = function(_, name) return name == "STATION_GROUP" and comp or nil end
+	local function userList(n)
+		local u = newproxy(true)
+		getmetatable(u).__len = function() if n then return n end error("no list") end
+		return u
+	end
+	for _, c in ipairs({ { { stations = { 1, 2 } }, true }, { { stations = { 1 } }, true }, { { stations = {} }, false },
+		{ nil, false }, { { stations = userList(2) }, true }, { { stations = userList(0) }, false } }) do
+		comp = c[1]
+		eq(real.stands(5), c[2])
+	end
+	eq(#logs, 0)
+	comp = {}
+	eq(real.stands(5), true, "a nil list")
+	comp = { stations = userList(nil) }
+	eq(real.stands(5), true, "a list that raises")
+	comp = setmetatable({}, { __index = function() error("no field") end })
+	eq(real.stands(5), true, "a component that raises")
+	eq(table.concat(logs, " "), "stands:warn stands:warn stands:warn")
+end)
+
+test("spec 11.88 live: a stop deleted in the game goes at the second read; the others, the stops to place, the plan's changes stay; the history is empty; saved as an open has it", function()
+	town88({ hubs = { TERM_AT }, stops = stops5() }, function(o)
+		local m = assert(model.open(84))
+		eq(m.state.hub.id, TERM)
+		-- work not built: a second group named, of another kind, with a route; one stop in both
+		truthy(model.doubleClick(m, "g302"))
+		local g2 = planMod.group(m.state, m.state.current)
+		truthy(model.join(m, "g303")); truthy(model.join(m, "g305"))
+		truthy(model.setKind(m, g2.id, "loop"))
+		truthy(model.setGroupName(m, g2.id, "Harbour"))
+		m.state.current = m.state.groups[1].id
+		truthy(model.share(m, "g305"))
+		m.state.current = g2.id
+		local g1 = m.state.groups[1]
+		truthy(#m.history.undo > 0)
+		local plannedWas, first, second, n = planned(m), groupIds(m, g1), groupIds(m, g2), #m.state.stops
+		truthy(#plannedWas > 0, "no stop to place in the test")
+		local route = planMod.routeKey(g2)
+		live(m, 2)
+		eq(m.goneWatch.dropped, 0); eq(#m.state.stops, n)
+		o.hadTram = trace.read({ kind = "stops.gone" }).entries
+		eq(#o.hadTram, 0)
+		GONE.take(305)
+		live(m, 1)
+		eq(#m.state.stops, n, "gone at the first read"); eq(m.goneWatch.seen[305], 1); eq(m.goneWatch.dropped, 0)
+		live(m, 1)
+		eq(planMod.stop(m.state, "g305"), nil); eq(#m.state.stops, n - 1)
+		eq(groupIds(m, g1), (first:gsub(",?g305", ""))); eq(groupIds(m, g2), (second:gsub(",?g305", "")))
+		eq(planned(m), plannedWas, "the stops to place changed")
+		eq(g2.kind, "loop"); eq(planMod.groupName(g2), "Harbour"); eq(planMod.routeKey(g2), route); eq(m.state.current, g2.id)
+		eq(#m.history.undo, 0); eq(#m.history.redo, 0)
+		eq(m.state.hub.id, TERM); eq(m.goneWatch.last.hub, false); eq(m.goneWatch.last.by, "live")
+		eq(m.goneWatch.last.ids[1], 305); eq(m.goneWatch.last.stops[1], "g305"); eq(next(m.goneWatch.seen), nil)
+		local e = trace.read({ kind = "stops.gone" }).entries
+		eq(#e, 1); eq(e[1].data.ids[1], 305); eq(e[1].data.stops[1], "g305"); eq(#e[1].data.groups, 2)
+		eq(e[1].data.hub, false); eq(e[1].data.by, "live")
+		-- the options' numbers are for the stops there are; another option
+		-- puts none back on that street
+		for i = 1, 3 do
+			model.changeOption(m, i)
+			for _, s in ipairs(m.state.stops) do
+				truthy(hand.distTo({ x0 = 600, y0 = 200, x1 = 800, y1 = 200 }, s.x, s.y) > 1, "option " .. i .. " on the street")
+			end
+		end
+		eq(savedText():find('"g305"', 1, true), nil, "in the save")
+		eq(inPlan(m), inPlan(assert(model.open(84))), "not as an open has it")
+		live(m, 3)
+		eq(m.goneWatch.dropped, 1)
+	end)
+end)
+
+test("spec 11.88 live: read as gone once and there again it stays; several go at once; a read that raises takes nothing off", function()
+	town88({ hubs = { TERM_AT }, stops = stops5() }, function()
+		local m = assert(model.open(84))
+		fakeEmpty[305] = true
+		live(m, 1)
+		fakeEmpty[305] = nil
+		live(m, 1)
+		eq(next(m.goneWatch.seen), nil)
+		fakeEmpty[305] = true
+		live(m, 1)
+		truthy(planMod.stop(m.state, "g305"), "two reads not one after the other")
+		fakeEmpty[305] = nil
+		live(m, 1)
+		local keep, warned, keepLog = fakeRead.stands, 0, fakeRead.log
+		fakeRead.stands = function() error("no read") end
+		fakeRead.log = function(key, _, level) if key == "gone:live" and level == "warn" then warned = warned + 1 end end
+		live(m, 3)
+		fakeRead.stands, fakeRead.log = keep, keepLog
+		eq(inPlan(m), "301,302,303,304,305," .. TERM); eq(warned, 1, "told again")
+		GONE.take(302, 304)
+		-- (no component any more either: gone as well)
+		live(m, 2)
+		eq(inPlan(m), "301,303,305," .. TERM); eq(m.goneWatch.dropped, 2)
+		eq(table.concat(m.goneWatch.last.ids, ","), "302,304")
+		eq(#trace.read({ kind = "stops.gone" }).entries, 1, "one at a time")
+		eq(#m.snap.stops, 4); eq(#m.state.erased, 2)
+	end)
+end)
+
+test("spec 11.88 live: with nothing gone a read asks each stop in the plan once, and nothing else", function()
+	town88({ hubs = { TERM_AT }, stops = stops5(), lines = lines2(TERM) }, function()
+		local m = assert(model.open(84))
+		local n, keep, rev, text = 0, fakeRead.stands, m.streetsRev, planText(m)
+		fakeRead.stands = function(e) n = n + 1 return keep(e) end
+		model.watchGone(m)
+		fakeRead.stands = keep
+		eq(n, 6); eq(m.streetsRev, rev); eq(planText(m), text)
+	end)
+end)
+
+test("spec 11.88 live: what it waits for: seen, not taken off; at the first read after it", function()
+	for _, why in ipairs({ "wayCheck", "mapDrag", "hold", "name", "menu", "terminal", "dialog", "farDepot" }) do
+		town88({ hubs = { TERM_AT }, stops = stops5() }, function()
+			local m = assert(model.open(84))
+			GONE.take(305)
+			live(m, 4, why)
+			truthy(planMod.stop(m.state, "g305"), why); eq(m.goneWatch.waiting, why)
+			local st = proto.state({ town = 84, plan = m.state, ui = { goneWatch = bridge.goneWatchState(m) } }).goneWatch
+			eq(st.waiting, why); eq(st.seen[1], 305); eq(st.dropped, 0); eq(st.last, nil)
+			live(m, 1)
+			eq(planMod.stop(m.state, "g305"), nil, why .. " over"); eq(m.goneWatch.waiting, nil)
+			st = proto.state({ town = 84, plan = m.state, ui = { goneWatch = bridge.goneWatchState(m) } }).goneWatch
+			eq(st.dropped, 1); eq(st.last.ids[1], 305); eq(st.last.stops[1], "g305"); eq(st.last.hub, false)
+			eq(st.last.by, "live"); eq(#st.seen, 0); eq(st.waiting, nil)
+		end)
+	end
+	town88({ hubs = { TERM_AT }, stops = stops5() }, function()
+		local m = assert(model.open(84))
+		GONE.take(305)
+		live(m, 1)
+		m.busy = true
+		live(m, 3)
+		eq(m.goneWatch.seen[305], 1, "read while a build runs"); eq(m.goneWatch.waiting, "busy")
+		m.busy = false
+		live(m, 1)
+		eq(planMod.stop(m.state, "g305"), nil)
+	end)
+end)
+
+test("spec 11.88 live: a built group becomes changed, also when a new stop could have the number of the one gone; a group with no stop left goes, the current one stays", function()
+	town88({ hubs = { TERM_AT }, stops = stops5(), lines = lines2(TERM) }, function()
+		local m = assert(model.open(84))
+		local a, b = groupOf(m, 901), groupOf(m, 902)
+		eq(planMod.status(m.state, a), "built"); eq(planMod.status(m.state, b), "built")
+		GONE.take(301)
+		live(m, 2)
+		eq(planMod.status(m.state, a), "changed"); eq(planMod.status(m.state, b), "built")
+		eq(table.concat(model.orderIds(m, a), ","), "g302,g305")
+	end)
+	-- a stop this window placed has a number of the plan (n<k>)
+	town88({ hubs = { TERM_AT }, stops = {} }, function()
+		local m = assert(model.open(84))
+		local s = planMod.stop(m.state, "n1")
+		alive[84301] = true
+		s.phys, s.entity, s.hand = true, 84301, nil
+		GONE.take(84301)
+		live(m, 2)
+		eq(planMod.stop(m.state, "n1"), nil)
+		truthy(planMod.freeNumber(m.state) ~= 1)
+		model.changeOption(m, 3); model.changeOption(m, 1)
+		eq(planMod.stop(m.state, "n1"), nil, "the number given again")
+		alive[84301] = nil
+	end)
+	town88({ hubs = { TERM_AT }, stops = stops5() }, function()
+		local m = assert(model.open(84))
+		local first = m.state.groups[1].id
+		truthy(model.doubleClick(m, "g301"))
+		local x = m.state.current
+		m.state.current = first
+		truthy(model.doubleClick(m, "g302"))
+		local y = m.state.current
+		GONE.take(301, 302)
+		live(m, 2)
+		eq(planMod.group(m.state, x), nil); truthy(planMod.group(m.state, y), "the current group went")
+	end)
+end)
+
+test("spec 11.88 hub: a stop, and a terminal: another is chosen (from gone); the one gone is in no list; a train station gone is none to choose by", function()
+	-- a terminal, with a second one
+	local other = copy(TERM_AT)
+	other.id, other.x, other.y, other.platforms, other.name = 84103, 300, 230, 2, "Second"
+	town88({ hubs = { TERM_AT, other }, stops = stops5(), lines = lines2(TERM) }, function()
+		local m = assert(model.open(84))
+		eq(m.state.hub.id, TERM)
+		GONE.take(TERM)
+		live(m, 2)
+		eq(m.state.hub.kind, "cand"); eq(m.state.hub.id, 84103); eq(m.hubPick.from, "gone"); eq(m.hubPick.rule, 0)
+		for _, c in ipairs(m.snap.hubs) do truthy(c.id ~= TERM, "in the hubs' list") end
+		for _, c in ipairs(m.hubPick.terminals) do truthy(c.id ~= TERM, "among the choice") end
+		eq(planMod.stop(m.state, "g" .. TERM), nil); eq(m.goneWatch.last.hub, true)
+		eq(planMod.status(m.state, groupOf(m, 901)), "changed")
+		eq(trace.read({ kind = "stops.gone" }).entries[1].data.newHub, 84103)
+	end)
+	-- the terminal and the train station: rule 3, nothing added
+	town88({ hubs = { TERM_AT, RAIL_AT }, stops = stops5() }, function()
+		local m = assert(model.open(84))
+		local was = planned(m)
+		GONE.take(TERM, RAIL)
+		live(m, 2)
+		eq(m.state.hub.kind, "stop"); eq(m.hubPick.rule, 3); eq(m.hubPick.from, "gone"); eq(#m.snap.hubs, 0)
+		eq(planned(m), was)
+	end)
+	-- a street stop by the station; the next nearest street is the one up
+	-- from its corner, (400, 100) from (500, -40)
+	local NEXT = v(2, 0)
+	local function s6()
+		local x = stops5()
+		x[6] = { entity = 306, x = 500, y = 6, edge = h(2, 0) }
+		return x
+	end
+	town88({ hubs = { RAIL_AT }, stops = s6() }, function()
+		local m = assert(model.open(84))
+		eq(m.state.hub.id, "g306"); eq(m.hubPick.rule, 1)
+		GONE.take(306)
+		live(m, 2)
+		local s = hubStop(m)
+		eq(m.hubPick.rule, 2); eq(m.hubPick.from, "gone"); eq(s.phys, false); eq(s.hand, true)
+		truthy(s.edge ~= h(2, 0) and s.edge ~= h(2, 0) + 1000, "on the street of the stop deleted")
+		eq(s.edge, NEXT, "the next nearest")
+		ownStreets(m)
+		eq(#m.state.erased, 1, "the place forgotten"); eq(m.state.erased[1].x, 500)
+		-- the reads after it, and an option, leave it there
+		live(m, 3)
+		eq(hubStop(m).edge, NEXT); eq(m.goneWatch.dropped, 1)
+	end)
+	-- the next street so near that a stop put there would clear the place
+	-- (plan.lua's 30 m): it stays remembered, the street is another one's
+	town88({ hubs = { RAIL_AT }, stops = s6(), change = function(streets)
+		streets[#streets + 1] = { id = 8599, node0 = 8698, node1 = 8699, x0 = 440, y0 = 20, x1 = 560, y1 = 20, free = true }
+	end }, function()
+		local m = assert(model.open(84))
+		eq(m.state.hub.id, "g306")
+		GONE.take(306)
+		live(m, 2)
+		eq(hubStop(m).edge, 8599); eq(#m.state.erased, 1, "the place forgotten"); eq(m.state.erased[1].x, 500)
+	end)
+	-- the one put there instead deleted as well: neither street again
+	town88({ hubs = { RAIL_AT }, stops = s6() }, function(o)
+		local m = assert(model.open(84))
+		GONE.take(306)
+		live(m, 2)
+		local s = hubStop(m)
+		alive[307], s.phys, s.entity, s.hand = true, true, 307, nil
+		s.boxes = { { station = 307, edge = s.edge, x = s.x, y = s.y } }
+		o.stops[#o.stops + 1] = { entity = 307, x = s.x, y = s.y, edge = s.edge }
+		GONE.take(307)
+		live(m, 2)
+		local t = hubStop(m)
+		truthy(t.edge % 1000 ~= h(2, 0) % 1000 and t.edge % 1000 ~= NEXT % 1000, "on street " .. tostring(t.edge))
+		truthy(t.id ~= s.id, "its number again")
+		alive[307] = nil
+	end)
+	-- no other street within reach: rule 3
+	town88({ hubs = { RAIL_AT }, stops = s6(),
+		change = function(streets)
+			for _, e in ipairs(streets) do if e.id % 1000 ~= h(2, 0) % 1000 then e.free = false end end
+		end }, function()
+		local m = assert(model.open(84))
+		eq(m.state.hub.id, "g306")
+		GONE.take(306)
+		live(m, 2)
+		eq(m.hubPick.rule, 3); eq(m.hubPick.noStreet, true); eq(m.hubPick.from, "gone"); eq(hubStop(m).phys, true)
+	end)
+end)
+
+test("spec 11.88 hub: a stop to place becomes the hub; a plan with no hub stays so; the first stop of a group's own; a group that does not stop at the hub", function()
+	town88({ hubs = {}, stops = { { entity = 301, x = 500, y = 206, edge = h(2, 1) } } }, function()
+		local m = assert(model.open(84))
+		eq(m.state.hub.id, "g301")
+		local was = planned(m)
+		GONE.take(301)
+		live(m, 2)
+		eq(m.hubPick.rule, 3); eq(hubStop(m).phys, false); eq(planned(m), was)
+	end)
+	town88({ hubs = { TERM_AT }, stops = stops5() }, function()
+		local m = assert(model.open(84))
+		m.state.hub, m.hubPick = nil, nil
+		GONE.take(301)
+		live(m, 2)
+		eq(m.state.hub, nil); eq(m.hubPick, nil); eq(planMod.stop(m.state, "g301"), nil)
+	end)
+	-- 903 runs through the hub, and starts at 303
+	local lines = lines2(TERM)
+	lines[903] = { groups = { 303, 304, TERM, 302 }, veh = { bus = 1, tram = 0, other = 0 } }
+	town88({ hubs = { TERM_AT }, stops = stops5(), lines = lines }, function()
+		local m = assert(model.open(84))
+		local g, b = groupOf(m, 903), groupOf(m, 902)
+		eq(g.start.group, 303)
+		GONE.take(303)
+		live(m, 2)
+		eq(g.start, nil); eq(model.groupHub(m, g).group, TERM); eq(m.state.hub.id, TERM); truthy(m.hubPick.from ~= "gone")
+		eq(planMod.status(m.state, g), "changed"); eq(planMod.buildable(m.state, g), true)
+		eq(table.concat(model.orderIds(m, g), ","), "g304,g302"); eq(planMod.stop(m.state, "g303"), nil)
+		eq(groupIds(m, b), "g305")
+	end)
+	-- both the hub and that first stop go at once
+	town88({ hubs = { TERM_AT }, stops = stops5(), lines = lines }, function()
+		local m = assert(model.open(84))
+		local g = groupOf(m, 903)
+		GONE.take(303, TERM)
+		live(m, 2)
+		eq(g.start, nil); eq(m.hubPick.rule, 3); eq(model.groupHub(m, g).stopId, m.state.hub.id)
+		for _, s in ipairs(planMod.groupStops(m.state, g.id)) do truthy(s.id ~= m.state.hub.id) end
+	end)
+	lines = lines2(TERM)
+	lines[901].groups = { TERM, 301, 302, 304, 305 }
+	town88({ hubs = { TERM_AT }, stops = stops5(), lines = lines }, function()
+		local m = assert(model.open(84))
+		local g = groupOf(m, 901)
+		truthy(model.setNoHub(m, g.id, true))
+		g.built = planMod.signature(m.state, g)
+		eq(model.lineStart(m, g).group, 301)
+		GONE.take(301)
+		live(m, 2)
+		eq(model.lineStart(m, g).group, 302, "not from the next stop")
+		eq(planMod.status(m.state, g), "changed")
+		-- the hub's stop is no business of a group that does not stop there
+		g.built = planMod.signature(m.state, g)
+		GONE.take(TERM)
+		live(m, 2)
+		eq(planMod.status(m.state, g), "built"); eq(planMod.buildable(m.state, g), true)
+	end)
+end)
+
+test("spec 11.88 press: Build lines right after a stop is deleted sends the lines without it; with another hub the first press sends nothing, the second builds with the new one", function()
+	local controls = require(P .. "controls.lua")
+	town88({ hubs = { TERM_AT }, stops = stops5(), lines = lines2(TERM) }, function()
+		local m = assert(model.open(84))
+		local g, drawn = groupOf(m, 901), 0
+		GONE.take(301)
+		sent = {}
+		eq(controls.build(m, build, function() drawn = drawn + 1 end), true)
+		never(301)
+		eq(#lineSeqs(), 1); truthy(lineSeqs()[1]:find("302", 1, true)); truthy(lineSeqs()[1]:find(tostring(TERM), 1, true))
+		eq(planMod.status(m.state, g), "built"); eq(m.goneWatch.last.by, "build"); truthy(drawn > 0)
+		sent = {}
+		eq(controls.build(m, build, function() end), false, "again with nothing to build"); eq(#sent, 0)
+	end)
+	-- the hub a street stop with no station: rule 3 chooses another
+	town88({ hubs = {}, stops = stops5(), lines = lines2(304) }, function()
+		saveOld({ kind = "stop", id = "g304" }, nil, {})
+		local m = assert(model.open(84))
+		eq(m.state.hub.id, "g304")
+		for i = #m.state.stops, 1, -1 do if not m.state.stops[i].phys then table.remove(m.state.stops, i) end end
+		GONE.take(304)
+		sent = {}
+		local drawn = 0
+		eq(controls.build(m, build, function() drawn = drawn + 1 end), false)
+		eq(#sent, 0, "sent at the first press"); eq(drawn, 1); eq(m.busy, false)
+		truthy(m.state.hub.id ~= "g304"); eq(m.goneWatch.last.hub, true); eq(hubStop(m).phys, true)
+		eq(controls.build(m, build, function() end), true)
+		never(304)
+		truthy(#lineSeqs() > 0)
+		for _, x in ipairs(lineSeqs()) do eq(x:match("^%d+"), tostring(hubStop(m).entity)) end
+	end)
+	-- too few stops left: nothing is sent
+	town88({ hubs = { TERM_AT }, stops = { stops5()[1], stops5()[2] } }, function()
+		local m = assert(model.open(84))
+		for i = #m.state.stops, 1, -1 do if not m.state.stops[i].phys then table.remove(m.state.stops, i) end end
+		eq(controls.canBuild(m), true)
+		GONE.take(301, 302)
+		sent = {}
+		local drawn = 0
+		eq(controls.build(m, build, function() drawn = drawn + 1 end), false)
+		eq(#sent, 0); eq(drawn, 1); eq(controls.canBuild(m), false)
+	end)
+	-- taking it off fails halfway: nothing is sent at that press
+	town88({ hubs = { TERM_AT }, stops = stops5(), lines = lines2(TERM) }, function()
+		local m = assert(model.open(84))
+		GONE.take(301)
+		sent = {}
+		local keep = model.reloadStreets
+		model.reloadStreets = function() error("halfway") end
+		local ok, did = pcall(controls.build, m, build, function() end)
+		model.reloadStreets = keep
+		truthy(ok, did); eq(did, false); eq(#sent, 0)
+		eq(controls.build(m, build, function() end), true); never(301)
+	end)
+	-- while another build runs, or a far depot is asked about, nothing is read
+	town88({ hubs = { TERM_AT }, stops = stops5(), lines = lines2(TERM) }, function()
+		local m = assert(model.open(84))
+		GONE.take(301)
+		for _, k in ipairs({ "busy", "farAsk" }) do
+			m[k] = k == "busy" or {}
+			eq(controls.build(m, build, function() end), false); truthy(planMod.stop(m.state, "g301"), k)
+			m[k] = nil
+		end
+	end)
+end)
+
+test("spec 11.88 press: Place stops: a mark to delete whose stop is gone sends nothing; with others the rest goes on; with another hub it stops first", function()
+	local controls = require(P .. "controls.lua")
+	town88({ hubs = { TERM_AT }, stops = stops5() }, function()
+		local m = assert(model.open(84))
+		for i = #m.state.stops, 1, -1 do if not m.state.stops[i].phys then table.remove(m.state.stops, i) end end
+		truthy(model.eraseStop(m, "g301"))
+		local keep, asked = build.removeStop, {}
+		build.removeStop = function(e, done) asked[#asked + 1] = e; done(true) end
+		local ok, err = pcall(function()
+			GONE.take(301)
+			eq(controls.place(m, build, function() end), false)
+			eq(#asked, 0); eq(m.busy, false); eq(planMod.stop(m.state, "g301"), nil); eq(m.goneWatch.last.by, "place")
+			truthy(model.eraseStop(m, "g302")); truthy(model.eraseStop(m, "g303"))
+			GONE.take(302)
+			eq(controls.place(m, build, function() end), true)
+			eq(table.concat(asked, ","), "303"); eq(m.placeResult.deleted, 1)
+			truthy(model.eraseStop(m, "g304"))
+			GONE.take(TERM)
+			eq(controls.place(m, build, function() end), false); eq(#asked, 1, "sent with another hub")
+			eq(controls.place(m, build, function() end), true); eq(asked[2], 304)
+		end)
+		build.removeStop = keep
+		if not ok then error(err, 0) end
+	end)
+end)
+
+test("spec 11.88 press: a tram group on 標準 is built at the press all the same: its ways are asked again on the streets laid again", function()
+	local controls = require(P .. "controls.lua")
+	town88({ hubs = { TERM_AT }, stops = stops5(),
+		lines = { [901] = { groups = { TERM, 301, 302, 305 }, veh = { bus = 0, tram = 1, other = 0 } } } }, function()
+		local keep, searches = { fakeRead.canFindPath, fakeRead.findPath, fakeRead.stopNodes }, 0
+		fakeRead.canFindPath = function() return true end
+		fakeRead.stopNodes = function(e) return { { entity = e, index = 0 }, { entity = e, index = 1 } } end
+		fakeRead.findPath = function(from, to)
+			searches = searches + 1
+			return { { entity = from[1].entity, index = 0, forward = true }, { entity = to[1].entity, index = 0, forward = true } }
+		end
+		local ok, err = pcall(function()
+			local m = assert(model.open(84))
+			local g = groupOf(m, 901)
+			eq(planMod.tramMode(g), weights.VANILLA)
+			GONE.take(301)
+			m.vlines = {}
+			sent = {}
+			local n = searches
+			eq(controls.build(m, build, function() end), true)
+			truthy(searches > n)
+			never(301)
+			eq(#lineSeqs(), 1); eq(planMod.status(m.state, g), "built"); eq(planMod.tramMode(g), weights.VANILLA)
+		end)
+		fakeRead.canFindPath, fakeRead.findPath, fakeRead.stopNodes = keep[1], keep[2], keep[3]
+		if not ok then error(err, 0) end
+	end)
+end)
+
+test("spec 11.88 live: a tram group on 標準 left with a leg without track is switched to カスタム at that read, with its note", function()
+	town88({ hubs = { TERM_AT }, stops = stops5(),
+		lines = { [901] = { groups = { TERM, 301, 302, 305 }, veh = { bus = 0, tram = 1, other = 0 } } } }, function()
+		local keep = { fakeRead.canFindPath, fakeRead.findPath, fakeRead.stopNodes }
+		-- track between the stops as the line has them only: none past 301
+		local track = { [TERM .. ">301"] = true, ["301>302"] = true, ["302>305"] = true, ["305>" .. TERM] = true }
+		fakeRead.canFindPath = function() return true end
+		fakeRead.stopNodes = function(e) return { { entity = e, index = 0 }, { entity = e, index = 1 } } end
+		fakeRead.findPath = function(from, to)
+			if not track[from[1].entity .. ">" .. to[1].entity] then return nil end
+			return { { entity = from[1].entity, index = 0, forward = true }, { entity = to[1].entity, index = 0, forward = true } }
+		end
+		local ok, err = pcall(function()
+			local m = assert(model.open(84))
+			local g = groupOf(m, 901)
+			local function noted()
+				for _, n in ipairs(model.routeNotes(m, g)) do if n.key == "BHP_ROUTE_AUTO_CUSTOM" then return true end end
+				return false
+			end
+			live(m, 2)
+			eq(planMod.tramMode(g), weights.VANILLA); eq(noted(), false)
+			GONE.take(301)
+			live(m, 1)
+			eq(planMod.tramMode(g), weights.VANILLA, "at the first read")
+			live(m, 1)
+			eq(planMod.tramMode(g), weights.BHP); eq(noted(), true); eq(g.autoCustom, nil)
+			local e = trace.read({ kind = "route.set" }).entries
+			eq(#e, 1); eq(e[1].data.auto, true); eq(e[1].data.op, "gone")
+		end)
+		fakeRead.canFindPath, fakeRead.findPath, fakeRead.stopNodes = keep[1], keep[2], keep[3]
+		if not ok then error(err, 0) end
+	end)
+end)
+
+-- fn with model[name] raising at its first n calls, and the warns of the
+-- stops gone counted: fn(count())
+local function failing(name, n, fn)
+	local keep, keepLog, warned = model[name], fakeRead.log, 0
+	model[name] = function(...)
+		if n > 0 then n = n - 1 error(name .. " fails") end
+		return keep(...)
+	end
+	fakeRead.log = function(key, _, level) if key:sub(1, 5) == "gone:" and level == "warn" then warned = warned + 1 end end
+	local ok, err = pcall(fn, function() return warned end)
+	model[name], fakeRead.log = keep, keepLog
+	if not ok then error(err, 0) end
+end
+
+test("spec 11.88 again: what fails after the stops went off the plan is done at the next read: the hub chosen, the count, drawn, saved; the same failure is told once", function()
+	for _, name in ipairs({ "chooseHub", "reloadStreets" }) do
+		-- (the hub the stop by the station: another is added, settleOptions)
+		local s6 = stops5()
+		s6[6] = { entity = 306, x = 500, y = 6, edge = h(2, 0) }
+		town88({ hubs = { RAIL_AT }, stops = s6 }, function()
+			local m = assert(model.open(84))
+			eq(m.state.hub.id, "g306")
+			live(m, 1)
+			GONE.take(306)
+			live(m, 1)
+			failing(name, 1, function(warned)
+				local sig = model.timedLive(m, build)
+				eq(planMod.stop(m.state, "g306"), nil, name); eq(m.goneWatch.dropped, 0, name); eq(warned(), 1, name)
+				eq(#m.history.undo, 0, name .. ": an Undo would bring it back")
+				-- waits as the taking off does
+				live(m, 1, "menu")
+				eq(m.goneWatch.dropped, 0, name); eq(m.goneWatch.waiting, "menu", name)
+				local rev = m.mapRev or 0
+				truthy(model.timedLive(m, build) ~= sig, name .. ": not drawn again"); truthy(m.mapRev > rev, name)
+				eq(warned(), 1, name)
+			end)
+			eq(m.goneWatch.dropped, 1, name); eq(m.goneWatch.waiting, nil); eq(m.goneWatch.last.hub, true); eq(m.goneWatch.last.ids[1], 306)
+			eq(m.goneWatch.last.by, "live"); eq(m.hubPick.from, "gone", name); eq(m.hubPick.rule, 2, name)
+			local s, n = hubStop(m), 0
+			eq(s.edge, v(2, 0), name); eq(s.phys, false)
+			for _, x in ipairs(m.state.stops) do if x.edge == s.edge and not x.phys then n = n + 1 end end
+			eq(n, 1, name .. ": added twice"); ownStreets(m)
+			eq(#trace.read({ kind = "stops.gone" }).entries, 1, name)
+			eq(savedText():find('"g306"', 1, true), nil, name)
+			live(m, 3)
+			eq(m.goneWatch.dropped, 1, name)
+		end)
+	end
+	-- it goes on failing: one warn; another stop gone meanwhile goes after it
+	town88({ hubs = { TERM_AT }, stops = stops5() }, function()
+		local m = assert(model.open(84))
+		GONE.take(TERM)
+		failing("chooseHub", 6, function(warned)
+			live(m, 3); live(m, 1, "menu"); live(m, 2)
+			eq(m.state.hub, nil); eq(warned(), 1)
+			GONE.take(305)
+			live(m, 2)
+			eq(warned(), 1); eq(m.state.hub, nil)
+			live(m, 3)
+			eq(warned(), 1)
+		end)
+		eq(m.hubPick.from, "gone"); eq(m.goneWatch.dropped, 2); eq(planMod.stop(m.state, "g305"), nil)
+	end)
+	-- the player chose a hub meanwhile: it stays
+	town88({ hubs = { TERM_AT }, stops = stops5() }, function()
+		local m = assert(model.open(84))
+		GONE.take(TERM)
+		failing("chooseHub", 1, function() live(m, 2) end)
+		truthy(model.setHub(m, { kind = "stop", id = "g304" }))
+		live(m, 1)
+		eq(m.state.hub.id, "g304"); eq(m.goneWatch.dropped, 1)
+	end)
+end)
+
+-- fn with the step of model.GONE_STEPS named so raising each time
+local function stuck(name, fn)
+	local step
+	for _, x in ipairs(model.GONE_STEPS) do if x.name == name then step = x end end
+	local keep, keepLog, warns = assert(step, name).run, fakeRead.log, {}
+	step.run = function() error(name .. " fails") end
+	fakeRead.log = function(key, _, level) if key:sub(1, 5) == "gone:" and level == "warn" then warns[#warns + 1] = key end end
+	local ok, err = pcall(fn, warns)
+	step.run, fakeRead.log = keep, keepLog
+	if not ok then error(name .. ": " .. tostring(err), 0) end
+end
+local function restOf(m)
+	local st = proto.state({ town = 84, plan = m.state, ui = { goneWatch = bridge.goneWatchState(m) } }).goneWatch
+	return st and st.rest and table.concat(st.rest, ",") or nil
+end
+
+test("spec 11.88 stuck: a step that decides nothing of what is sent goes on failing: told, the rest done, Build lines and Place stops send", function()
+	local controls = require(P .. "controls.lua")
+	for _, name in ipairs({ "settle", "stopLines", "options", "save" }) do
+		-- at the read, a stop to place added for the hub (settle has work)
+		local s6 = stops5()
+		s6[6] = { entity = 306, x = 500, y = 6, edge = h(2, 0) }
+		town88({ hubs = { RAIL_AT }, stops = s6 }, function()
+			local m = assert(model.open(84))
+			GONE.take(306)
+			stuck(name, function(warns)
+				local rev = m.mapRev or 0
+				live(m, 4)
+				eq(m.goneWatch.dropped, 1); eq(restOf(m), nil); truthy(m.mapRev > rev); eq(m.hubPick.from, "gone")
+				eq(table.concat(warns, ","), "gone:" .. name)
+				eq(#trace.read({ kind = "stops.gone" }).entries, 1)
+			end)
+		end)
+		-- at the press
+		town88({ hubs = { TERM_AT }, stops = stops5(), lines = lines2(TERM) }, function()
+			local m = assert(model.open(84))
+			GONE.take(301)
+			sent = {}
+			stuck(name, function()
+				eq(controls.build(m, build, function() end), true)
+				never(301); eq(#lineSeqs(), 1); eq(m.goneWatch.dropped, 1); truthy(m.messageKind ~= "fail")
+			end)
+		end)
+		town88({ hubs = { TERM_AT }, stops = stops5() }, function()
+			local m = assert(model.open(84))
+			for i = #m.state.stops, 1, -1 do if not m.state.stops[i].phys then table.remove(m.state.stops, i) end end
+			truthy(model.eraseStop(m, "g302"))
+			GONE.take(301)
+			local keep, asked = build.removeStop, {}
+			build.removeStop = function(e, done) asked[#asked + 1] = e; done(true) end
+			local ok, err = pcall(stuck, name, function()
+				eq(controls.place(m, build, function() end), true); eq(asked[1], 302); eq(#asked, 1)
+			end)
+			build.removeStop = keep
+			if not ok then error(err, 0) end
+		end)
+	end
+end)
+
+test("spec 11.88 stuck: a step the lines are made from goes on failing: nothing is sent and the dialog says so at each press, one record of the read's and one of the press's", function()
+	local controls = require(P .. "controls.lua")
+	local rest = { "hubs", "streets", "hub", "settle", "order", "marks", "stopLines", "options", "save" }
+	eq(#model.GONE_STEPS, #rest)
+	for k, name in ipairs(rest) do
+		if name == "hubs" or name == "streets" or name == "hub" or name == "order" or name == "marks" then
+			town88({ hubs = { TERM_AT }, stops = stops5(), lines = lines2(TERM) }, function()
+				local m = assert(model.open(84))
+				truthy(model.eraseStop(m, "g302"))
+				eq(restOf(m), nil)
+				GONE.take(TERM, 301)
+				sent = {}
+				stuck(name, function(warns)
+					live(m, 4)
+					eq(m.dialog, nil, "a dialog with nothing pressed"); eq(restOf(m), table.concat(rest, ",", k))
+					local drawn = 0
+					local function refresh() drawn = drawn + 1 end
+					eq(controls.build(m, build, refresh), false)
+					eq(m.dialog.kind, "fail"); eq(m.dialog.tab, "lines"); truthy(m.dialog.text:find("BHP_WHY_ERROR", 1, true))
+					local seq = m.dialog.seq
+					eq(controls.build(m, build, refresh), false); eq(m.dialog.seq, seq + 1, "the second press")
+					eq(controls.place(m, build, refresh), false)
+					eq(m.dialog.tab, "stops"); truthy(m.dialog.text:find("BHP_PLACE_WHY_ERROR", 1, true))
+					eq(#sent, 0); eq(drawn, 3); eq(m.busy, false)
+					live(m, 2)
+					eq(table.concat(warns, ","), "gone:live,gone:press")
+				end)
+				-- over: done at the next read
+				live(m, 1)
+				eq(restOf(m), nil); eq(m.goneWatch.dropped, 2); truthy(m.state.hub)
+			end)
+		end
+	end
+end)
+
+test("spec 11.88 stuck: a hub the player chose while the choice was left to do: the first press sends", function()
+	local controls = require(P .. "controls.lua")
+	town88({ hubs = { TERM_AT }, stops = stops5(), lines = lines2(TERM) }, function()
+		local m = assert(model.open(84))
+		GONE.take(TERM)
+		sent = {}
+		stuck("hub", function() live(m, 2) end)
+		eq(m.state.hub, nil)
+		truthy(model.setHub(m, { kind = "stop", id = "g304" }))
+		eq(controls.build(m, build, function() end), true)
+		eq(m.state.hub.id, "g304"); eq(restOf(m), nil); never(TERM)
+		truthy(#lineSeqs() > 0)
+		for _, x in ipairs(lineSeqs()) do eq(x:match("^%d+"), "304") end
+		eq(m.dialog, nil)
+	end)
+end)
+
+test("spec 11.88 stuck: the hub chosen, then the same step fails: it is one the player has not seen, so the press after it sends nothing; with the player's own choice since, it sends", function()
+	local controls = require(P .. "controls.lua")
+	for _, own in ipairs({ false, true }) do
+		town88({ hubs = { TERM_AT }, stops = stops5(), lines = lines2(TERM) }, function()
+			local m = assert(model.open(84))
+			for i = #m.state.stops, 1, -1 do if not m.state.stops[i].phys then table.remove(m.state.stops, i) end end
+			GONE.take(TERM)
+			sent = {}
+			local keep, n = model.chooseHub, 0
+			model.chooseHub = function(...)
+				keep(...)
+				n = n + 1
+				error("after the hub is in")
+			end
+			local ok, err = pcall(live, m, 2)
+			model.chooseHub = keep
+			if not ok then error(err, 0) end
+			eq(n, 1); truthy(m.state.hub, "in the plan"); eq(m.goneWatch.dropped, 0)
+			local name = own and "own" or "the planner's"
+			if own then
+				local other = m.state.hub.id == "g304" and "g303" or "g304"
+				truthy(model.setHub(m, { kind = "stop", id = other }))
+			end
+			eq(controls.build(m, build, function() end), own, name)
+			eq(#lineSeqs() > 0, own, name); eq(m.goneWatch.dropped, 1); eq(m.goneWatch.last.hub, true)
+			if not own then
+				eq(controls.build(m, build, function() end), true, "shown at the first press"); truthy(#lineSeqs() > 0)
+			end
+			never(TERM)
+		end)
+	end
+end)
+
+test("spec 11.88 again: at the press nothing is sent while something is left to do; it is done first", function()
+	local controls = require(P .. "controls.lua")
+	-- the hub's choice left from a read: the press does it, and shows it
+	town88({ hubs = { TERM_AT }, stops = stops5(), lines = lines2(TERM) }, function()
+		local m = assert(model.open(84))
+		for i = #m.state.stops, 1, -1 do if not m.state.stops[i].phys then table.remove(m.state.stops, i) end end
+		GONE.take(TERM)
+		sent = {}
+		failing("chooseHub", 3, function(warned)
+			live(m, 2)
+			eq(controls.build(m, build, function() end), false); eq(controls.place(m, build, function() end), false)
+			eq(#sent, 0); eq(m.state.hub, nil); truthy(warned() <= 2, "told again: " .. warned())
+			local drawn = 0
+			eq(controls.build(m, build, function() drawn = drawn + 1 end), false)
+			eq(#sent, 0, "sent with a hub not seen"); eq(drawn, 1)
+			truthy(m.state.hub); eq(m.goneWatch.dropped, 1)
+		end)
+		eq(controls.build(m, build, function() end), true); never(TERM); truthy(#lineSeqs() > 0)
+	end)
+	-- no hub in it: done at the press, which goes on
+	town88({ hubs = { TERM_AT }, stops = stops5(), lines = lines2(TERM) }, function()
+		local m = assert(model.open(84))
+		GONE.take(301)
+		sent = {}
+		failing("reloadStreets", 1, function() live(m, 2) end)
+		eq(m.goneWatch.dropped, 0); eq(planMod.stop(m.state, "g301"), nil)
+		eq(controls.build(m, build, function() end), true)
+		eq(m.goneWatch.dropped, 1); never(301); eq(#lineSeqs(), 1)
+	end)
+end)
+
+test("spec 11.88 press: a stop deleted while the build runs is as before: the game refuses the line, the build ends with its reason", function()
+	local controls = require(P .. "controls.lua")
+	town88({ hubs = { TERM_AT }, stops = stops5() }, function()
+		local m = assert(model.open(84))
+		for i = #m.state.stops, 1, -1 do if not m.state.stops[i].phys then table.remove(m.state.stops, i) end end
+		local keep = api.cmd.sendCommand
+		api.cmd.sendCommand = function(cmd, cb)
+			if cmd.kind == "create" then
+				fakeEmpty[301] = true
+				return cb({}, false)
+			end
+			return keep(cmd, cb)
+		end
+		local ok, err = pcall(function() eq(controls.build(m, build, function() end), true) end)
+		api.cmd.sendCommand, fakeEmpty[301] = keep, nil
+		if not ok then error(err, 0) end
+		eq(m.busy, false); truthy(tostring(m.message):find("BHP_WHY_LINE", 1, true), tostring(m.message))
+		eq(planMod.status(m.state, m.state.groups[1]), "new")
+	end)
+end)
+
+test("spec 11.88 marks: one marked to delete goes; one to be moved goes with its new place, and where it stood is remembered", function()
+	town88({ hubs = { TERM_AT }, stops = stops5() }, function()
+		local m = assert(model.open(84))
+		truthy(model.eraseStop(m, "g301"))
+		truthy(model.act(m, "x", function(st) return planMod.relocateStop(st, "g302", { x = 1000, y = 300, edge = v(5, 1), param = 0.5 }) end))
+		eq(planMod.stop(m.state, "g302").from.entity, 302)
+		GONE.take(301, 302)
+		live(m, 1)
+		eq(#planMod.toErase(m.state), 1); eq(#planMod.toMove(m.state), 1)
+		live(m, 1)
+		eq(planMod.stop(m.state, "g301"), nil); eq(planMod.stop(m.state, "g302"), nil)
+		eq(model.toDeleteCount(m), 0); eq(model.toMoveCount(m), 0)
+		local at = {}
+		for _, p in ipairs(m.state.erased) do at[#at + 1] = p.x .. "," .. p.y end
+		table.sort(at)
+		eq(table.concat(at, " "), "100,0 900,0")
+	end)
+end)
+
+test("spec 11.88 marks: deleted with its street: a stop to place on that street is placed again by the options, as for any street that goes", function()
+	local road = {}
+	town88({ hubs = { TERM_AT }, stops = stops5(), change = function(streets)
+		for i = #streets, 1, -1 do if road[streets[i].id] then table.remove(streets, i) end end
+	end }, function()
+		local m = assert(model.open(84))
+		local loose = nil
+		for _, s in ipairs(m.state.stops) do if not s.phys then loose = loose or s end end
+		local x, y = assert(loose).x, loose.y
+		road[loose.edge], road[h(3, 1) + 1000] = true, true
+		GONE.take(305)
+		live(m, 2)
+		eq(planMod.stop(m.state, "g305"), nil)
+		truthy(m.replan, "not placed again"); eq(#model.lostPlanned(m), 0)
+		for _, s in ipairs(m.state.stops) do truthy(s.phys or s.x ~= x or s.y ~= y, "on the street that went") end
+		ownStreets(m)
+	end)
+end)
+
+test("spec 11.88 open: a saved move whose stop has no station left, and a saved terminal hub with none, are gone at the open", function()
+	town88({ hubs = { TERM_AT }, stops = stops5() }, function()
+		local m = assert(model.open(84))
+		truthy(model.act(m, "x", function(st) return planMod.relocateStop(st, "g302", { x = 1000, y = 300, edge = v(5, 1), param = 0.5 }) end))
+		model.save(m)
+		GONE.take(302, TERM)
+		truthy(fakeRead.comp(302, "STATION_GROUP"), "the group is there still"); truthy(fakeRead.comp(TERM, "STATION_GROUP"))
+		local again = assert(model.open(84))
+		eq(planMod.stop(again.state, "g302"), nil); eq(#planMod.toMove(again.state), 0)
+		eq(again.state.hub.kind, "stop"); eq(again.hubPick.from, "gone"); eq(again.goneWatch, nil)
+	end)
+end)
+
+test("spec 11.88 reread: the count and the places go on when the lines are read again under the window", function()
+	town88({ hubs = { TERM_AT }, stops = stops5(), lines = lines2(TERM) }, function()
+		local m = assert(model.open(84))
+		GONE.take(304)
+		live(m, 2)
+		local n = assert(model.reread(m))
+		eq(n.goneWatch.dropped, 1); eq(n.goneWatch.last.ids[1], 304); eq(#n.goneAt, #m.goneAt)
+		eq(planMod.stop(n.state, "g304"), nil)
+	end)
+end)
+end)()
+
+------------------------------------------------------------------------
+-- the planner's settings (spec 11.90)
+------------------------------------------------------------------------
+;(function()
+local setwin = require(P .. "settings_window.lua")
+-- the planner open on a window container that keeps what is put up: w.up
+-- (names), w.front, w.win() the planner's Window drawn
+local function screen(fn)
+	reset()
+	bridge.reset()
+	withMounted(function()
+		local ui = require(P .. "ui.lua").get()
+		local w = { ui = ui, up = {} }
+		local function name(r) return r == ui.SettingsWindow and "settings" or r == ui.Window and "planner" or "other" end
+		local wapi = { removeAllWindows = function(r) w.up[name(r)] = nil end,
+			addSingletonWindow = function(r, p) w.up[name(r)] = p end,
+			moveSingletonWindowToFront = function(r) w.front = name(r) end, addWindow = function() end,
+			removeWindow = function() end }
+		w.gc = { windowContainer = { get = function() return { getApi = function() return wapi end } end } }
+		ui.open(w.gc, 42)
+		function w.win() return react.render(ui.Window{}).out end
+		function w.settings() return react.render(ui.SettingsWindow(w.up.settings)).out end
+		local ok, err = pcall(fn, w)
+		pcall(ui.close)
+		setwin._reset()
+		if not ok then error(err, 0) end
+	end)
+end
+local function classed(node, class)
+	return find(node, function(n) return n.params and type(n.params.meta) == "table" and n.params.meta.class == class end)
+end
+local function gears(node)
+	return find(node, function(n) return n.widget == "Button" and n.params and type(n.params.meta) == "table"
+		and n.params.meta.tooltip == "BHP_SET_TITLE" end)
+end
+
+test("spec 11.90 gear: at the right end of the row beside the tabs, no header; a press opens the settings' window in front, once; its x closes it", function()
+	screen(function(w)
+		local win = w.win()
+		eq(win.params.header, nil); eq(win.params.meta.class, "bhp-window")
+		local cover = classed(win.params.content, "bhp-cover")
+		eq(#cover, 1)
+		local kids = cover[1].params.layout.params.children
+		eq(#gears(win.params.content), 1); eq(kids[#kids], gears(win.params.content)[1], "not the last of its row")
+		local press = kids[#kids].params.onClick
+		eq(w.up.settings, nil)
+		press()
+		truthy(w.up.settings); eq(w.front, "settings"); eq(setwin.isOpen(), true)
+		local first = w.up.settings
+		w.front = nil; press()
+		eq(w.up.settings, first, "put up twice"); eq(w.front, "settings")
+		local s = w.settings()
+		eq(s.params.title, "BHP_SET_TITLE"); eq(s.params.id, setwin.WINDOW_ID)
+		s.params.onClose()
+		eq(w.up.settings, nil); eq(setwin.isOpen(), false); truthy(w.up.planner, "the planner went too")
+	end)
+end)
+
+test("spec 11.90 gear: the row with the gear stays off the tabs at the small font, and at any font takes no more than the row before it did: its icons go first", function()
+	local section = require(P .. "section.lua")
+	for _, lang in ipairs(testLangs()) do
+		local str = langStrings(lang)
+		local tabs = { str.BHP_TAB_STOPS, str.BHP_TAB_LINES }
+		for scale, F in pairs(section.FONT_SCALES) do
+			for _, n in ipairs({ "324", "9,999", "99,999", "999,999" }) do
+				local icons = section.coverIcons(tabs, n, n, F)
+				local now = section.coverWidth(n, n, F, not icons) + section.GEAR_ROOM
+				local room, before = section.coverRoom(tabs, F), section.coverWidth(n, n, F)
+				truthy(now <= math.max(room, before), lang .. " " .. scale .. " " .. n .. ": " .. now .. " in " .. room)
+				if scale == "small" or n == "324" and lang ~= "ru" then truthy(now <= room, lang .. " " .. scale .. " " .. n) end
+			end
+		end
+	end
+	eq(section.coverIcons({ "Stops", "Lines" }, "293", "324", section.fonts("large")), true)
+	eq(section.coverIcons({ ("m"):rep(16), ("m"):rep(9) }, "293", "324", section.fonts("large")), false)
+	screen(function(w)
+		local keep = section.coverIcons
+		for _, icons in ipairs({ true, false }) do
+			section.coverIcons = function() return icons end
+			local ok, cover = pcall(function() return classed(w.win().params.content, "bhp-cover")[1] end)
+			section.coverIcons = keep
+			truthy(ok, cover)
+			eq(#classed(cover, "bhp-cover-icon"), icons and 2 or 0); eq(#gears(cover), 1)
+			eq(#texts(cover, "%"), 1, "the numbers stay"); eq(#texts(cover, "/"), 1)
+		end
+	end)
+end)
+
+test("spec 11.90 gear: the settings' window goes with the planner, closed or opened again; taken off from outside it is known as gone", function()
+	screen(function(w)
+		local function open() gears(w.win().params.content)[1].params.onClick(); truthy(w.up.settings) end
+		open(); w.ui.close(); eq(w.up.settings, nil); eq(setwin.isOpen(), false)
+		w.ui.open(w.gc, 42); open(); w.ui.open(w.gc, 42); eq(w.up.settings, nil); eq(setwin.isOpen(), false)
+		open()
+		local content = recipes(react.render(w.ui.SettingsWindow(w.up.settings)), "BhpSettings")[1]
+		for _, f in ipairs(content.hooks.unmount) do f() end
+		eq(setwin.isOpen(), false)
+		-- an old one's end, heard late, is not the new one's
+		open()
+		for _, f in ipairs(content.hooks.unmount) do f() end
+		eq(setwin.isOpen(), true)
+	end)
+end)
+
+local settings = require(P .. "settings.lua")
+local KEY = settings.KEY
+local function logged(fn)
+	local out, keep = {}, fakeRead.log
+	fakeRead.log = function(key, _, level) out[#out + 1] = key .. ":" .. tostring(level) end
+	local ok, err = pcall(fn, out)
+	fakeRead.log = keep
+	settings._reset()
+	if not ok then error(err, 0) end
+end
+local function show() local v = settings.view().values; return v.fardepot .. " " .. v.grow .. " " .. v.turn end
+
+test("spec 11.90 store: nothing there (nil, a table with nothing in it), an unknown version, an unknown value, one that cannot be read", function()
+	logged(function(out)
+		local function read(v) saveData[KEY] = v; settings._reset(); settings.load(); return show() end
+		eq(read(nil), "2 loop1 cw"); eq(settings.view().stored, true)
+		eq(read({}), "2 loop1 cw"); eq(settings.view().stored, true)
+		eq(#out, 0, "a warn for a game with none")
+		-- the empty table may be written over
+		eq(settings.set("turn", "ccw"), true); eq(saveData[KEY].v, 1); eq(saveData[KEY].turn, "ccw"); eq(saveData[KEY].grow, nil)
+		-- one value not known: that item alone
+		eq(read({ v = 1, fardepot = "7", turn = "ccw" }), "2 loop1 ccw"); eq(settings.view().stored, true)
+		eq(#out, 1); eq(out[1], "settings:form:warn")
+		-- other forms: the defaults, and not written over
+		for _, v in ipairs({ { v = 2, turn = "ccw" }, { turn = "ccw" }, "text", 5,
+			setmetatable({}, { __index = function() error("no") end }) }) do
+			out[1], out[2], out[3] = nil, nil, nil
+			eq(read(v), "2 loop1 cw", tostring(v)); eq(settings.view().stored, false)
+			eq(settings.set("fardepot", "5"), true); eq(show(), "5 loop1 cw")
+			eq(saveData[KEY], v, "written over"); truthy(table.concat(out, " "):find("settings:write:warn", 1, true))
+			settings.load(); eq(show(), "5 loop1 cw", "kept while the game is open")
+		end
+		-- the read or the write fails
+		local keep = settings.env
+		settings.env = { get = function() return false, "restricted" end, set = function() error("written") end }
+		settings._reset(); settings.load()
+		eq(settings.view().stored, false); eq(settings.set("grow", "p2p"), true); eq(show(), "2 p2p cw")
+		settings.env = { get = keep.get, set = function() return false, "full" end }
+		saveData[KEY] = nil
+		settings._reset(); settings.load()
+		eq(settings.set("grow", "p2p"), true); settings.load(); eq(show(), "2 p2p cw"); eq(saveData[KEY], nil)
+		settings.env = keep
+	end)
+end)
+
+test("spec 11.90 store: the defaults alone write nothing; changed, put back and read again are the defaults; no other key is written; one settings.change each", function()
+	logged(function(out)
+		reset()
+		saveData["hummer_bus_hub_planner.routes"] = { v = 1, lines = {} }
+		local other = saveData["hummer_bus_hub_planner.routes"]
+		settings.load()
+		eq(settings.reset(), false); eq(settings.set("fardepot", "2"), false); eq(settings.set("fardepot", "3"), false)
+		eq(settings.set("nokey", "2"), false); eq(settings.set(nil, nil), false)
+		eq(saveData[KEY], nil, "written")
+		local trace = require(P .. "trace.lua")
+		trace.reset()
+		eq(settings.set("fardepot", "none"), true); eq(settings.set("grow", "p2p"), true)
+		eq(settings.reset(), true)
+		eq(settings.toSave(settings.defaults()).fardepot, nil)
+		eq(saveData[KEY].fardepot, nil); eq(saveData[KEY].grow, nil); eq(saveData[KEY].v, 1)
+		settings._reset(); settings.load(); eq(show(), "2 loop1 cw")
+		local e = trace.read({ kind = "settings.change" }).entries
+		eq(#e, 4)
+		local n = 0
+		for _, x in ipairs(e) do if x.data.by == "reset" then n = n + 1 end; eq(x.data.saved, true) end
+		eq(n, 2)
+		for k in pairs(saveData) do truthy(k == KEY or saveData[k] == other, k) end
+		eq(#out, 0)
+	end)
+end)
+
+test("spec 11.90 store: the values are the same in another town's planner and when the lines are read again", function()
+	logged(function()
+		screen(function(w)
+			local m = w.ui.current().opened.m
+			eq(model.setSetting(m, "fardepot", "5"), true)
+			w.ui.open(w.gc, 43); eq(show(), "5 loop1 cw")
+			w.ui.open(w.gc, 42)
+			truthy(w.ui.current().opened.m ~= m)
+			eq(show(), "5 loop1 cw")
+		end)
+	end)
+end)
+
+test("spec 11.90 window: the cards, the choices and the buttons; a press changes the setting and the window; grey while it cannot be changed; no node made and left out", function()
+	logged(function()
+		screen(function(w)
+			local function draw()
+				return react.render(w.ui.SettingsWindow(w.up.settings))
+			end
+			react.render(w.ui.Planner{ town = 42, opened = w.ui.current().opened, gameCtx = w.gc })
+			gears(w.win().params.content)[1].params.onClick()
+			local tree = draw()
+			for _, k in ipairs({ "BHP_SET_SEC_BUY", "BHP_SET_SEC_GROUPS", "BHP_SET_FARDEPOT", "BHP_SET_FARDEPOT_NOTE", "BHP_SET_GROW_NOTE",
+				"BHP_SET_TURN_NOTE", "BHP_SET_LOOP1", "BHP_SET_STAY", "BHP_SET_CW", "BHP_SET_CCW", "BHP_SET_NONE", "BHP_SET_RESET" }) do
+				truthy(#texts(tree, k) >= 1, k)
+			end
+			local function groups(t) return find(t, function(n) return n.widget == "ToggleButtonGroup" end) end
+			local gs = groups(tree)
+			eq(#gs, 3)
+			eq(gs[1].params.selected, 2); eq(gs[2].params.selected, 1); eq(gs[3].params.selected, 1); eq(#gs[1].params.buttons, 4)
+			gs[1].params.onValueChange(4); gs[2].params.onValueChange(2); gs[3].params.onValueChange(2)
+			eq(show(), "none p2p ccw")
+			tree = draw(); gs = groups(tree)
+			eq(gs[1].params.selected, 4); eq(gs[2].params.selected, 2); eq(gs[3].params.selected, 2)
+			local function resetButton(t)
+				return find(t, function(n) return n.widget == "Button" and #texts(n, "BHP_SET_RESET") > 0 end)[1]
+			end
+			-- while it cannot be changed
+			local m = w.ui.current().opened.m
+			for _, k in ipairs({ "busy", "farAsk", "switchAsk" }) do
+				m[k] = k == "busy" or {}
+				local t = draw()
+				for _, g in ipairs(groups(t)) do
+					for _, b in ipairs(g.params.buttons) do
+						eq(b.meta.class, "disabled"); eq(b.meta.tooltip, "BHP_TIP_BUSY")
+					end
+					g.params.onValueChange(1)
+				end
+				eq(resetButton(t).params.meta.tooltip, "BHP_TIP_BUSY")
+				resetButton(t).params.onClick()
+				eq(show(), "none p2p ccw", k)
+				m[k] = k == "busy" and false or nil
+			end
+			resetButton(draw()).params.onClick()
+			eq(show(), "2 loop1 cw")
+			-- the e2e's way in
+			local r = bridge.run({ seq = 1, op = "setting", args = { key = "turn", value = "ccw" } })
+			eq(r.changed, true); eq(r.values.turn, "ccw")
+			eq(proto.answer(r).values.turn, "ccw")
+			r = bridge.run({ seq = 2, op = "setting", args = { key = "all", value = "default" } })
+			eq(r.changed, true); eq(show(), "2 loop1 cw")
+			eq(bridge.run({ seq = 3, op = "setting", args = { key = "turn", value = "5" } }).changed == true, false)
+			local st = bridge.snapshot().settings
+			eq(st.values.turn, "cw"); eq(st.defaults.fardepot, "2"); eq(st.stored, true); eq(st.window, true)
+			-- with no planner: grey, nothing pressed
+			w.ui.close()
+			settings.load()
+		end)
+	end)
+end)
+
+test("spec 11.90 window: a setting changed draws the planner again, one refused or the same does not", function()
+	logged(function()
+		screen(function(w)
+			react.render(w.ui.Planner{ town = 42, opened = w.ui.current().opened, gameCtx = w.gc })
+			local p, n = bridge.planner, 0
+			local keep = p.refresh
+			p.refresh = function(...) n = n + 1; return keep(...) end
+			local function set(key, value) return bridge.changeSetting(key, value) end
+			eq(set("turn", "ccw"), true); eq(n, 1, "a value")
+			eq(set("turn", "ccw"), false); eq(n, 1, "the same")
+			eq(set(nil), true); eq(n, 2, "put back")
+			p.m.busy = true
+			eq(set("turn", "ccw"), false); eq(n, 2, "refused")
+			p.m.busy = false
+			p.refresh = keep
+		end)
+	end)
+end)
+
+test("spec 11.90 window: open while a build or a question begins, its look every 0.25 s draws it again, grey, and once more when that ends; not when nothing changed", function()
+	logged(function()
+		screen(function(w)
+			react.render(w.ui.Planner{ town = 42, opened = w.ui.current().opened, gameCtx = w.gc })
+			gears(w.win().params.content)[1].params.onClick()
+			local every, keepStep = nil, react.onStepTimer
+			-- what the game does: drawn again only when a state was set
+			local rev, tree
+			local function draw()
+				react.onStepTimer = function(fn, s, ...) every = s; return keepStep(fn, s, ...) end
+				local ok, out = pcall(function() return react.render(w.ui.SettingsWindow(w.up.settings)) end)
+				react.onStepTimer = keepStep
+				if not ok then error(out, 0) end
+				tree, rev = out, mounted["BhpSettings#1"].v
+			end
+			local function step()
+				local steps = recipes(tree, "BhpSettings")[1].hooks.steps
+				for _, fn in ipairs(steps) do fn() end
+				if mounted["BhpSettings#1"].v == rev then return false end
+				draw()
+				return true
+			end
+			local function grey()
+				local n, off = 0, 0
+				for _, g in ipairs(widgets(tree, "ToggleButtonGroup")) do
+					for _, b in ipairs(g.params.buttons) do
+						n = n + 1
+						if b.meta.class == "disabled" then off = off + 1 end
+					end
+				end
+				truthy(n > 0 and (off == 0 or off == n), off .. " of " .. n)
+				return off == n
+			end
+			draw()
+			eq(every, 0.25); eq(grey(), false); eq(step(), false, "nothing changed")
+			local m = w.ui.current().opened.m
+			for _, k in ipairs({ "busy", "farAsk", "switchAsk" }) do
+				m[k] = k == "busy" or {}
+				eq(step(), true, k .. ": not drawn again"); eq(grey(), true, k)
+				eq(step(), false)
+				m[k] = k == "busy" and false or nil
+				eq(step(), true, k .. " over"); eq(grey(), false, k .. " over")
+			end
+		end)
+	end)
+end)
+
+test("spec 11.90 window: in the 13 languages at every font size each word fits its button, the buttons the card, the words beside them their room", function()
+	local section = require(P .. "section.lua")
+	local css = cssRules()
+	local n = 0
+	for _, lang in ipairs(testLangs()) do
+		local strs = langStrings(lang)
+		local function T(k, v) return (strs[k]:gsub("{(%w+)}", v or {})) end
+		for scale, F in pairs(section.FONT_SCALES) do
+			for _, card in ipairs(setwin.CARDS) do
+				for _, item in ipairs(card.items) do
+					n = n + 1
+					local at = lang .. " " .. scale .. " " .. item.key
+					local row = setwin.row(T, item, F)
+					truthy(css["ToggleButtonGroup!bhp-setw-" .. string.format("%d", row.w) .. " ToggleButton"], at .. ": no class for " .. row.w)
+					truthy(row.w * #item.choices <= section.INNER, at)
+					for _, c in ipairs(item.choices) do
+						local w = section.textWidth(setwin.word(T, c), F.annotation) + (c.icon and setwin.ICON + section.GAP_TIGHT or 0)
+						truthy(w <= row.w - 2 * section.SEG_PAD_X, at .. ": " .. setwin.word(T, c))
+					end
+					local w = section.textWidth(T(item.name), F.body)
+					truthy(w <= section.INNER - (row.stacked and 0 or section.GAP + row.w * #item.choices), at .. ": " .. T(item.name))
+				end
+			end
+		end
+	end
+	eq(n, 3 * 3 * #testLangs())
+	-- the loops' way: the exception told in each language, its three sentences
+	local seen = {}
+	for _, lang in ipairs(testLangs()) do
+		local note = langStrings(lang).BHP_SET_TURN_NOTE
+		truthy(type(note) == "string" and seen[note] == nil, lang)
+		seen[note] = true
+		local _, stops = note:gsub("%.", "")
+		local _, wide = note:gsub("。", "")
+		truthy(stops + wide >= 2, lang .. ": " .. note)
+	end
+	-- the Spanish question names the depot, and has its buttons beside it
+	local es = langStrings("es")
+	truthy(es.BHP_SET_FARDEPOT:find("depósito", 1, true), es.BHP_SET_FARDEPOT)
+	eq(setwin.row(function(k, v) return (es[k]:gsub("{(%w+)}", v or {})) end, setwin.CARDS[1].items[1], section.fonts("small")).stacked, false)
+end)
+
+test("spec 11.90 gear: the e2e opens, closes and reads the settings' window", function()
+	screen(function(w)
+		react.render(w.ui.Planner{ town = 42, opened = w.ui.current().opened, gameCtx = w.gc })
+		local function state() return proto.state({ town = 42, name = "M", plan = w.ui.current().opened.m.state, ui = bridge.snapshot() }).settings end
+		eq(state().window, false)
+		local r = bridge.run({ seq = 1, op = "settings", args = {} })
+		eq(r.changed, true); eq(r.open, true); eq(state().window, true)
+		r = bridge.run({ seq = 2, op = "settings", args = { open = "off" } })
+		eq(r.changed, true); eq(r.open, false); eq(w.up.settings, nil)
+		w.ui.close(); eq(proto.state({ ui = bridge.snapshot() }).settings.window, false, "no planner")
+	end)
+end)
+end)()
+
+------------------------------------------------------------------------
+-- a consist added from base's vehicle store (spec 11.85)
+------------------------------------------------------------------------
+;(function()
+local controls = require(P .. "controls.lua")
+local trace = require(P .. "trace.lua")
+local add = require(P .. "consistadd.lua")
+local cstore = require(P .. "consiststore.lua")
+local dlg = require(P .. "replace_dialog.lua")
+local terminal = require(P .. "terminal.lua")
+local LANGS = { "en", "ja", "de", "nl", "pl", "ru", "fr", "es", "it", "pt_BR", "ko", "zh_CN", "zh_TW" }
+local NOW, DAY = 500000, 2000
+local realClose, realClear = add.env.close, add.env.clear
+
+-- A game with a vehicle store: W.vehicles[id] a bought vehicle as
+-- read.boughtVehicle has it, W.sold the ids of the sale commands sent, W.refuse:
+-- the game refuses the sales, W.stores the stores closed (a call of
+-- removeAllWindows on base's recipe) and W.fired the params of buyVehicles, W.log
+-- the two in order. No bus and no tram runs; the quietest are 77 and 88.
+local function store(fn)
+	reset()
+	bridge.reset(); terminal.reset(); dlg._reset(); trace.reset(); add._reset()
+	local W = { vehicles = {}, sold = {}, fired = {}, closed = 0, log = {}, logs = {}, now = NOW, day = DAY, gone = {} }
+	local keep = { env = {}, read = {}, cmd = api.cmd.makeVehicleSellCmd, send = api.cmd.sendCommand, near = fakeNearDepots,
+		info = fakeModelInfo, files = fakeModelFiles, ids = fakeModelIds, tram = fakeTramVehicles, planner = add.env.planner }
+	for k, v in pairs(add.env) do keep.env[k] = v end
+	for _, k in ipairs({ "boughtVehicle", "gameTime", "isDepot", "log", "nearestDepots", "modelInfo" }) do
+		keep.read[k] = fakeRead[k] or false
+	end
+	fakeModelInfo = { [30] = { id = 30, name = "Coach", capacity = 30, price = 300 },
+		[31] = { id = 31, name = "Coach long", capacity = 50, price = 400 },
+		[50] = { id = 50, name = "Head", capacity = 20, onRoad = true, tram = true, price = 900 },
+		[51] = { id = 51, name = "Car", capacity = 30, onRoad = true, tram = true, price = 500 },
+		[60] = { id = 60, name = "Truck", capacity = 0 }, [61] = { id = 61, name = "No info" },
+		[62] = { id = 62, name = "Mono", capacity = 40, onRoad = false, tram = true } }
+	fakeModelFiles, fakeModelIds, fakeTramVehicles = {}, {}, {}
+	fakeConsistBase = {}
+	fakeNearDepots = { bus = 600, tram = 601 }
+	-- a vehicle just bought: models, over = what is different
+	function W.bought(id, kind, models, over)
+		local v = { entity = id, kind = kind, models = models, reversed = {}, purchase = W.now, oldest = W.now, player = 1,
+			line = -1, inDepot = true, value = 1000 + id }
+		for k, x in pairs(over or {}) do v[k] = x ~= "nil" and x or nil end
+		W.vehicles[id] = v
+		return id
+	end
+	fakeRead.boughtVehicle = function(id)
+		W.reads = (W.reads or 0) + 1
+		if W.gone[id] then W.readGone = true end
+		local v = W.vehicles[id]
+		if not v then return { entity = id, models = {}, err = "Invalid entity" } end
+		local out = {}
+		for k, x in pairs(v) do out[k] = x end
+		return out
+	end
+	fakeRead.gameTime = function() return W.now, W.day end
+	fakeRead.isDepot = function(d) return W.noDepot ~= d end
+	fakeRead.log = function(key, msg, level, data) 
+		-- (the planner's other reads warn here too, for want of a game)
+		if key:find("^consist") then W.logs[#W.logs + 1] = { key = key, msg = msg, level = level, data = data } end
+	end
+	api.cmd.makeVehicleSellCmd = function(ids) return { kind = "sell", ids = ids } end
+	api.cmd.sendCommand = function(cmd, cb)
+		if cmd.kind ~= "sell" then return keep.send(cmd, cb) end
+		eq(#cmd.ids, 1, "one vehicle a command")
+		W.sold[#W.sold + 1] = cmd.ids[1]
+		local function answer()
+			if not W.refuse then W.vehicles[cmd.ids[1]] = nil; W.gone[cmd.ids[1]] = true end
+			cb({}, not W.refuse, {})
+		end
+		if W.hold then W.held = answer else answer() end
+	end
+	add.env.fire = function(name, param)
+		eq(name, "buyVehicles")
+		W.fired[#W.fired + 1] = param
+		W.log[#W.log + 1] = "fire"
+	end
+	add.env.close = function(windows)
+		truthy(windows, "no windows")
+		W.closed = W.closed + 1
+		W.log[#W.log + 1] = "close"
+		-- base calls the removed window's onClose, sometimes twice
+		if W.echo then local p = W.fired[#W.fired]; if p then p.onClose(); p.onClose() end end
+	end
+	add.env.clear = add.env.close
+	-- (its own test looks at what the game's depot gives it)
+	keep.param = build.consistStoreParam
+	build.consistStoreParam = function(kind, depot) return { depot = depot, kind = kind } end
+	W.gc = { windowContainer = { get = function() return { getApi = function() return { name = "windows" } end } end } }
+	-- the planner's step until the store is asked for
+	function W.steps(n)
+		for _ = 1, n or add.WAIT_STEPS do if add.step() then add.fire() end end
+	end
+	-- the store open for the kind, from m's "+"
+	function W.open(m, kind)
+		truthy(controls.openConsistStore(m, kind, W.gc))
+		W.steps()
+		return W.fired[#W.fired]
+	end
+	-- m is the planner open now
+	function W.show(m)
+		add.env.planner = function() return m, function() W.drawn = (W.drawn or 0) + 1 end end
+		return m
+	end
+	function W.entries() return trace.read({ kind = "consist.add" }).entries end
+	local ok, err = pcall(fn, W)
+	build.consistStoreParam = keep.param
+	for k, v in pairs(keep.env) do add.env[k] = v end
+	for k, v in pairs(keep.read) do fakeRead[k] = v or nil end
+	api.cmd.makeVehicleSellCmd, api.cmd.sendCommand, fakeNearDepots = keep.cmd, keep.send, keep.near
+	fakeModelInfo, fakeModelFiles, fakeModelIds, fakeTramVehicles = keep.info, keep.files, keep.ids, keep.tram
+	add._reset(); dlg._reset(); terminal.reset(); bridge.reset()
+	reset()
+	if not ok then error(err, 0) end
+end
+local function keysOf(m, kind)
+	local out = {}
+	for i, row in ipairs(m.consists[kind].list) do out[i] = row.key end
+	return table.concat(out, "/")
+end
+local function ids(list, field)
+	local out = {}
+	for i, x in ipairs(list) do out[i] = tostring(field and x[field] or x) end
+	return table.concat(out, ",")
+end
+
+------------------------------------------------------------------------
+-- got
+------------------------------------------------------------------------
+test("spec 11.85 got: one car, two cars, a multiple unit with its groups and turned car: remembered, chosen, one sale a vehicle, bought again as it was", function()
+	store(function(W)
+		local m = W.show(assert(model.open(42)))
+		eq(m.consists.tram.chosen, "88"); eq(m.consists.tram.why, "quietest")
+		local p = W.open(m, "bus")
+		p.buyCallback({ { W.bought(901, "bus", { 30 }), {} } })
+		eq(ids(W.sold), "901"); eq(m.consists.bus.chosen, "30"); eq(m.consists.bus.why, "added")
+		eq(keysOf(m, "bus"), "30/77")
+		p = W.open(m, "tram")
+		p.buyCallback({ { W.bought(902, "tram", { 50, 51 }), {} } })
+		eq(ids(W.sold), "901,902"); eq(m.consists.tram.chosen, "50,51")
+		p = W.open(m, "tram")
+		p.buyCallback({ { W.bought(903, "tram", { 50, 51, 50 }, { reversed = { false, false, true }, groups = { 3 }, mu = { "a.mu" } }), {} } })
+		eq(ids(W.sold), "901,902,903"); eq(m.consists.tram.chosen, "50,51,50")
+		eq(keysOf(m, "tram"), "50,51,50/50,51/88")
+		local row = model.chosen(m, "tram")
+		eq(row.added, true); eq(row.count, 0); eq(row.price, 2300); eq(row.capacity, 70)
+		local parts = require(P .. "consist.lua").buyParts(row, 9)
+		eq(#parts.parts, 3); eq(parts.parts[3].reversed, true); eq(parts.parts[1].reversed, false)
+		eq(#parts.groups, 1); eq(parts.groups[1], 3); eq(parts.mu[1], "a.mu")
+		-- the bus list is as it was
+		eq(m.consists.bus.chosen, "30")
+		-- the record: one a vehicle, with what it was sold for
+		local e = W.entries()
+		eq(#e, 3)
+		eq(e[1].level, "info"); eq(e[1].data.kind, "tram"); eq(table.concat(e[1].data.models, ","), "50,51,50")
+		eq(e[1].data.value, 1903); eq(e[1].data.sold, true); eq(e[1].data.listed, true); eq(e[1].data.why, nil)
+		eq(m.dialog, nil, "nothing to tell"); eq(#W.logs, 0)
+		truthy(W.drawn >= 3); eq(W.readGone, nil, "read after its sale")
+	end)
+end)
+
+test("spec 11.85 got: several in one cart, in one callback or one each: all remembered, all sold, the last chosen, and all come though the store is closed at the first", function()
+	for _, each in ipairs({ false, true }) do
+		store(function(W)
+			local m = W.show(assert(model.open(42)))
+			local p = W.open(m, "bus")
+			local a, b = { W.bought(901, "bus", { 30 }), {} }, { W.bought(902, "bus", { 31, 31 }), {} }
+			if each then p.buyCallback({ a }); p.buyCallback({ b }) else p.buyCallback({ a, b }) end
+			eq(ids(W.sold), "901,902"); eq(keysOf(m, "bus"), "31,31/30/77"); eq(m.consists.bus.chosen, "31,31")
+			eq(add.state().open, false)
+		end)
+	end
+end)
+
+test("spec 11.85 got: not for passengers, off the road, of the other kind: not remembered, sold, told", function()
+	for _, x in ipairs({ { "bus", "bus", { 60 } }, { "tram", "tram", { 62 } }, { "bus", "tram", { 50 } }, { "tram", "bus", { 30 } },
+		{ "bus", "other", { 30 } } }) do
+		store(function(W)
+			local m = W.show(assert(model.open(42)))
+			local p = W.open(m, x[1])
+			p.buyCallback({ { W.bought(901, x[2], x[3]), {} } })
+			eq(ids(W.sold), "901"); eq(#m.consists.bus.list, 1); eq(#m.consists.tram.list, 1)
+			eq(m.consists[x[1]].why, "quietest"); eq(#cstore.load().list, 0)
+			eq(m.dialog.text, "BHP_CONSIST_ADD_WRONG"); eq(m.messageKind, "fail")
+			eq(W.entries()[1].data.listed, false); truthy(W.entries()[1].data.why)
+			eq(#add.state().sold, 1)
+		end)
+	end
+end)
+
+test("spec 11.85 got: a model, the kind or the vehicle that cannot be read: kept, not sold, told, one warn with its id", function()
+	for _, how in ipairs({ "model", "partly", "kind", "vehicle", "file" }) do
+		store(function(W)
+			local m = W.show(assert(model.open(42)))
+			local p = W.open(m, "bus")
+			local v = 901
+			if how == "model" then W.bought(v, "bus", { 61 })
+			elseif how == "partly" then W.bought(v, "bus", { 30, 61 })
+			elseif how == "kind" then W.bought(v, "nil", { 30 }, { kind = "nil" })
+			elseif how == "file" then W.bought(v, "bus", { 30 }); fakeModelFiles[30] = "bad\nname" end
+			p.buyCallback({ { v, {} } })
+			eq(#W.sold, 0, how); eq(keysOf(m, "bus"), "77"); eq(m.dialog.text, "BHP_CONSIST_ADD_UNREAD")
+			local warns = 0
+			for _, l in ipairs(W.logs) do if l.level == "warn" and l.data.vehicle == v then warns = warns + 1 end end
+			eq(warns, 1, how)
+			eq(add.state().kept[1].vehicle, v); eq(add.state().kept[1].why, "unread")
+		end)
+	end
+end)
+
+test("spec 11.85 got: the sale refused: remembered and chosen, the vehicle left in its depot, told; an answer that comes later too", function()
+	store(function(W)
+		local m = W.show(assert(model.open(42)))
+		local p = W.open(m, "bus")
+		W.refuse, W.hold = true, true
+		p.buyCallback({ { W.bought(901, "bus", { 30 }), {} } })
+		eq(m.consists.bus.chosen, "30"); eq(m.dialog, nil, "not known yet")
+		W.held()
+		eq(ids(W.sold), "901", "not tried twice"); eq(m.dialog.text, "BHP_CONSIST_ADD_UNSOLD")
+		eq(add.state().kept[1].why, "refused"); eq(#add.state().sold, 0); eq(#add.state().got, 1)
+	end)
+end)
+
+test("spec 11.85 got: an error while it is remembered, listed or read: the guarded sale all the same (not for one not read), the next one too, told, one warn", function()
+	for _, how in ipairs({ "remember", "list", "classify", "guarded", "planner" }) do
+		store(function(W)
+			local m = W.show(assert(model.open(42)))
+			local p = W.open(m, "bus")
+			local keepAdd, keepList, keepInfo = cstore.add, model.consistsAdded, fakeRead.modelInfo
+			if how == "remember" or how == "guarded" then cstore.add = function() error("no store") end
+			elseif how == "list" then model.consistsAdded = function() error("no list") end
+			elseif how == "planner" then
+				local real, n = add.env.planner, 0
+				add.env.planner = function() n = n + 1; if n == 1 then error("no planner") end return real() end
+			else fakeRead.modelInfo = function(id) if id == 30 then error("no info") end return keepInfo(id) end end
+			local ok, err = pcall(p.buyCallback, { { W.bought(901, "bus", { 30 }, how == "guarded" and { line = 3 } or nil), {} },
+				{ W.bought(902, "bus", { 31 }), {} } })
+			cstore.add, model.consistsAdded, fakeRead.modelInfo = keepAdd, keepList, keepInfo
+			truthy(ok, err)
+			eq(ids(W.sold), (how == "classify" or how == "guarded") and "902" or "901,902", how)
+			local text = m.dialog and m.dialog.text or ""
+			if how == "classify" then eq(text, "BHP_CONSIST_ADD_UNREAD")
+			elseif how == "guarded" then eq(text, "BHP_CONSIST_ADD_FAILED\nBHP_CONSIST_ADD_UNSOLD")
+			else eq(text, "BHP_CONSIST_ADD_FAILED", how) end
+			local seen = {}
+			for _, l in ipairs(W.logs) do seen[l.key] = l.level end
+			eq(seen[how == "classify" and "consistadd:unread" or "consistadd:error"], "warn", how)
+			eq(add.state().open, false, "closed all the same")
+		end)
+	end
+end)
+
+test("spec 11.85 got: seats that do not read are not none: the real modelInfo has no capacity then, and has it once they read", function()
+	local real = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
+	local mr, ct = api.res.modelRep, api.res.cargoTypeRep
+	local keep = { mr.get, ct.forEachCargoType, ct.getPassengerCargoTypeId }
+	local rooms = {}
+	local function lc(cap, types) return { cargoEntry = { capacity = cap, cargoTypeSet = types and { types = types } } } end
+	mr.get = function(id) return { metadata = { transportVehicle = { carrier = "ROAD", compartments = rooms[id] } } } end
+	ct.getPassengerCargoTypeId = function() return 0 end
+	ct.forEachCargoType = function(set, f) for _, id in ipairs(set.types) do f(id) end end
+	local ok, err = pcall(function()
+		rooms[901] = { { loadConfigs = { lc(9, { 5 }) } } }
+		eq(real.modelInfo(901).capacity, 0, "a truck")
+		rooms[902] = { { loadConfigs = { lc(9, nil) } } }
+		eq(real.modelInfo(902).capacity, nil, "no cargo types")
+		rooms[903] = 5
+		eq(real.modelInfo(903).capacity, nil, "no compartments to walk"); eq(real.modelCapacity(903), 0)
+		rooms[904] = { { loadConfigs = { lc(9, { 0 }) } } }
+		ct.forEachCargoType = function() error("no") end
+		eq(real.modelInfo(904).capacity, nil, "the types raise")
+		ct.forEachCargoType = function(set, f) for _, id in ipairs(set.types) do f(id) end end
+		eq(real.modelInfo(904).capacity, 9, "asked again")
+	end)
+	mr.get, ct.forEachCargoType, ct.getPassengerCargoTypeId = keep[1], keep[2], keep[3]
+	truthy(ok, err)
+end)
+
+------------------------------------------------------------------------
+-- guard
+------------------------------------------------------------------------
+test("spec 11.85 guard: on a line, out of the depot, bought long ago (one part is enough), another company's, not readable: no sale, by the store and by consistgot", function()
+	local bad = { line = { line = 5 }, lineUnread = { line = "nil" }, out = { inDepot = false }, stateUnread = { inDepot = "nil" },
+		old = { oldest = NOW - DAY - 1 }, noTime = { oldest = "nil" }, future = { purchase = NOW + DAY + 1 },
+		other = { player = 2 }, nobody = { player = "nil" } }
+	for name, over in pairs(bad) do
+		for _, by in ipairs({ "store", "consistgot" }) do
+			store(function(W)
+				local m = W.show(assert(model.open(42)))
+				W.bought(901, "bus", { 30 }, over)
+				if by == "store" then W.open(m, "bus").buyCallback({ { 901, {} } })
+				else
+					bridge.setPlanner({ token = 1, m = m, refresh = function() end, town = 42, gameCtx = W.gc })
+					truthy(not bridge.run({ seq = 1, op = "consistgot", args = { vehicle = 901 } }).error)
+				end
+				eq(#W.sold, 0, name .. " " .. by)
+				eq(#add.state().kept, 1, name); eq(add.state().kept[1].vehicle, 901)
+				truthy(add.state().kept[1].why ~= nil, name)
+				eq(m.dialog.text, "BHP_CONSIST_ADD_UNSOLD", name)
+				eq(#W.logs, 1, "one warn: " .. name); eq(W.logs[1].level, "warn")
+			end)
+		end
+	end
+end)
+
+test("spec 11.85 guard: the game's time, the player or the day not read: no sale; with the calendar stopped the day is a usual year's; exactly a day is sold", function()
+	for _, how in ipairs({ "time", "day", "player", "stopped", "edge" }) do
+		store(function(W)
+			local m = W.show(assert(model.open(42)))
+			local keepP, keepY = fakeRead.player, add.env.usualDay
+			W.bought(901, "bus", { 30 }, { oldest = NOW - DAY })
+			if how == "time" then W.now = nil elseif how == "day" then W.day = nil elseif how == "stopped" then W.day = 0 end
+			add.env.usualDay = function() return DAY end
+			local p = W.open(m, "bus")
+			if how == "player" then fakeRead.player = function() error("no player") end end
+			local ok, err = pcall(p.buyCallback, { { 901, {} } })
+			fakeRead.player, add.env.usualDay = keepP, keepY
+			truthy(ok, err)
+			eq(#W.sold, (how == "stopped" or how == "edge") and 1 or 0, how)
+		end)
+	end
+end)
+
+test("spec 11.85 guard: the game's sale command is made for a store's vehicle in one place, called from one place", function()
+	local f = assert(io.open(root .. "/content/gui/bus_hub_planner/consistadd.lua")); local s = f:read("*a"); f:close()
+	local code = s:gsub("%-%-[^\n]*", "")
+	local function count(pat) local n = 0; for _ in code:gmatch(pat) do n = n + 1 end return n end
+	eq(count("sellVehicle"), 1); eq(count("sellBought%("), 2, "its definition and one call"); eq(count("receive%("), 3, "its definition, the store's and the test's")
+	eq(add.sellBought, nil); eq(add.receive, nil)
+end)
+
+------------------------------------------------------------------------
+-- window
+------------------------------------------------------------------------
+test("spec 11.85 window: the open store is closed first, base's is asked for some steps later, with the depot's own modes of the kind", function()
+	store(function(W)
+		local m = W.show(assert(model.open(42)))
+		truthy(controls.openConsistStore(m, "tram", W.gc))
+		eq(table.concat(W.log, ","), "close"); eq(add.state().phase, "waiting"); eq(add.state().open, false)
+		eq(add.step(), false); eq(#W.fired, 0)
+		eq(add.step(), true); add.fire(); add.fire()
+		eq(add.step(), false)
+		eq(table.concat(W.log, ","), "close,fire"); eq(add.state().open, true)
+		eq(add.state().kind, "tram"); eq(add.state().depot, 601); eq(W.fired[1].depot, 601)
+		eq(W.fired[1].getFirstStopToSendTo, nil)
+	end)
+end)
+
+test("spec 11.85 window: the store's param: carrier and modes of the kind alone, only those the depot has", function()
+	local keepE, keepC, keepN = api.type.enum, fakeRead.comp, fakeRead.name
+	api.type.enum = { Carrier = { ROAD = 1, TRAM = 2 }, TransportMode = { BUS = 11, TRUCK = 12, TRAM = 13, ELECTRIC_TRAM = 14,
+		TRAM_TRACK = 15, ELECTRIC_TRAM_TRACK = 16 } }
+	fakeRead.name = function() return "D %1" end
+	local ok, err = pcall(function()
+		fakeRead.comp = function() return { transportModes = { [11] = true, [12] = true, [13] = false }, filterTags = { "x" } } end
+		local p = build.consistStoreParam("bus", 600)
+		eq(p.depot, 600); eq(p.carrier, 1); eq(p.transportModes[11], true); eq(p.transportModes[12], nil, "no trucks")
+		eq(p.filterTags[1], "x"); truthy(p.title:find("D %1", 1, true)); eq(p.openedFromEOW, true)
+		fakeRead.comp = function() return { transportModes = { [13] = true, [14] = true } } end
+		p = build.consistStoreParam("tram", 601)
+		eq(p.carrier, 2); eq(p.transportModes[13], true); eq(p.transportModes[14], true); eq(p.transportModes[15], nil)
+		eq(#p.filterTags, 0)
+	end)
+	api.type.enum, fakeRead.comp, fakeRead.name = keepE, keepC, keepN
+	truthy(ok, err)
+end)
+
+test("spec 11.85 window: the depot gone while it waits: no store; base's store not closed or not opened: failed, a warn, no error out", function()
+	store(function(W)
+		local m = W.show(assert(model.open(42)))
+		truthy(controls.openConsistStore(m, "bus", W.gc))
+		W.noDepot = 600
+		W.steps()
+		eq(#W.fired, 0); eq(add.state().phase, "dropped"); eq(add.state().why, "nodepot")
+		W.noDepot = nil
+		add.env.fire = function() error("no store") end
+		truthy(controls.openConsistStore(m, "bus", W.gc))
+		W.steps()
+		eq(add.state().phase, "failed")
+		add.env.clear = function() error("no windows") end
+		eq(controls.openConsistStore(m, "bus", W.gc), false)
+		eq(add.step(), false)
+	end)
+end)
+
+test("spec 11.85 window: the first onClose of my store closes it, once; a second one, an old store's, one after I closed it: nothing is closed", function()
+	store(function(W)
+		local m = W.show(assert(model.open(42)))
+		local p = W.open(m, "bus")
+		eq(W.closed, 1)
+		p.onClose(); eq(W.closed, 2); eq(add.state().open, false)
+		p.onClose(); eq(W.closed, 2)
+		local q = W.open(m, "bus")
+		eq(W.closed, 3)
+		p.onClose(); eq(W.closed, 3, "the old store's"); eq(add.state().open, true)
+		add.close("test"); eq(W.closed, 4)
+		q.onClose(); eq(W.closed, 4)
+		add.close("test"); eq(W.closed, 4, "none of mine is open")
+		-- (the engine calls onClose from the closing itself)
+		W.echo = true
+		W.open(m, "tram"); local n = W.closed
+		add.close("test"); eq(W.closed, n + 1)
+		-- one open, "+" again: closed before the next, its late onClose no more
+		p = W.open(m, "bus"); n = W.closed
+		q = W.open(m, "bus"); eq(W.closed, n + 1); eq(add.state().open, true)
+		p.onClose(); eq(W.closed, n + 1)
+		-- a close that fails can be pressed again
+		local keepClose = add.env.close
+		add.env.close = function() error("no") end
+		q.onClose(); eq(add.state().open, true)
+		add.env.close = keepClose; W.echo = nil
+		q.onClose(); eq(W.closed, n + 2)
+	end)
+end)
+
+test("spec 11.85 window: a vehicle received closes my store, not the one opened since; a store not open is not closed", function()
+	store(function(W)
+		local m = W.show(assert(model.open(42)))
+		local p = W.open(m, "bus")
+		p.buyCallback({ { W.bought(901, "bus", { 30 }), {} } })
+		eq(W.closed, 2); eq(add.state().open, false)
+		p.buyCallback({ { W.bought(902, "bus", { 31 }), {} } })
+		eq(W.closed, 2); eq(ids(W.sold), "901,902")
+		W.open(m, "tram"); local n = W.closed
+		p.buyCallback({ { W.bought(903, "bus", { 31, 31 }), {} } })
+		eq(W.closed, n); eq(add.state().open, true); eq(ids(W.sold), "901,902,903")
+		-- junk is no vehicle
+		p.buyCallback(nil); p.buyCallback({ {}, { -1 }, "x" })
+		eq(ids(W.sold), "901,902,903")
+	end)
+end)
+
+-- the planner's own window over the store: w.ui, w.screen, w.tick()
+local function planner(W, fn)
+	withMounted(function()
+		local ui = require(P .. "ui.lua").get()
+		local wapi = { removeAllWindows = function() end, addSingletonWindow = function() end,
+			moveSingletonWindowToFront = function() end, addWindow = function() end, removeWindow = function() end }
+		local w = { ui = ui, gc = { windowContainer = { get = function() return { getApi = function() return wapi end } end } } }
+		ui.open(w.gc, 42)
+		function w.m() return ui.current().opened.m end
+		w.m().tab = "lines"
+		function w.draw()
+			w.screen = react.render(ui.Planner{ town = 42, opened = ui.current().opened, gameCtx = w.gc })
+			w.hooks = (recipes(w.screen, "BhpPlanner")[1] or w.screen).hooks
+		end
+		function w.step(n) for _ = 1, n or 1 do for _, f in ipairs(w.hooks.onstep) do f() end runJoins() end end
+		function w.tick() joins = {}; w.hooks.steps[1](); runJoins(); w.draw() end
+		function w.plus(kind)
+			local b = find(w.screen, function(n) return n.widget == "Button" and n.params and n.params.onClick ~= nil
+				and n.params.onClick == w.m().pressDrawn["consistadd:" .. kind] end)[1]
+			return assert(b, "no + of " .. kind).params
+		end
+		w.draw()
+		local ok, err = pcall(fn, w)
+		pcall(ui.close)
+		if not ok then error(err, 0) end
+	end)
+end
+
+test("spec 11.85 window: pressed on the planner: it opens at its steps; closing the planner and another open close my store or its wait", function()
+	store(function(W)
+		planner(W, function(w)
+			w.plus("bus").onClick(); runJoins()
+			eq(#W.fired, 0)
+			w.step(3)
+			eq(#W.fired, 1); eq(add.state().open, true)
+			local n = W.closed
+			w.ui.open(w.gc, 42)
+			eq(W.closed, n + 1); eq(add.state().open, false)
+			w.m().tab = "lines"; w.draw()
+			w.plus("tram").onClick(); w.step(3); n = W.closed
+			w.ui.close()
+			eq(W.closed, n + 1); eq(add.state().open, false)
+			-- a wait goes with the window too
+			w.ui.open(w.gc, 42); w.m().tab = "lines"; w.draw()
+			w.plus("tram").onClick(); local f = #W.fired
+			w.ui.close()
+			w.step(3); eq(#W.fired, f); eq(add.state().phase, "dropped")
+		end)
+	end)
+end)
+
+test("spec 11.85 window: a callback after the lines were read again reaches the new model; after the planner is closed it is kept for the next open; both sell", function()
+	store(function(W)
+		planner(W, function(w)
+			w.plus("bus").onClick(); w.step(3)
+			local p, old = W.fired[1], w.m()
+			w.ui.current().opened.m = assert(model.reread(old))
+			eq(add.state().open, true, "the reading waits for no store")
+			p.buyCallback({ { W.bought(901, "bus", { 30 }), {} } })
+			eq(w.m().consists.bus.chosen, "30"); eq(old.consists.bus.chosen, "77")
+			w.ui.close()
+			p.buyCallback({ { W.bought(902, "bus", { 31 }), {} } })
+			eq(ids(W.sold), "901,902"); eq(w.ui.current(), nil)
+			w.ui.open(w.gc, 42)
+			eq(keysOf(w.m(), "bus"), "31/30/77"); eq(w.m().consists.bus.chosen, "31")
+		end)
+	end)
+end)
+
+test("spec 11.85 window: while a build runs or a far depot is asked about: listed and sold, the choice as it was, the build's progress still shown", function()
+	for _, how in ipairs({ "busy", "far" }) do
+		store(function(W)
+			local m = W.show(assert(model.open(42)))
+			local p = W.open(m, "bus")
+			if how == "busy" then
+				m.busy = true
+				model.say(m, "running", "lines", "progress")
+			else m.farAsk = { items = {} } end
+			p.buyCallback({ { W.bought(901, "bus", { 30 }), {} }, { W.bought(902, "bus", { 60 }), {} } })
+			eq(ids(W.sold), "901,902"); eq(keysOf(m, "bus"), "30/77"); eq(m.consists.bus.chosen, "77", how)
+			eq(m.dialog.text, "BHP_CONSIST_ADD_WRONG")
+			if how == "busy" then eq(m.progress.text, "running"); eq(m.message, "running") end
+			m.busy, m.farAsk = false, nil
+		end)
+	end
+end)
+
+-- Base's window container and its three stores as vehicle_store_window.tl and
+-- main/builtin.lua have them (40444, 40464): a window is known by its recipe
+-- and key; the changes of a frame are drawn at its end, and a window whose key
+-- is gone then has its onClose called (one put back under its key in the same
+-- frame has not). The stores to replace and to modify close every store in
+-- their onClose. C.open: the title of the store drawn, nil: none.
+-- C.content: whose content it shows: a window taken off and put back under its
+-- key within a frame keeps what it had (BHP-141: a buyer's cart under "Replace
+-- Vehicles"). The stores are asked for by events, heard by base and by the
+-- planner in either order (C.mineFirst); C.replaced: the params of the
+-- replaceVehicles base heard.
+local function container(W, fn)
+	local STORE = {}
+	local C = { list = {}, drawn = {}, replaced = {} }
+	local wapi = {}
+	local function take(recipe, key)
+		local out = {}
+		for _, w in ipairs(C.list) do if w.recipe ~= recipe or (key ~= nil and w.key ~= key) then out[#out + 1] = w end end
+		C.list = out
+	end
+	function wapi.removeAllWindows(recipe) assert(recipe == STORE); take(recipe, nil) end
+	function wapi.removeWindow(recipe, key) assert(recipe == STORE and key ~= nil); take(recipe, key) end
+	local function put(key, title, onClose)
+		wapi.removeAllWindows(STORE)
+		C.list[#C.list + 1] = { recipe = STORE, key = key, title = title, onClose = onClose, content = title }
+	end
+	local function base(name, param)
+		local function closing()
+			wapi.removeAllWindows(STORE)
+			if param.onClose then param.onClose() end
+		end
+		if name == "buyVehicles" then return put("replaceVehicle", param.title or "mine", param.onClose) end
+		if name == "modifyVehicles" then return put("modifyVehicle", "modify", closing) end
+		eq(name, "replaceVehicles")
+		C.replaced[#C.replaced + 1] = param
+		put("replaceVehicle", param.title or "replace", closing)
+	end
+	function C.event(name, param)
+		if C.mineFirst then add.heard(name, param); base(name, param)
+		else base(name, param); add.heard(name, param) end
+	end
+	function C.replace(title)
+		local param = { title = title }
+		C.event("replaceVehicles", param)
+		return param
+	end
+	function C.modify() C.event("modifyVehicles", {}) end
+	-- the player's or another mod's own store to buy
+	function C.buy() C.event("buyVehicles", { title = "other", onClose = function() end }) end
+	-- n steps of the planner, each with its frame
+	function C.steps(n) for _ = 1, n do W.steps(1); C.frame() end end
+	function C.frame()
+		for _ = 1, 5 do
+			local there, was = {}, C.drawn
+			for _, w in ipairs(C.list) do
+				there[w.key] = true
+				for _, d in ipairs(was) do if d.key == w.key then w.content = d.content end end
+			end
+			C.drawn = C.list
+			for _, w in ipairs(was) do if not there[w.key] then w.onClose() end end
+		end
+		C.open = C.drawn[1] and C.drawn[1].title
+		C.content = C.drawn[1] and C.drawn[1].content
+	end
+	W.gc = { windowContainer = { get = function() return { getApi = function() return wapi end } end } }
+	add.env.fire = function(name, param)
+		if name == "buyVehicles" then W.fired[#W.fired + 1] = param end
+		C.event(name, param)
+	end
+	add.env.close, add.env.clear = realClose, realClear
+	local keepUg = ug_require
+	ug_require = function(path)
+		if path == "::/gui/line_vehicle_mgmt/vehicle_store_window.tl" then return { VehicleStoreWindow = STORE } end
+		return keepUg(path)
+	end
+	function C.plus(m)
+		eq(controls.openConsistStore(m, "bus", W.gc), true); C.frame()
+		W.steps(1); C.frame(); W.steps(1); C.frame()
+	end
+	local ok, err = pcall(fn, C)
+	ug_require = keepUg
+	if not ok then error(err, 0) end
+end
+
+test("spec 11.85 window: base's modify store opened while mine is open: mine goes, its late onClose leaves the other; so does the planner closed then", function()
+	store(function(W) container(W, function(C)
+		local m = W.show(assert(model.open(42)))
+		C.plus(m)
+		eq(C.open, "mine"); eq(add.state().open, true)
+		C.modify(); C.frame()
+		eq(C.open, "modify"); eq(add.state().open, false)
+		add.close("planner"); C.frame()
+		eq(C.open, "modify")
+		-- a late purchase of mine closes nothing either
+		W.fired[1].buyCallback({ { W.bought(901, "bus", { 30 }), {} } }); C.frame()
+		eq(C.open, "modify"); eq(ids(W.sold), "901")
+	end) end)
+end)
+
+test("spec 11.85 window: the + with base's replace or modify store open: only mine is left, and is known as open; its x, a purchase and the planner's close take it off", function()
+	for _, other in ipairs({ "replace", "modify" }) do
+		for _, how in ipairs({ "x", "bought", "planner" }) do
+			store(function(W) container(W, function(C)
+				local m = W.show(assert(model.open(42)))
+				C[other](); C.frame(); eq(C.open, other)
+				C.plus(m)
+				eq(C.open, "mine", other); eq(#C.list, 1); eq(add.state().open, true, other)
+				if how == "x" then W.fired[1].onClose()
+				elseif how == "bought" then W.fired[1].buyCallback({ { W.bought(901, "bus", { 30 }), {} } })
+				else add.close("planner") end
+				C.frame()
+				eq(C.open, nil, how); eq(add.state().open, false, how)
+			end) end)
+		end
+	end
+end)
+
+test("spec 11.85 window: the store not closed (the +, the planner, a purchase): its record stays, its x closes it, once", function()
+	for _, how in ipairs({ "plus", "planner", "bought" }) do
+		store(function(W)
+			local m = W.show(assert(model.open(42)))
+			local p = W.open(m, "bus")
+			local keepClose, n = add.env.close, W.closed
+			add.env.close = function() p.onClose(); error("no") end
+			add.env.clear = add.env.close
+			if how == "plus" then eq(controls.openConsistStore(m, "tram", W.gc), false)
+			elseif how == "planner" then add.close("planner")
+			else p.buyCallback({ { W.bought(901, "bus", { 30 }), {} } }) end
+			eq(add.state().open, true, how); eq(add.state().kind, "bus")
+			add.env.close, add.env.clear = keepClose, keepClose
+			W.echo = true
+			p.onClose(); eq(W.closed, n + 1, how); eq(add.state().open, false)
+			p.onClose(); eq(W.closed, n + 1)
+		end)
+	end
+end)
+
+-- both orders of the two that hear the event; then nothing was sold
+local function taken(fn)
+	for _, first in ipairs({ true, false }) do
+		store(function(W) container(W, function(C)
+			C.mineFirst = first
+			local m = W.show(assert(model.open(42)))
+			C.plus(m)
+			eq(C.open, "mine"); eq(C.content, "mine")
+			fn(W, C, m)
+			eq(C.sells or 0, #W.sold, "sold")
+			eq(#W.logs, 0)
+		end) end)
+	end
+end
+
+test("BHP-141: base's replace store opened over mine: all taken off, then asked for again once with its own param: its content is its own; my own asking is not heard as another", function()
+	taken(function(W, C)
+		local param = C.replace(); C.frame()
+		eq(C.open, "replace"); eq(C.content, "mine", "the stand-in keeps the content as the game does")
+		eq(add.state().replay.phase, "waiting")
+		C.steps(1)
+		eq(C.open, nil); eq(add.state().phase, "closed"); eq(add.state().why, "replaced"); eq(add.state().open, false)
+		C.steps(add.WAIT_STEPS - 1); eq(#C.replaced, 1, "too early")
+		C.steps(1)
+		eq(C.open, "replace"); eq(C.content, "replace"); eq(#C.replaced, 2); eq(C.replaced[2], param, "the same param")
+		eq(add.state().replay.phase, "sent"); eq(add.state().replay.sent, 1)
+		C.steps(8)
+		eq(#C.replaced, 2, "once"); eq(C.open, "replace"); eq(#W.fired, 1)
+		-- it is not mine: closing the planner leaves it
+		add.close("planner"); C.frame(); eq(C.open, "replace")
+		local seen = {}
+		for _, e in ipairs(trace.read({ kind = "consist.store" }).entries) do
+			table.insert(seen, 1, e.data.replay and "replay " .. e.data.replay or e.data.phase)
+		end
+		eq(table.concat(seen, ","), "open,replay waiting,closed,replay sent")
+	end)
+end)
+
+test("BHP-141: the replace store while none of mine is open or waits: not asked for again", function()
+	for _, before in ipairs({ "never", "closed" }) do
+		store(function(W) container(W, function(C)
+			local m = W.show(assert(model.open(42)))
+			if before == "closed" then C.plus(m); W.fired[1].onClose(); C.frame() end
+			C.replace(); C.frame(); C.steps(6)
+			eq(#C.replaced, 1, before); eq(C.open, "replace"); eq(C.content, "replace"); eq(add.state().replay, nil)
+		end) end)
+	end
+end)
+
+test("BHP-141: while the replace store is to be asked for again, another one: that one is, once, from the taking off on", function()
+	for at = 0, add.WAIT_STEPS do
+		taken(function(W, C)
+			C.replace("first"); C.frame(); C.steps(at)
+			local second = C.replace("second"); C.frame()
+			C.steps(8)
+			eq(#C.replaced, 3, "after " .. at); eq(C.replaced[3], second)
+			eq(C.open, "second"); eq(C.content, "second"); eq(add.state().open, false)
+		end)
+	end
+end)
+
+test("BHP-141: while the replace store is to be asked for again: modify, another purchase, the +, the planner closed: it is not", function()
+	for at = 0, add.WAIT_STEPS do
+		for _, how in ipairs({ "modifyVehicles", "buyVehicles", "plus", "planner" }) do
+			taken(function(W, C, m)
+				C.replace(); C.frame(); C.steps(at)
+				if how == "modifyVehicles" then C.modify()
+				elseif how == "buyVehicles" then C.buy()
+				elseif how == "plus" then eq(controls.openConsistStore(m, "bus", W.gc), true)
+				else add.close("planner") end
+				eq(add.state().replay.phase, "dropped"); eq(add.state().replay.why, how)
+				C.frame(); C.steps(8)
+				eq(#C.replaced, 1, how .. " after " .. at); eq(add.state().replay.sent, 0)
+				eq(add.state().open, how == "plus", how)
+				if how == "modifyVehicles" and at > 0 then eq(C.open, "modify")
+				elseif how == "buyVehicles" then eq(C.open, "other")
+				elseif how == "plus" then eq(C.open, "mine"); eq(C.content, "mine")
+				elseif how == "planner" then eq(C.open, nil) end
+				-- the other's store is not taken for mine
+				local open = C.open
+				if how ~= "plus" then add.close("planner"); C.frame(); eq(C.open, open, how) end
+			end)
+		end
+	end
+end)
+
+test("BHP-141: a second replace store over the one waited for, then the planner closed: the mixed one does not stay", function()
+	taken(function(W, C)
+		C.replace("first"); C.frame(); C.steps(1)
+		C.replace("second"); C.frame()
+		add.close("planner"); C.frame(); C.steps(6)
+		eq(C.open, nil); eq(#C.replaced, 2)
+	end)
+end)
+
+test("BHP-141: a vehicle of my store that comes late, while the replace store is waited for and after: it alone is remembered and sold, the replace store opens", function()
+	for at = 0, add.WAIT_STEPS + 2 do
+		taken(function(W, C, m)
+			C.replace(); C.frame(); C.steps(at)
+			W.fired[1].buyCallback({ { W.bought(901, "bus", { 30 }), {} } }); C.sells = 1
+			C.frame(); C.steps(8)
+			eq(ids(W.sold), "901"); eq(m.consists.bus.chosen, "30")
+			eq(#C.replaced, 2, "after " .. at); eq(C.open, "replace"); eq(C.content, "replace")
+		end)
+	end
+end)
+
+test("BHP-141: replace, modify or another purchase while my store waits for its steps: it is not opened, theirs stays, nothing is asked for again", function()
+	for _, x in ipairs({ { "replace", "replaceVehicles", "replace" }, { "modify", "modifyVehicles", "modify" },
+		{ "buy", "buyVehicles", "other" } }) do
+		for _, first in ipairs({ true, false }) do
+			store(function(W) container(W, function(C)
+				C.mineFirst = first
+				local m = W.show(assert(model.open(42)))
+				eq(controls.openConsistStore(m, "bus", W.gc), true); C.frame(); C.steps(1)
+				C[x[1]](); C.frame(); C.steps(8)
+				eq(#W.fired, 0, x[1]); eq(C.open, x[3]); eq(C.content, x[3])
+				eq(add.state().phase, "dropped"); eq(add.state().why, x[2]); eq(add.state().replay, nil)
+				eq(#C.replaced, x[1] == "replace" and 1 or 0); eq(#W.sold, 0)
+			end) end)
+		end
+	end
+end)
+
+test("BHP-141: the stores not taken off, or the event not sent: given up, said in the state, no error out, no endless try", function()
+	for _, how in ipairs({ "clear", "fire" }) do
+		store(function(W) container(W, function(C)
+			local m = W.show(assert(model.open(42)))
+			C.plus(m); C.replace(); C.frame()
+			if how == "clear" then add.env.clear = function() error("no") end
+			else add.env.fire = function() error("no") end end
+			C.steps(8)
+			eq(#C.replaced, 1); eq(add.state().replay.phase, "failed", how); eq(add.state().replay.sent, 0); eq(#W.sold, 0)
+		end) end)
+	end
+end)
+
+test("BHP-141: the planner hears the three events on every draw, also one without a model; an error in it does not come out", function()
+	store(function(W)
+		planner(W, function(w)
+			w.plus("bus").onClick(); w.step(3)
+			local p = {}
+			w.hooks.events.replaceVehicles("replaceVehicles", p)
+			truthy(w.hooks.events.modifyVehicles); truthy(w.hooks.events.buyVehicles)
+			local names, real = {}, add.env.fire
+			add.env.fire = function(name, param) names[#names + 1] = name; eq(param, p) end
+			w.step(6)
+			eq(table.concat(names, ","), "replaceVehicles"); eq(#W.sold, 0)
+			add.env.fire = real
+			local keep = add.heard
+			add.heard = function() error("broke") end
+			local ok = pcall(w.hooks.events.replaceVehicles, "replaceVehicles", p)
+			add.heard = keep
+			truthy(ok, "the error came out")
+			w.ui.current().opened.m = nil
+			w.draw()
+			truthy(w.hooks.events.replaceVehicles, "no model, no hearing")
+		end)
+	end)
+end)
+
+------------------------------------------------------------------------
+-- store
+------------------------------------------------------------------------
+local function entry(kind, files, o)
+	o = o or {}
+	return { kind = kind, files = files, reversed = o.reversed or {}, groups = o.groups, mu = o.mu }
+end
+
+test("spec 11.85 store: written and read the same; string keys and values only; the newest first; the same consist once", function()
+	store(function()
+		eq(cstore.KEY, "hummer_bus_hub_planner.consists")
+		cstore.add(entry("bus", { "m30.mdl" }))
+		cstore.add(entry("tram", { "m50.mdl", "m51.mdl", "m50.mdl" }, { reversed = { false, false, true }, groups = { 2, 1 }, mu = { "a.mu", "" } }))
+		local st = cstore.load()
+		eq(#st.list, 2); eq(st.read, true)
+		local e = st.list[1]
+		eq(e.kind, "tram"); eq(table.concat(e.files, "|"), "m50.mdl|m51.mdl|m50.mdl"); eq(e.reversed[3], true); eq(e.reversed[1], false)
+		eq(e.groups[1], 2); eq(e.groups[2], 1); eq(e.mu[1], "a.mu"); eq(e.mu[2], "")
+		eq(table.concat(e.models, ","), "50,51,50")
+		eq(st.list[2].groups, nil)
+		local function plain(t)
+			for k, v in pairs(t) do
+				eq(type(k), "string")
+				if type(v) == "table" then plain(v) else truthy(type(v) == "string" or type(v) == "number", type(v)) end
+			end
+		end
+		plain(saveData[cstore.KEY])
+		-- the same again: once, now the newest, with the sides of now
+		cstore.add(entry("bus", { "m30.mdl" }, { reversed = { true } }))
+		st = cstore.load()
+		eq(#st.list, 2); eq(st.list[1].kind, "bus"); eq(st.list[1].reversed[1], true)
+		-- the same models of the other kind are another
+		cstore.add(entry("tram", { "m30.mdl" })); eq(#cstore.load().list, 3)
+	end)
+end)
+
+test("spec 11.85 store: the models' numbers changed: the same consist by its files; a model the game has no more (-1): not listed, its row stays in the save", function()
+	store(function()
+		cstore.add(entry("bus", { "m30.mdl" })); cstore.add(entry("bus", { "gone.mdl", "m31.mdl" }))
+		fakeModelIds["m30.mdl"], fakeModelIds["gone.mdl"] = 1030, false
+		fakeModelInfo[1030] = { id = 1030, name = "Coach", capacity = 30 }
+		local m = assert(model.open(42))
+		eq(keysOf(m, "bus"), "1030/77")
+		cstore.add(entry("bus", { "m31.mdl" }))
+		eq(#cstore.load().list, 3)
+		fakeModelIds["gone.mdl"] = 31
+		m = assert(model.open(42))
+		eq(keysOf(m, "bus"), "31/31,31/1030/77")
+		-- one with a model that is there but tells nothing is not listed
+		fakeModelInfo[31] = { id = 31 }
+		eq(keysOf(assert(model.open(42)), "bus"), "1030/77")
+	end)
+end)
+
+test("spec 11.85 store: broken values and a key never written: no error, what reads is kept; what could not be read is not written over", function()
+	store(function(W)
+		for _, x in ipairs({ "junk", 5, { v = 9, list = {} }, { v = 1, list = "x" }, { v = 1, list = { ["1"] = 7, x = "bus\n0m30.mdl",
+			["2"] = "bus", ["3"] = "ship\n0a", ["4"] = "bus\n0m30.mdl\ng9", ["5"] = "" } } }) do
+			saveData[cstore.KEY] = x
+			local st = cstore.load()
+			eq(type(st.list), "table"); eq(#st.list, 0, tostring(x)); truthy(model.open(42))
+		end
+		saveData[cstore.KEY] = { v = 1, list = { ["1"] = 7, ["2"] = "bus\n0m30.mdl" } }
+		eq(#cstore.load().list, 1)
+		-- never written: an empty value of the game's, no warn
+		W.logs = {}
+		saveData[cstore.KEY] = setmetatable({}, { __index = function() return nil end })
+		eq(#cstore.load().list, 0); eq(#W.logs, 0)
+		saveData[cstore.KEY] = nil
+		eq(#cstore.load().list, 0); eq(#W.logs, 0)
+		-- not read: one warn, not written over; the consist is in this window's list all the same
+		local keepG, keepS, wrote = cstore.env.get, cstore.env.set, 0
+		cstore.env.get = function() return false, "no save" end
+		cstore.env.set = function() wrote = wrote + 1; return true end
+		local ok, err = pcall(function()
+			local m = W.show(assert(model.open(42)))
+			W.open(m, "bus").buyCallback({ { W.bought(901, "bus", { 30 }), {} } })
+			eq(wrote, 0); eq(m.consists.bus.chosen, "30"); eq(ids(W.sold), "901")
+		end)
+		cstore.env.get, cstore.env.set = keepG, keepS
+		truthy(ok, err)
+		-- a list of another version stays as it is
+		saveData[cstore.KEY] = { v = 9, list = { ["1"] = "x" } }
+		cstore.add(entry("bus", { "m30.mdl" })); eq(saveData[cstore.KEY].v, 9)
+	end)
+end)
+
+test("spec 11.85 store: the real read.modelId: -1 and an error are no model; modelFile the name", function()
+	local real = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
+	local mr = api.res.modelRep
+	local kf, kn = mr.find, mr.getName
+	mr.find = function(n) if n == "err" then error("no") end return n == "a.mdl" and 5 or -1 end
+	mr.getName = function(id) if id == 5 then return "a.mdl" end error("no") end
+	local ok, err = pcall(function()
+		eq(real.modelId("a.mdl"), 5); eq(real.modelId("b.mdl"), nil); eq(real.modelId("err"), nil); eq(real.modelId(nil), nil)
+		eq(real.modelFile(5), "a.mdl"); eq(real.modelFile(6), nil)
+	end)
+	mr.find, mr.getName = kf, kn
+	truthy(ok, err)
+end)
+
+------------------------------------------------------------------------
+-- list
+------------------------------------------------------------------------
+local function run(...)
+	fakeConsistBase = {}
+	for i, x in ipairs({ ... }) do
+		fakeConsistBase[i] = { entity = i, line = 1, kind = x[1], models = x[2], purchase = i, reversed = x.reversed }
+	end
+end
+
+test("spec 11.85 list: running ones, then the added, newest first; the same as a running one is one row with the running one's sides; the quietest last only while none runs", function()
+	store(function()
+		cstore.add(entry("bus", { "m30.mdl" }, { reversed = { true } })); cstore.add(entry("bus", { "m31.mdl" }))
+		run({ "bus", { 30 }, reversed = { false } }, { "bus", { 77 } })
+		local m = assert(model.open(42))
+		eq(keysOf(m, "bus"), "77/30/31"); eq(m.consists.bus.why, "game")
+		local l = m.consists.bus.list
+		eq(l[1].added, nil); eq(l[2].added, true); eq(l[2].count, 1); eq(l[2].sample.reversed[1], false); eq(l[3].added, true)
+		eq(m.consists.bus.none, false); eq(m.consists.tram.none, true)
+		run()
+		model.refreshConsists(m, true)
+		eq(keysOf(m, "bus"), "31/30/77"); eq(m.consists.bus.none, true); eq(m.consists.bus.list[3].quietest, true)
+		eq(m.consists.bus.chosen, "77", "still listed: kept")
+	end)
+end)
+
+test("spec 11.85 list: opened with none running: the newest added; one added as the quietest is one row; a vehicle not read: the added alone, no quietest", function()
+	store(function()
+		cstore.add(entry("bus", { "m30.mdl" })); cstore.add(entry("bus", { "m77.mdl" })); cstore.add(entry("bus", { "m31.mdl" }))
+		local m = assert(model.open(42))
+		eq(m.consists.bus.chosen, "31"); eq(m.consists.bus.why, "added")
+		eq(keysOf(m, "bus"), "31/77/30")
+		eq(m.consists.bus.list[2].added, true); eq(m.consists.bus.list[2].quietest, nil)
+		fakeConsistErr = { n = 1, first = "bad" }
+		m = assert(model.open(42))
+		eq(keysOf(m, "bus"), "31/77/30"); eq(#m.consists.tram.list, 0); eq(m.consists.readErr.n, 1); eq(m.consists.tram.why, "empty")
+	end)
+end)
+
+test("spec 11.85 list: the quietest chosen while a build runs and one arrives: the choice is the same at the next reads and when the lines are read again; also with the quietest itself among those bought", function()
+	for _, with in ipairs({ false, true }) do
+		store(function(W)
+			local m = W.show(assert(model.open(42)))
+			local p = W.open(m, "bus")
+			m.busy = true
+			local list = { { W.bought(901, "bus", { 30 }), {} } }
+			if with then table.insert(list, 1, { W.bought(902, "bus", { 77 }), {} }) end
+			p.buyCallback(list)
+			eq(keysOf(m, "bus"), with and "30/77" or "30/77"); eq(m.consists.bus.chosen, "77")
+			eq(m.consists.bus.list[2].added, with or nil)
+			model.refreshConsists(m, true); model.refreshConsists(m, true)
+			eq(m.consists.bus.chosen, "77"); eq(m.consists.bus.why, "quietest")
+			m.busy = false
+			local n = assert(model.reread(m))
+			eq(n.consists.bus.chosen, "77"); eq(keysOf(n, "bus"), "30/77")
+			-- its first bus runs: chosen anew, as before
+			run({ "bus", { 77 } })
+			model.refreshConsists(n, true)
+			eq(n.consists.bus.chosen, "77"); eq(n.consists.bus.why, "game")
+			eq(keysOf(n, "bus"), "77/30")
+		end)
+	end
+end)
+
+test("spec 11.85 list: one just added stays chosen when others start to run, and is chosen by hand as any other", function()
+	store(function(W)
+		local m = W.show(assert(model.open(42)))
+		W.open(m, "bus").buyCallback({ { W.bought(901, "bus", { 30 }), {} } })
+		run({ "bus", { 77 } })
+		model.refreshConsists(m, true)
+		eq(keysOf(m, "bus"), "77/30"); eq(m.consists.bus.chosen, "30")
+		eq(controls.chooseConsist(m, "bus", "77"), true); eq(controls.chooseConsist(m, "bus", "30"), true)
+		eq(m.consists.bus.chosen, "30")
+	end)
+end)
+
+test("spec 11.85 list: a line a monorail or a truck runs on: 1 編成増やす and 入れ替え stop with an added one chosen too; with no vehicle the first can be bought", function()
+	for _, kind in ipairs({ "tram", "bus" }) do
+		store(function(W)
+			cstore.add(entry("tram", { "m50.mdl", "m51.mdl" })); cstore.add(entry("bus", { "m30.mdl" }))
+			local tram = kind == "tram"
+			fakeVehicleModels[641], fakeTramVehicles[641] = { tram and 62 or 60 }, tram or nil
+			local m, g = linedGroup("p2p", { 751 }, { [751] = { 641 } })
+			controls.setMode(m, g.id, kind)
+			g.built = planMod.signature(m.state, g)
+			model.refreshLive(m)
+			eq(model.chosen(m, kind).added, true)
+			local r = model.lineRows(m, g)[1]
+			eq(r.add.why, "empty"); eq(r.replace.why, "novehicles")
+			local keepBuy, n = build.buyConsist, 0
+			build.buyConsist = function(_, _, _, _, _, _, done) n = n + 1; done(true, nil, {}) end
+			local ok, err = pcall(function()
+				model.buyOne(m, build, g, 1, function() end)
+				eq(n, 0, "buyOne stops too")
+				lineVehicles[751] = {}
+				model.refreshLive(m)
+				r = model.lineRows(m, g)[1]
+				eq(r.add.why, nil); eq(r.add.disabled, false); eq(r.replace.why, "novehicles")
+				model.buyOne(m, build, g, 1, function() end)
+				eq(n, 1)
+			end)
+			build.buyConsist = keepBuy
+			truthy(ok, err)
+		end)
+	end
+end)
+
+test("spec 11.85 list: replacing, the difference and the catenary count an added one as any other row; another town has it too", function()
+	store(function(W)
+		fakeModelInfo[50].electricOnly = true
+		cstore.add(entry("tram", { "m50.mdl", "m51.mdl" }))
+		fakeVehicleModels[641], fakeTramVehicles[641], fakeVehicleValues[641] = { 88 }, true, 100
+		local m, g = linedGroup("p2p", { 751 }, { [751] = { 641 } })
+		controls.setMode(m, g.id, "tram")
+		g.built = planMod.signature(m.state, g)
+		model.refreshLive(m)
+		truthy(model.chooseConsist(m, "tram", "50,51"))
+		local r = model.lineRows(m, g)[1]
+		eq(r.replace.n, 1); eq(r.replace.cost, 1400 - 100); eq(r.replace.costKind, "diff"); eq(model.consistWire(m), true)
+		local seen = 0
+		for _, t in ipairs({ 42, 43 }) do
+			local o = model.open(t)
+			if o then seen = seen + 1; truthy(require(P .. "consist.lua").find(o.consists.tram.list, "50,51"), "town " .. t) end
+		end
+		eq(seen, 2)
+	end)
+end)
+
+------------------------------------------------------------------------
+-- button
+------------------------------------------------------------------------
+test("spec 11.85 button: no depot of the kind: grey with its sentence, nothing opened; pressable at the read after one is built", function()
+	store(function(W)
+		fakeNearDepots = { tram = 601 }
+		planner(W, function(w)
+			local b = w.plus("bus")
+			truthy(b.meta.class:find("disabled", 1, true)); eq(b.meta.tooltip, "BHP_CONSIST_ADD_NODEPOT_BUS")
+			b.onClick(); w.step(3); eq(#W.fired, 0); eq(W.closed, 0)
+			eq(w.plus("tram").meta.tooltip, "BHP_CONSIST_ADD_TIP"); eq(w.plus("tram").meta.class:find("disabled", 1, true), nil)
+			local sig = w.m().liveSig
+			fakeNearDepots = { bus = 600 }
+			-- (read with the period of the consist lists)
+			w.m().addDepotsAt = nil
+			w.tick()
+			truthy(w.m().liveSig ~= sig, "drawn again")
+			eq(w.plus("bus").meta.tooltip, "BHP_CONSIST_ADD_TIP"); eq(w.plus("tram").meta.tooltip, "BHP_CONSIST_ADD_NODEPOT_TRAM")
+			-- pulled down since the read: looked for again at the press
+			fakeNearDepots = {}
+			w.plus("bus").onClick(); w.step(3); eq(#W.fired, 0)
+			w.draw(); eq(w.plus("bus").meta.tooltip, "BHP_CONSIST_ADD_NODEPOT_BUS")
+		end)
+	end)
+end)
+
+test("spec 11.85 button: the depots of the whole map are walked every CONSIST_EVERY seconds, not at each live read; at the press always", function()
+	store(function(W)
+		local keepT, now, n = api.util.getApplicationTime, 1000, 0
+		api.util.getApplicationTime = function() return now end
+		fakeRead.nearestDepots = function() n = n + 1; return fakeNearDepots end
+		local ok, err = pcall(function()
+			local m = W.show(assert(model.open(42)))
+			model.refreshLive(m)
+			local first = n
+			eq(first, 1)
+			for _ = 1, 4 do now = now + 2; model.refreshLive(m) end
+			eq(n, first)
+			now = now + 2; model.refreshLive(m)
+			eq(n, first + 1)
+			truthy(controls.openConsistStore(m, "bus", W.gc)); truthy(n > first + 1)
+		end)
+		api.util.getApplicationTime = keepT
+		truthy(ok, err)
+	end)
+end)
+
+test("spec 11.85 button: not while something runs or a far depot is asked about", function()
+	store(function(W)
+		planner(W, function(w)
+			local m = w.m()
+			for _, how in ipairs({ "busy", "farAsk" }) do
+				m[how] = how == "busy" or { items = {}, asked = true }
+				w.draw()
+				eq(w.plus("bus").meta.enabled, false, how)
+				eq(controls.openConsistStore(m, "bus", w.gc), false)
+				m[how] = nil
+			end
+			w.draw()
+			eq(w.plus("bus").meta.enabled, true)
+			eq(controls.openConsistStore(m, "ship", w.gc), false)
+			eq(#W.fired, 0)
+		end)
+	end)
+end)
+
+test("spec 11.85 button: the real nearestDepots: the nearest to the hub of the whole map; not another company's, a truck one, one with no way in or out", function()
+	local real = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
+	local eng, sc = api.engine, api.engine.system.streetConnectorSystem
+	local keep = { api.type.enum, api.type.ComponentType, eng.forEachEntityWithComponent, eng.getComponent, eng.util.getPlayer,
+		sc.getConstructionEntityForDepot }
+	api.type.enum = { Carrier = { ROAD = 1, TRAM = 2 }, TransportMode = { BUS = 11, TRUCK = 12, TRAM = 13, ELECTRIC_TRAM = 14 } }
+	api.type.ComponentType = { VEHICLE_DEPOT = 1, PLAYER_OWNED = 2, BOUNDING_VOLUME = 3, CONSTRUCTION = 4 }
+	local D = {}
+	local function depot(id, x, modes, o)
+		o = o or {}
+		local set = {}
+		for _, k in ipairs(modes) do set[k] = true end
+		D[id] = { x = x, modes = set, player = o.player or 1, nodes = o.nodes or 1, onDepot = o.onDepot }
+	end
+	depot(1, 100, { 12 }); depot(2, 200, { 11 }, { player = 2 }); depot(3, 300, { 11 }, { nodes = 0 })
+	depot(4, 90000, { 11, 12 }); depot(5, 5000, { 11 }, { onDepot = true }); depot(6, 400, { 13, 14 }); depot(7, 350, { 14 }, { player = -1 })
+	eng.forEachEntityWithComponent = function(f) for id in pairs(D) do f(id) end end
+	eng.util.getPlayer = function() return 1 end
+	sc.getConstructionEntityForDepot = function(d) return d + 1000 end
+	eng.getComponent = function(e, t)
+		local d = D[e] or D[e - 1000]
+		if not d then return nil end
+		if t == 1 then return D[e] and { transportModes = d.modes, inNodes = {}, outNodes = d.nodes > 0 and { 9 } or {} } or nil end
+		if t == 2 and (d.onDepot == true) == (D[e] ~= nil) then return { player = d.player } end
+		return nil
+	end
+	real.center = function(e) local d = D[e] or D[e - 1000]; if d then return d.x, 0 end end
+	local ok, err = pcall(function()
+		local r = real.nearestDepots(0, 0)
+		eq(r.bus, 5); eq(r.tram, 6)
+		D[5] = nil
+		eq(real.nearestDepots(0, 0).bus, 4, "however far")
+		D[4], D[6] = nil, nil
+		r = real.nearestDepots(0, 0)
+		eq(r.bus, nil); eq(r.tram, nil)
+		eng.forEachEntityWithComponent = function() error("no") end
+		eq(next(real.nearestDepots(0, 0)), nil)
+	end)
+	api.type.enum, api.type.ComponentType, eng.forEachEntityWithComponent, eng.getComponent, eng.util.getPlayer,
+		sc.getConstructionEntityForDepot = keep[1], keep[2], keep[3], keep[4], keep[5], keep[6]
+	truthy(ok, err)
+end)
+
+test("spec 11.85 guard: the real boughtVehicle: every part, the oldest and the newest purchase, owner, line, in its depot; a field that does not read is nil, never a guess", function()
+	local real = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
+	local eng = api.engine
+	local keep = { api.type.enum, api.type.ComponentType, eng.getComponent }
+	api.type.enum = { Carrier = { ROAD = 1, TRAM = 2, RAIL = 3 }, TransportVehicleState = { IN_DEPOT = 0, EN_ROUTE = 1 } }
+	api.type.ComponentType = { TRANSPORT_VEHICLE = 1, PLAYER_OWNED = 2 }
+	local tv, owner
+	eng.getComponent = function(e, t)
+		if e ~= 5 then error("Invalid entity") end
+		if t == 1 then return tv elseif t == 2 then return owner end
+	end
+	local function part(id, rev, t) return { part = { modelId = id, reversed = rev }, purchaseTime = t } end
+	local ok, err = pcall(function()
+		tv = { carrier = 2, state = 0, line = -1, depot = 9, transportVehicleConfig = { vehicles = { part(50, false, 100), part(51, true, 40) },
+			vehicleGroups = { 2 }, muFileNames = { "a.mu" } } }
+		owner = { player = 1 }
+		local v = real.boughtVehicle(5)
+		eq(v.kind, "tram"); eq(table.concat(v.models, ","), "50,51"); eq(v.reversed[2], true); eq(v.groups[1], 2); eq(v.mu[1], "a.mu")
+		eq(v.purchase, 100); eq(v.oldest, 40); eq(v.player, 1); eq(v.line, -1); eq(v.inDepot, true)
+		tv.state, tv.carrier, owner = 1, 3, nil
+		v = real.boughtVehicle(5); eq(v.inDepot, false); eq(v.kind, "other"); eq(v.player, nil)
+		tv.state, tv.carrier, tv.line = nil, nil, nil
+		tv.transportVehicleConfig.vehicles[2].purchaseTime = nil
+		v = real.boughtVehicle(5); eq(v.inDepot, nil); eq(v.kind, nil); eq(v.line, nil); eq(v.oldest, nil)
+		v = real.boughtVehicle(6); eq(#v.models, 0); eq(v.kind, nil); truthy(v.err)
+		api.type.enum = {}
+		tv.state, tv.carrier = 0, 1
+		v = real.boughtVehicle(5); eq(v.inDepot, nil); eq(v.kind, nil)
+	end)
+	api.type.enum, api.type.ComponentType, eng.getComponent = keep[1], keep[2], keep[3]
+	truthy(ok, err)
+end)
+
+test("spec 11.85 button: the new texts in the 13 languages", function()
+	local ja = langStrings("ja")
+	eq(ja.BHP_CONSIST_ADD_TIP, "車両の購入ウィンドウで編成を選び、この一覧に追加します。\n購入した車両は、一覧に追加したあとすぐに売却します。")
+	eq(ja.BHP_CONSIST_ADD_NODEPOT_BUS, "先に道路車庫を設置してください。"); eq(ja.BHP_CONSIST_ADD_NODEPOT_TRAM, "先にトラム車庫を設置してください。")
+	local en = langStrings("en")
+	for _, lang in ipairs(LANGS) do
+		local s = langStrings(lang)
+		for _, k in ipairs({ "TIP", "NODEPOT_BUS", "NODEPOT_TRAM", "WRONG", "FAILED", "UNREAD", "UNSOLD" }) do
+			local v = s["BHP_CONSIST_ADD_" .. k]
+			truthy(type(v) == "string" and v ~= "", lang .. " " .. k)
+			if lang ~= "en" then truthy(v ~= en["BHP_CONSIST_ADD_" .. k], lang .. " " .. k .. " is English") end
+		end
+	end
+end)
+
+test("spec 11.85 e2e: consistadd is the button's own press, consistgot the store's own receipt; state.consistAdd and consists[].list[].added", function()
+	store(function(W)
+		planner(W, function(w)
+			local m = w.m()
+			local r = bridge.run({ seq = 1, op = "consistadd", args = { kind = "tram" } })
+			eq(r.changed, true); w.step(3); eq(#W.fired, 1)
+			local function state() return proto.state({ town = 42, name = "M", plan = m.state, ui = bridge.snapshot() }) end
+			local s = state()
+			eq(s.consistAdd.open, true); eq(s.consistAdd.kind, "tram"); eq(s.consistAdd.depot, 601); eq(#s.consistAdd.got, 0)
+			eq(s.consistAdd.replay, nil)
+			add.heard("replaceVehicles", {}); s = state()
+			eq(s.consistAdd.replay.phase, "waiting"); eq(s.consistAdd.replay.sent, 0)
+			add.heard("modifyVehicles", {}); s = state()
+			eq(s.consistAdd.replay.phase, "dropped"); eq(s.consistAdd.replay.why, "modifyVehicles")
+			r = bridge.run({ seq = 2, op = "consistgot", args = { vehicle = W.bought(901, "tram", { 50, 51 }) } })
+			eq(r.changed, true); eq(r.why, nil); eq(ids(W.sold), "901")
+			s = state()
+			eq(s.consistAdd.got[1].key, "50,51"); eq(s.consistAdd.sold[1].vehicle, 901); eq(#s.consistAdd.kept, 0)
+			eq(s.consists.tram.list[1].added, true); eq(s.consists.tram.chosen, "50,51")
+			r = bridge.run({ seq = 3, op = "consistgot", args = { vehicle = W.bought(902, "bus", { 30 }, { line = 4 }) } })
+			eq(r.why, "line"); eq(state().consistAdd.kept[1].why, "line")
+			fakeNearDepots = {}
+			r = bridge.run({ seq = 4, op = "consistadd", args = { kind = "bus" } })
+			eq(r.changed, false); eq(r.disabled, true); eq(r.why, "nodepot")
+			eq(bridge.run({ seq = 5, op = "consistadd", args = {} }).changed, nil)
+		end)
 	end)
 end)
 end)()

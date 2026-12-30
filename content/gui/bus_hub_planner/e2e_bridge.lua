@@ -25,6 +25,9 @@ local orderstore = require "hummer_bus_hub_planner::/gui/bus_hub_planner/orderst
 local namestore = require "hummer_bus_hub_planner::/gui/bus_hub_planner/namestore.lua"
 local weights = require "hummer_bus_hub_planner::/gui/bus_hub_planner/weights.lua"
 local consistMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/consist.lua"
+local consistadd = require "hummer_bus_hub_planner::/gui/bus_hub_planner/consistadd.lua"
+local settings = require "hummer_bus_hub_planner::/gui/bus_hub_planner/settings.lua"
+local settingsWin = require "hummer_bus_hub_planner::/gui/bus_hub_planner/settings_window.lua"
 local planMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/plan.lua"
 local proto = require "hummer_bus_hub_planner::/gui/bus_hub_planner/e2e_proto.lua"
 local guard = require "hummer_bus_hub_planner::/gui/bus_hub_planner/guard.lua"
@@ -40,6 +43,7 @@ local replaceDialog = require "hummer_bus_hub_planner::/gui/bus_hub_planner/repl
 -- termopen, termset, termalt, termclose and state.termPopover)
 local terminal = require "hummer_bus_hub_planner::/gui/bus_hub_planner/terminal.lua"
 local vehmenu = require "hummer_bus_hub_planner::/gui/bus_hub_planner/vehmenu.lua"
+local kindswitch = require "hummer_bus_hub_planner::/gui/bus_hub_planner/kindswitch.lua"
 local platformsMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/platforms.lua"
 
 local bridge = {}
@@ -196,6 +200,27 @@ function bridge.lineWatchState(m)
 		last = W.last, shown = m.linesRowDrawn ~= nil and m.tab == "lines", reads = W.reads, unread = W.unread }
 end
 
+-- state.goneWatch (docs/e2e.md), copies
+function bridge.goneWatchState(m)
+	local W = m.goneWatch
+	if type(W) ~= "table" then return nil end
+	local function list(t)
+		local out = {}
+		for i, x in ipairs(t) do out[i] = x end
+		return out
+	end
+	local seen, l = {}, W.last
+	for e in pairs(W.seen) do seen[#seen + 1] = e end
+	table.sort(seen)
+	local rest = nil
+	if m.goneRest then
+		rest = {}
+		for i = m.goneRest.step, #model.GONE_STEPS do rest[#rest + 1] = model.GONE_STEPS[i].name end
+	end
+	return { waiting = W.waiting, seen = seen, dropped = W.dropped, rest = rest,
+		last = l and { ids = list(l.ids), stops = list(l.stops), hub = l.hub, by = l.by } or nil }
+end
+
 -- The window state for the probe's state command (without "at"), with the
 -- window's onMovedChange calls (windowmove.lua, a spike: also with no
 -- planner open, as they outlive a window).
@@ -207,6 +232,8 @@ function bridge.snapshot()
 	if okJ and type(j) == "table" then out.jump = j end
 	local ok, wm = pcall(windowMove.read)
 	if ok then out.windowMoved = wm end
+	out.settings = settings.view()
+	out.settings.window = settingsWin.isOpen()
 	local okT, tp = pcall(terminal.read)
 	if okT then out.termPopover = tp end
 	return out
@@ -283,7 +310,7 @@ snapshotOf = function()
 	for i, o in ipairs(m.options or {}) do
 		opts[i] = { target = o.target, count = o.count, share = o.share }
 	end
-	local routes, paths, modeLocks, oranges, lineRows, oneWays, nameTips = {}, {}, {}, {}, {}, {}, {}
+	local routes, paths, oranges, lineRows, oneWays, nameTips = {}, {}, {}, {}, {}, {}
 	local plannedWaypoints, lineWaypoints, expectWaypoints = {}, {}, {}
 	local rotated, waits = {}, {}
 	-- the groups whose kind follows their stops (spec 11.64, g.kindAuto):
@@ -321,9 +348,6 @@ snapshotOf = function()
 			waits[tostring(g.id)] = { rows = rows, total = wr.total,
 				column = type(m.waitDrawn) == "table" and m.waitDrawn[tostring(g.id)] or nil }
 		end
-		-- the kind its running vehicles lock it to (model.modeLock)
-		local okL, lock = pcall(model.modeLock, m, g)
-		if okL and lock then modeLocks[tostring(g.id)] = lock end
 		-- the one-way streets of its first line (spec 11.28, model.oneWay):
 		-- any keeps the loop both ways from being chosen
 		local okW, ow = pcall(model.oneWay, m, g)
@@ -589,7 +613,8 @@ snapshotOf = function()
 			local list = {}
 			for i, row in ipairs(c.list or {}) do
 				list[i] = { key = row.key, models = row.models, label = row.label, capacity = row.capacity, count = row.count,
-					newest = row.newest, needsWire = row.needsWire, price = row.price, noise = row.noise }
+					newest = row.newest, needsWire = row.needsWire, price = row.price, noise = row.noise,
+					added = row.added }
 			end
 			-- the models on sale the quietest was picked from (spec 11.59)
 			local candidates = nil
@@ -599,7 +624,8 @@ snapshotOf = function()
 					candidates[i] = { id = v.id, noise = v.noise, capacity = v.capacity, from = v.from }
 				end
 			end
-			consists[kind] = { list = list, chosen = c.chosen, why = c.why, group = c.group, candidates = candidates }
+			consists[kind] = { list = list, chosen = c.chosen, why = c.why, group = c.group, candidates = candidates,
+				none = c.none, current = model.currentKind(m) == kind or nil }
 		end
 	end
 	-- the game's problems of the built lines (model.refreshLive): no text
@@ -618,7 +644,7 @@ snapshotOf = function()
 	end
 	-- per group (state.groups[].trackCut, lineNotes; spec 8, 11.50): its
 	-- cut legs (model.trackCut) and the short rows its section drew
-	local trackCuts, lineNotes, routeNotes = {}, {}, {}
+	local trackCuts, lineNotes, routeNotes, routeUpdates = {}, {}, {}, {}
 	-- (state.groups[].buildBlock, spec 8 11.51: why the build leaves a tram
 	-- group on 標準 out, model.buildBlocks)
 	local buildBlocks = {}
@@ -663,6 +689,9 @@ snapshotOf = function()
 			rlist[i] = { key = r.key, text = r.text, warn = r.warn == true }
 		end
 		routeNotes[tostring(g.id)] = rlist
+		-- (state.groups[].routeUpdate, routeSame: model.routeUpdate's)
+		local okU, up, same = pcall(model.routeUpdate, m, g)
+		if okU then routeUpdates[tostring(g.id)] = { update = up or nil, same = same } end
 	end
 	-- the lines tab's yellow row (model.unsorted: no group, no line of the
 	-- player stops there)
@@ -775,7 +804,7 @@ snapshotOf = function()
 		-- (model.say): { kind, text, seq, shown (it went
 		-- up), why (when not), open (on screen now) }; the main buttons as
 		-- last drawn { label, enabled, progress }
-		messageKind = m.messageKind, dialog = bridge.dialogState(m), farDepot = bridge.farDepotState(m), buttons = m.buttonsDrawn,
+		messageKind = m.messageKind, dialog = bridge.dialogState(m), farDepot = bridge.farDepotState(m), switch = bridge.switchState(m), buttons = m.buttonsDrawn,
 		-- the lines tab's open stop list's least height (ui.lua sideScrolls):
 		-- { whole (the side scrolls, the foot at the list's end), need, room,
 		-- rows (over the list) }
@@ -834,7 +863,7 @@ snapshotOf = function()
 		-- how the lines' platforms are picked now (spec 5.8, 11.49: round or
 		-- greedy; the e2e's platformchoice)
 		platformChoice = platformsMod.choice(),
-		openStops = sortedKeys(m.openStops), openVeh = sortedKeys(m.openVeh), openVehLines = openVehLines, routes = routes, paths = paths, modeLocks = modeLocks, oneWays = oneWays,
+		openStops = sortedKeys(m.openStops), openVeh = sortedKeys(m.openVeh), openVehLines = openVehLines, routes = routes, paths = paths, oneWays = oneWays,
 		kindAutos = kindAutos,
 		plannedWaypoints = plannedWaypoints, lineWaypoints = lineWaypoints, expectWaypoints = expectWaypoints,
 		-- the last build's waypoints (spec 4.5 9, 8: built.waypointsSent,
@@ -844,6 +873,13 @@ snapshotOf = function()
 			return okB and b or nil
 		end)(),
 		oranges = oranges, lineRows = lineRows, nameTips = nameTips, consists = consists, lastBuy = m.lastBuy,
+		-- base's store opened to add a consist and what came from it (spec
+		-- 11.85, consistadd.state), the depots found for the kinds
+		consistAdd = (function()
+			local s = consistadd.state()
+			s.depots = type(m.addDepots) == "table" and { bus = m.addDepots.bus, tram = m.addDepots.tram } or nil
+			return s
+		end)(),
 		-- the window's last read of the occupancy record (spec 11.40 S11,
 		-- model.readRecord; the plan's 4.2): at, ms, lines (decoded), why,
 		-- off, unread, empty, reads
@@ -855,6 +891,15 @@ snapshotOf = function()
 		end)(),
 		buildings = buildings, track = trackState, warnings = warnings, map = map,
 		trackCuts = trackCuts, lineNotes = lineNotes, buildBlocks = buildBlocks, routeNotes = routeNotes,
+		routeUpdates = routeUpdates,
+		-- the groups it rewrites for a better way (model.routeUpdateGroups)
+		updates = (function()
+			local okU, set = pcall(model.routeUpdateGroups, m)
+			local list = {}
+			for gid in pairs(okU and set or {}) do list[#list + 1] = gid end
+			table.sort(list, function(a, b) return tostring(a) < tostring(b) end)
+			return list
+		end)(),
 		-- the groups the build rewrites for their cut track (toBuild counts
 		-- them as the button does, model.buildCounts)
 		relay = (function()
@@ -949,6 +994,8 @@ snapshotOf = function()
 		-- the game's lines against those the groups were made from (spec
 		-- 11.82, linewatch.lua)
 		lineWatch = bridge.lineWatchState(m),
+		-- the plan's stops deleted in the game while the window is open
+		goneWatch = bridge.goneWatchState(m),
 		-- the numbers beside the tabs (spec 11.14: model.coverage, the
 		-- count the window draws)
 		coverage = okC and cover or nil,
@@ -1226,6 +1273,13 @@ RUN.fardepot = withPlanner(function(m, a)
 		why = not shown and (m.farAsk and "waiting" or "none") or nil }
 end)
 
+-- "Show depot" of one of its rows (spec 11.91), the button's own function.
+RUN.fardepotshow = withPlanner(function(m, a)
+	if m.farAsk and not replaceDialog.farShown() then return { changed = false, disabled = true, why = "waiting" } end
+	local moved, why = bridge.showFarDepot(m, a.index)
+	return { changed = moved, disabled = why == "none" or nil, why = why, shownDepot = m.farAsk and m.farAsk.shownDepot or nil }
+end)
+
 RUN.tab = withPlanner(function(m, a) return { changed = controls.setTab(m, a.tab) } end)
 
 -- The stops tab's range toggle under the map (controls.setRanges): show
@@ -1356,16 +1410,26 @@ RUN.kind = withPlanner(function(m, a)
 		blocked = (refused and refused[a.kind] ~= nil) or nil }
 end)
 
+-- The answer to the question before buses and trams are switched (spec 11.87),
+-- its buttons' own functions; one not up yet (a failure's dialog before it) is
+-- answered all the same. Whether there was one.
+local function answerSwitch(m, yes)
+	if not m.switchAsk then return false end
+	if replaceDialog.switchShown() then return replaceDialog.pressSwitch(yes == true) end
+	return model.switchAnswer(m, yes == true and "yes" or "no")
+end
+
 RUN.mode = withPlanner(function(m, a)
 	local ok, err = needGroup(m, a.group)
 	if not ok then return nil, err end
-	-- locked: the kind the group's vehicles lock it to (model.modeLock); a
-	-- mode other than it is refused, changed false. blocked: refused for a
-	-- tram-only stop in the group (model.modeRefused)
+	-- blocked: refused for a tram-only stop in the group (model.modeRefused)
 	local refused = model.modeRefused(m, planMod.group(m.state, a.group) or {})
-	return { changed = controls.setMode(m, a.group, a.mode), disabled = model.isBusy(m) or nil,
-		locked = model.modeLock(m, planMod.group(m.state, a.group) or {}),
+	local out = { changed = controls.setMode(m, a.group, a.mode), disabled = model.editBlocked(m) or nil,
 		blocked = (refused and refused[a.mode] ~= nil) or nil }
+	-- switch: a question about a switch that is up is answered with it (the
+	-- button itself asks nothing, spec 11.87)
+	if a.switch ~= nil then out.answered = answerSwitch(m, a.switch) end
+	return out
 end)
 
 -- the route switch and the weight rows (spec 3.9, 11.36): every part
@@ -1388,11 +1452,11 @@ RUN.route = withPlanner(function(m, a)
 	local why = nil
 	if not changed then
 		local tram = planMod.mode(g) == "tram"
-		why = (model.isBusy(m) and "busy") or (refused == "blocked" and "blocked")
+		why = (model.editBlocked(m) and "busy") or (refused == "blocked" and "blocked")
 			or (not tram and change.track ~= nil and "bus") or "same"
 	end
 	local r = planMod.routeUsed(g)
-	return { changed = changed, why = why, disabled = model.isBusy(m) or nil, blocked = refused == "blocked" or nil,
+	return { changed = changed, why = why, disabled = model.editBlocked(m) or nil, blocked = refused == "blocked" or nil,
 		route = { mode = r.mode, turn = r.turn, homes = r.homes, hub = r.hub,
 			track = planMod.mode(g) == "tram" and weights.trackLevel(r) or nil } }
 end)
@@ -1404,7 +1468,7 @@ RUN.nohub = withPlanner(function(m, a)
 	if a.on ~= nil then on = a.on == "on" end
 	local changed = controls.setNoHub(m, a.group, on)
 	return { changed = changed, noHub = planMod.group(m.state, a.group).noHub == true,
-		disabled = model.isBusy(m) or nil }
+		disabled = model.editBlocked(m) or nil }
 end)
 
 -- a colour chosen in a group's swatch (controls.setColor, the chooser's
@@ -1425,7 +1489,7 @@ end)
 RUN.groupname = withPlanner(function(m, a)
 	local ok, err = needGroup(m, a.group)
 	if not ok then return nil, err end
-	if model.isBusy(m) then return { changed = false, disabled = true } end
+	if model.editBlocked(m) then return { changed = false, disabled = true } end
 	model.settleName(m)
 	local changed = model.setGroupName(m, a.group, a.name)
 	local g = planMod.group(m.state, a.group)
@@ -1506,7 +1570,39 @@ RUN.consist = withPlanner(function(m, a)
 	end
 	local changed = controls.chooseConsist(m, a.kind, a.key)
 	return { changed = changed, chosen = c and c.chosen or nil,
-		disabled = not (c and c.list and #c.list > 0) or nil }
+		disabled = model.editBlocked(m) or not (c and c.list and #c.list > 0) or nil }
+end)
+
+-- The "+" beside a consist list (spec 11.85), its click's own function.
+RUN.consistadd = withPlanner(function(m, a, p)
+	local opened, why = controls.openConsistStore(m, a.kind, p.gameCtx)
+	return { changed = opened, disabled = not opened or nil, why = why }
+end)
+
+-- A vehicle bought in a depot by the test, handed over as base's store hands
+-- one (the mouse of the test cannot press the store's own button).
+RUN.consistgot = withPlanner(function(m, a)
+	local it = consistadd.got(a.vehicle)
+	return { changed = it.listed, key = it.key, sold = it.sold, why = it.why }
+end)
+
+-- The settings' window (spec 11.90): opened by the gear's own function, or
+-- closed by its x's.
+RUN.settings = withPlanner(function(_, a)
+	local was, open = settingsWin.isOpen(), a.open ~= "off"
+	if open then bridge.openSettings() else bridge.closeSettings() end
+	return { changed = settingsWin.isOpen() ~= was, open = settingsWin.isOpen() }
+end)
+
+-- A setting changed by the window's own function; value "default" for the
+-- key "all": all put back, by its button's.
+RUN.setting = withPlanner(function(_, a)
+	local all = a.key == "all"
+	if all and a.value ~= "default" or not all and not settings.valid(a.key, a.value) then
+		return nil, "no such setting or value: " .. tostring(a.key) .. " " .. tostring(a.value)
+	end
+	local changed, why = bridge.changeSetting(not all and a.key or nil, a.value)
+	return { changed = changed, why = why, values = settings.view().values }
 end)
 
 -- a line row of a group with lines, or why there is none
@@ -1523,9 +1619,12 @@ end
 RUN.addconsist = withPlanner(function(m, a, p)
 	local g, r = lineRow(m, a)
 	if not g then return nil, r end
-	if r.add.disabled then return { changed = false, disabled = true, why = r.add.why } end
+	-- (grey for the question, as while a purchase runs: which of the two)
+	if r.add.disabled then
+		return { changed = false, disabled = true, why = m.farAsk and not model.isBusy(m) and "farDepot" or r.add.why }
+	end
 	local started = controls.addConsist(m, bridge.env.buildMod(), a.group, r.k, p.refresh)
-	return { changed = started, started = started, why = (not started and m.farAsk) and "farDepot" or nil }
+	return { changed = started, started = started, why = not started and (m.farAsk and "farDepot" or m.switchAsk and "switch") or nil }
 end)
 
 RUN.replace = withPlanner(function(m, a, p)
@@ -1660,9 +1759,22 @@ end)
 
 -- skipFirst: the tram lines made without the waypoints worked out before
 -- (spec 8, 11.44), for the rewrite after it (4.5 9b) to have some to put
+-- switch: the answer to the question before buses and trams are switched on
+-- running lines (spec 11.87), of the one that is up, else of the one this press
+-- asks; without it a press that asks answers asked and starts nothing
 RUN.build = withPlanner(function(m, a, p)
+	if a.switch ~= nil and m.switchAsk then
+		local done = answerSwitch(m, a.switch)
+		return { changed = done, started = (done and a.switch == true) or nil }
+	end
 	local can = controls.canBuild(m)
-	local changed = controls.build(m, bridge.env.buildMod(), p.refresh, { skipFirst = a.skipFirst == true })
+	local changed, how = controls.build(m, bridge.env.buildMod(), p.refresh, { skipFirst = a.skipFirst == true })
+	if how == "refused" then return { changed = false, refused = true } end
+	if how == "asked" then
+		if a.switch == nil then return { changed = false, asked = true } end
+		local done = answerSwitch(m, a.switch)
+		return { changed = done, asked = true, started = (done and a.switch == true) or nil }
+	end
 	return { changed = changed, disabled = not can, started = changed }
 end)
 
@@ -1934,7 +2046,7 @@ local function termChange(op)
 		else
 			common = terminal.common({ line = v.line, k = v.k, stopIndex = v.stopIndex, stopNumber = v.stopNumber,
 				stopCount = v.stopCount, stationGroup = v.stationGroup, kind = planMod.mode(g), group = a.group,
-				row = a.stop, visit = i, busy = function() return model.isBusy(m) end })
+				row = a.stop, visit = i, busy = function() return model.editBlocked(m) end })
 		end
 		local e
 		if op == "main" then
@@ -2232,12 +2344,13 @@ end
 -- measure after a draw (m.mapRects) is taken on its first frames only and
 -- the window may have moved since without a draw. The unit is the last
 -- measure's (else this rectangle's own guess). Every read is guarded.
-function bridge.chartNow(m)
+-- key: the node's name, owner: the field with the planner it was drawn for.
+local function rectNow(m, key, owner, what)
 	local okU, ui = pcall(bridge.env.ui)
 	local nodes = okU and type(ui) == "table" and type(ui.nodes) == "function" and ui.nodes() or nil
 	if not nodes then return nil, okU and "the window module has no nodes" or tostring(ui) end
-	if nodes.m ~= m then return nil, "the map was not drawn for the open planner" end
-	local raw, why = nodeRect(nodes.chart)
+	if nodes[owner] ~= m then return nil, what .. " was not drawn for the open planner" end
+	local raw, why = nodeRect(nodes[key])
 	if not raw then return nil, why end
 	local last = type(m.mapRects) == "table" and m.mapRects.unit or nil
 	local unit = (last == "px" or last == "fraction") and last or geometry.rectUnit({ raw })
@@ -2246,6 +2359,16 @@ function bridge.chartNow(m)
 	local px = geometry.rectPx(raw, unit, vp)
 	if not px then return nil, "no screen pixels (unit " .. tostring(unit) .. (whyV and (", " .. whyV) or "") .. ")" end
 	return px
+end
+function bridge.chartNow(m) return rectNow(m, "chart", "m", "the map") end
+
+-- The planner itself on the screen now, as the Chart above: read at a press
+-- of "Show depot" (spec 11.91), whose depot must not come to lie under it.
+function bridge.plannerNow(m) return rectNow(m, "planner", "plannerM", "the planner node") end
+
+-- "Show depot" of row index: the button's and the e2e's one way.
+function bridge.showFarDepot(m, index)
+	return controls.showFarDepot(m, index, function() return bridge.plannerNow(m) end)
 end
 
 -- Group gid's section and the list's scroll on the screen now (screen
@@ -3030,10 +3153,48 @@ function bridge.farDepotState(m)
 	if type(a) ~= "table" then return nil end
 	local items = {}
 	for i, it in ipairs(a.items) do
-		items[i] = { line = it.line, depot = it.depot, m = it.depotM, group = it.group, n = it.n }
+		items[i] = { line = it.line, depot = it.depot, name = it.depotName or nil, m = it.depotM, group = it.group, n = it.n }
 	end
 	local d = replaceDialog.farShown()
-	return { from = a.from, shown = d ~= nil, text = d and d.text or nil, items = items }
+	return { from = a.from, shown = d ~= nil, text = d and d.full or nil, items = items, shownDepot = a.shownDepot }
+end
+
+-- Buses and trams switched on running lines (spec 11.87) for the e2e's state:
+-- groups ({ group, to, targets (the numbers its lines are to have, with the
+-- vehicles added since) }: those asked about, else those half way), lines ({
+-- line, from, to, sell (the vehicles to sell), bought, sold, left, why }: what
+-- the question would do, else what the last build did), dialog ({ shown, text,
+-- warn (the warning over it, nil: none) }) while the question waits. nil when
+-- there is none of it.
+function bridge.switchState(m)
+	if type(m) ~= "table" then return nil end
+	local out = { groups = {}, lines = {} }
+	local a = m.switchAsk
+	if type(a) == "table" then
+		for i, x in ipairs(a.works) do
+			out.groups[i] = { group = x.w.group, to = x.w.to, targets = kindswitch.targets(x.w) }
+			for _, it in ipairs(x.w.lines) do
+				out.lines[#out.lines + 1] = { group = x.w.group, line = it.line, from = x.w.from, to = x.w.to, sell = it.sell,
+					bought = 0, sold = 0, left = math.max(it.need, #it.sell) }
+			end
+		end
+		local d = replaceDialog.switchShown()
+		out.dialog = { shown = d ~= nil, text = a.dialog.text, warn = a.dialog.warn }
+		return out
+	end
+	for _, g in ipairs(m.state.groups) do
+		if type(g.switch) == "table" then
+			out.groups[#out.groups + 1] = { group = g.id, to = planMod.mode(g), targets = kindswitch.targets(g.switch) }
+		end
+	end
+	for _, e in ipairs(type(m.switchRun) == "table" and m.switchRun or {}) do
+		for _, l in ipairs(e.lines) do
+			out.lines[#out.lines + 1] = { group = l.group, line = l.line, from = l.from, to = l.to, sell = {}, bought = l.bought,
+				sold = l.sold, left = l.left, why = l.why }
+		end
+	end
+	if #out.groups == 0 and #out.lines == 0 then return nil end
+	return out
 end
 
 -- Runs one request. Returns a report or { wait = fn }.

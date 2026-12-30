@@ -811,6 +811,53 @@ function lanes.search(g, c, from, to)
 	return wayTo(g, c, total, via, starts, settled[1])
 end
 
+-- The lanes of g by the game's name of them ("entity:index"): the places in
+-- g.edges, made once a graph. More than one where the trams' graph has a
+-- lane more than once.
+local function lanesByName(g)
+	if g.byName == nil then
+		local by = {}
+		for i, e in ipairs(g.edges) do
+			local k = tostring(e.entity) .. ":" .. tostring(e.index)
+			by[k] = by[k] or {}
+			table.insert(by[k], i)
+		end
+		g.byName = by
+	end
+	return g.byName
+end
+
+-- What a way not searched here costs by c, counted as the search counts:
+-- steps, the lanes the game's search gave ({ { entity, index } } in order,
+-- read.findPath's), from the node key or NodeId from. The same lanes as a
+-- way of lanes.search give its cost, so the two can be set against each
+-- other. Returns lanes.search's answer; else nil, why ("notRead": no graph,
+-- costs, steps or node; "notInGraph": a lane the graph or its costs have
+-- not; "notJoined": a lane that does not start where the one before ended)
+-- and the step's place.
+function lanes.over(g, c, steps, from)
+	local n = lanes.keyOf(from)
+	if not graphOk(g) or type(c) ~= "table" or type(c.total) ~= "table" or type(steps) ~= "table" or n == nil then
+		return nil, "notRead"
+	end
+	local by, order, cur = lanesByName(g), {}, n
+	for p, st in ipairs(steps) do
+		if type(st) ~= "table" then return nil, "notRead", p end
+		local at, any = nil, false
+		for _, i in ipairs(by[tostring(st.entity) .. ":" .. tostring(st.index)] or {}) do
+			if c.total[i] ~= nil then
+				any = true
+				if g.edges[i].from == cur and (at == nil or c.total[i] < c.total[at]) then at = i end
+			end
+		end
+		if at == nil then return nil, any and "notJoined" or "notInGraph", p end
+		order[#order + 1] = at
+		cur = g.edges[at].to
+	end
+	if #order == 0 then return stay(c, n) end
+	return wayOver(g, c, c.total, order, n, cur)
+end
+
 -- At most this many street edges of a way lanes.along follows.
 lanes.ALONG_MAX = 1023
 

@@ -86,11 +86,15 @@ local function build()
 	-- the longest name a group's field takes
 	local namestore = require "hummer_bus_hub_planner::/gui/bus_hub_planner/namestore.lua"
 	local replaceDialog = require "hummer_bus_hub_planner::/gui/bus_hub_planner/replace_dialog.lua"
+	local consistadd = require "hummer_bus_hub_planner::/gui/bus_hub_planner/consistadd.lua"
+	-- the gear and the settings' window (spec 11.90)
+	local settingsWin = require "hummer_bus_hub_planner::/gui/bus_hub_planner/settings_window.lua"
 	-- base's "Select Terminals" from a built group's stop row (spec 11.47
 	-- stage 2)
 	local terminal = require "hummer_bus_hub_planner::/gui/bus_hub_planner/terminal.lua"
 	-- a vehicle row's right-click menu (spec 11.72)
 	local vehmenu = require "hummer_bus_hub_planner::/gui/bus_hub_planner/vehmenu.lua"
+	local kindswitch = require "hummer_bus_hub_planner::/gui/bus_hub_planner/kindswitch.lua"
 	-- the content follows the window's size
 	local resizeMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/resize.lua"
 	-- spike: what the window's onMovedChange hands over (the e2e's state
@@ -1681,15 +1685,20 @@ local function build()
 		c.flow = nil
 		local layers = present.flowLayers(controls.flow())
 		local offsetM = ROUTE_OFFSET_PX * geometry.scale(v)
+		-- the group whose notice of a better way the mouse is on: its line
+		-- as it would be made, thin as a plan (spec 11.89)
+		local updateG, updateK = model.updateDrawn(m)
 		for _, g in ipairs(order) do
 			local info = model.routeInfo(m, g)
-			if info.orders[1] and #info.draw > 0 then
+			local draw = info.draw
+			if g.id == updateG then draw = model.updateDraw(m, g, updateK) end
+			if info.orders[1] and #draw > 0 then
 				-- each leg off the street's middle to its lanes' side
 				-- (geometry.sideOffset), worked out for this view's
 				-- pixels; the blink cuts these points, as it cut the
 				-- middle's before
 				local legsDrawn = {}
-				for i, legPts in ipairs(info.draw) do
+				for i, legPts in ipairs(draw) do
 					local pts, side = geometry.sideOffset(legPts.points, legPts.sides, offsetM)
 					-- not moved: the leg's own points, as before
 					legsDrawn[i] = { points = side == "none" and legPts.points or pts, side = side }
@@ -1706,6 +1715,7 @@ local function build()
 				-- Vanilla <-> BHP, a level) is drawn thin: the line drawn is
 				-- the way the next build makes, not the one that runs now
 				local built = planMod.routeBuilt(m.state, g) and not planMod.routeChanged(g)
+					and g.id ~= updateG
 				local flowing = layers and g.id == m.state.current
 				local segLen, s = nil, 0
 				-- the layers' widths (present.flowWidths: the flow command's
@@ -1726,7 +1736,7 @@ local function build()
 					c.flow = { group = g.id, n = layers.n, classes = layers.classes, pieces = 0, strokes = 0,
 						lengthPx = segLen / geometry.scale(v), width = { solid = fw.solid, faint = fw.faint } }
 				end
-				for i, legPts in ipairs(info.draw) do
+				for i, legPts in ipairs(draw) do
 					local solid = built and legPts.road == true
 					local pts = legsDrawn[i].points
 					local desc = { kind = "route", group = g.id, leg = i, road = legPts.road == true, built = built,
@@ -1815,6 +1825,8 @@ local function build()
 			-- is drawn, not the hover: a hover that draws nothing, a pressable
 			-- button's, keeps the lines)
 			oneways = table.concat(model.onewayDrawn(m), ","),
+			-- the better way drawn while its notice is hovered (spec 11.89)
+			update = table.concat({ model.updateDrawn(m) }, "/"),
 			-- the red of cut track (BHP-108): from the live read, a
 			-- cut that went (or came) draws the lines again
 			cut = model.cutKey(m),
@@ -2152,6 +2164,8 @@ local function build()
 			-- the 両回りループ's leave, held one frame the same way
 			-- (controls.kindLeaveStep)
 			if c and c.m and controls.kindLeaveStep(c.m) and c.p and c.p.refresh then c.p.refresh() end
+			-- the notice of a better way's too (controls.updateLeaveStep)
+			if c and c.m and controls.updateLeaveStep(c.m) and c.p and c.p.refresh then c.p.refresh() end
 			if c and controls.takePan(c.m) then moved:set(moved:old() + 1) end
 			-- the group list to the section the map made current
 			if c and c.m and c.m.scrollTo then scrollToCurrent(c.m) end
@@ -4924,7 +4938,7 @@ local function build()
 	local function afterClick(fn)
 		react.enqueueJoin(guard.wrap("after a dialog's click", fn), "BhpPlanner:dialog")
 	end
-	local askFar
+	local askFar, askSwitch
 
 	-- A press that failed or did only part (model.say "fail" / "partial",
 	-- m.dialog): base's dialog with its text and 閉じる, once for each
@@ -4938,7 +4952,12 @@ local function build()
 		local windows = nil
 		pcall(function() windows = current.gameCtx.windowContainer:get():getApi() end)
 		local ok, why = replaceDialog.openNotice(windows, { title = d.title or T("BHP_CARD_TITLE"), text = d.text,
-			close = T("BHP_DIALOG_CLOSE") }, function() afterClick(function() askFar(m) end) end)
+			close = T("BHP_DIALOG_CLOSE") }, function()
+				afterClick(function()
+					askFar(m)
+					askSwitch(m)
+				end)
+			end)
 		d.shown = ok == true
 		d.why = (not ok) and why or nil
 	end
@@ -4962,8 +4981,33 @@ local function build()
 			-- (only on the window it was asked from, as the replace's)
 			local here = current and current.opened and current.opened.m == m
 			model.farAnswer(m, here and (yes and "yes" or "no") or "closed")
-		end, afterClick)
+		end, afterClick, function(index) bridge.showFarDepot(m, index) end)
 		if not ok then model.farAnswer(m, "nodialog", why) end
+	end
+
+	-- The question before buses and trams are switched on running lines
+	-- (model.askSwitch, spec 11.87), as the far depot's.
+	askSwitch = function(m)
+		local a = type(m) == "table" and m.switchAsk
+		if type(a) ~= "table" or a.asked then return end
+		if not current or not current.opened or current.opened.m ~= m then
+			model.switchAnswer(m, "closed")
+			return
+		end
+		if replaceDialog.noticeShown() or replaceDialog.shown() or model.isBusy(m) then return end
+		a.asked = true
+		local windows = nil
+		pcall(function() windows = current.gameCtx.windowContainer:get():getApi() end)
+		local ok, why = replaceDialog.openSwitch(windows, a.dialog, function(yes)
+			local here = current and current.opened and current.opened.m == m
+			model.switchAnswer(m, here and (yes and "yes" or "no") or "closed")
+		end, afterClick)
+		if not ok then model.switchAnswer(m, "nodialog", why) end
+	end
+	-- (what base keeps from being sold, for the switch's sales)
+	kindswitch.env.protectedReader = function()
+		local gameCtx = current and current.gameCtx
+		return function() return vehmenu.protectedRead(gameCtx) end
 	end
 
 	-- i: the group's place in the list (its section's node ref, CARD_REFS)
@@ -5064,11 +5108,10 @@ local function build()
 					if controls.setNoHub(m, g.id) then refresh() end
 				end) }),
 			-- bus or tram (per group, bus by default);
-			-- a group whose lines run vehicles: only their kind (spec 3.6,
-			-- 11.7; model.modeLock, read again with the live numbers); no
+			-- also while vehicles run (the build switches them, spec 11.87); no
 			-- bus with a tram-only stop in it (spec 11.75, model.modeRefused)
 			segment("mode", mode, function(v) if controls.setMode(m, g.id, v) then refresh() end end,
-				model.modeLock(m, g), T("BHP_TIP_MODE_LOCKED"), orange.mode, R("mode"), model.modeRefused(m, g),
+				nil, nil, orange.mode, R("mode"), model.modeRefused(m, g),
 				blockedOut, pressOut),
 			-- the loop both ways grey while the first line runs on a one-way
 			-- street (spec 11.28); both loops while the group
@@ -5294,7 +5337,15 @@ local function build()
 			if rn.warn then
 				notes[#notes + 1] = note(rn.text, rn.tip, true)
 			else
-				notes[#notes + 1] = srow({ text(rn.text, "bhp-text, bhp-note, bhp-wrap, " .. A) }, "bhp-srow", rn.tip)
+				local row = srow({ text(rn.text, "bhp-text, bhp-note, bhp-wrap, " .. A) }, "bhp-srow", rn.tip)
+				-- (the mouse on the notice of a better way: the map draws it)
+				if rn.hover then
+					row = builtin.Component{ meta = { class = "bhp-srow", tooltip = rn.tip, localKey = "update",
+						onMouseOver = guard.wrap("hover update notice", function(on)
+							if controls.updateHover(m, g.id, on == true) then refresh() end
+						end) }, layout = hbox({ text(rn.text, "bhp-text, bhp-note, bhp-wrap, " .. A) }) }
+				end
+				notes[#notes + 1] = row
 			end
 		end
 		-- each line's problems in one short row of BHP's (spec 6.1, 11.50:
@@ -5493,7 +5544,7 @@ local function build()
 					partsButton("restore excluded", { T("BHP_EX_BACK") }, function()
 						if controls.restoreStop(m, id) then refresh() end
 					end, { tooltip = T("BHP_TIP_EX_BACK"), textClass = "bhp-text, " .. A,
-						enabled = not model.isBusy(m) and backWhy == nil, why = backWhy }),
+						enabled = not model.editBlocked(m) and backWhy == nil, why = backWhy }),
 				}, "bhp-srow, bhp-srow-tight", nil, 5)
 			end
 			m.excludedRowsDrawn = drawn
@@ -5543,9 +5594,10 @@ local function build()
 	end
 
 	-- The consist the planner buys of a kind (spec 3.5 6, 11.11): the kind's
-	-- icon and base's ComboBox of the consists running on the player's lines
-	-- (with none, the quietest model on sale alone, spec 11.59;
-	-- model.refreshConsists), the chosen one shown; its tooltip the whole
+	-- icon, base's ComboBox of the consists running on the player's lines and
+	-- those added (with none running, the quietest model on sale too, spec
+	-- 11.59; model.refreshConsists) and the "+" that adds one (spec 11.85),
+	-- the chosen one shown; its tooltip the whole
 	-- text (a long one is cut in the box). An empty list: the box greyed
 	-- (Meta.enabled, react.d.tl 97-107; base's ComboBox:disabled rules,
 	-- builtin.css.lua 662, 729) [ソース] with its one sentence. Choosing buys
@@ -5553,6 +5605,10 @@ local function build()
 	-- builtin.d.tl 1035-1047; attach-above is the engine's) [ソース].
 	-- first: the upper of the two (its margin over it, the mock's 12 px)
 	-- inScroll: in the group list (foot's inScroll), as wide as a section
+	-- The current group's kind (model.currentKind) is lit by a class on the
+	-- row (spec 11.93): the icon's ground and the box's edge, so the box's
+	-- own classes, which size it, are the same lit or not. Both stay
+	-- pressable: "Build lines" buys for the other groups too
 	local function consistRow(m, kind, refresh, first, inScroll)
 		local c = m.consists and m.consists[kind]
 		local list = c and c.list or {}
@@ -5563,8 +5619,10 @@ local function build()
 		end
 		local box
 		if #items > 0 then
-			box = builtin.ComboBox{ meta = { class = inScroll and "bhp-consist, bhp-consist-in" or "bhp-consist",
-				tooltip = model.consistText(m, kind) }, items = items,
+			-- (grey while nothing can be chosen, model.chooseConsist)
+			local meta = { class = inScroll and "bhp-consist, bhp-consist-in" or "bhp-consist", tooltip = model.consistTip(m, kind) }
+			if model.editBlocked(m) then meta.enabled, meta.tooltip = false, T("BHP_TIP_BUSY") end
+			box = builtin.ComboBox{ meta = meta, items = items,
 				value = value or 1, onValueChange = guard.wrap("consist " .. kind, function(i)
 					local row = list[i]
 					-- (the list read again can move the chosen row: the same key
@@ -5583,8 +5641,19 @@ local function build()
 		-- with no key the bus row took the part that was the tram row, its
 		-- text with it (BHP-82; base keys against "taking another
 		-- child's identity", vehicle_store_window.tl 3205)
-		return srow({ icon(kind), box }, first and "bhp-srow, bhp-consist-row, bhp-consist-first" or "bhp-srow, bhp-consist-row",
-			nil, 2, nil, "consist-" .. kind)
+		-- with no depot: grey, what to do first in its tooltip; while
+		-- something runs, disabled as the other buttons
+		local can, why = model.canAddConsist(m, kind)
+		local plus = smallButton("add consist " .. kind, "add", "+", function()
+			controls.openConsistStore(m, kind, current and current.gameCtx)
+			-- (the depots were looked for again)
+			refresh()
+		end, { enabled = can, tooltip = T("BHP_CONSIST_ADD_TIP"), m = m, key = "consistadd:" .. kind,
+			why = why == "nodepot" and T(kind == "tram" and "BHP_CONSIST_ADD_NODEPOT_TRAM" or "BHP_CONSIST_ADD_NODEPOT_BUS") or nil })
+		local class = "bhp-srow, bhp-consist-row" .. (first and ", bhp-consist-first" or "")
+			.. (model.currentKind(m) == kind and ", bhp-consist-current" or "")
+		local place = builtin.Component{ meta = { class = "bhp-consist-icon" }, layout = hbox({ icon(kind) }, 1) }
+		return srow({ place, box, plus }, class, nil, 3, nil, "consist-" .. kind)
 	end
 
 	-- Whether the lines tab's whole side scrolls: an open stop list needs LIST_ROWS_MIN rows under its
@@ -5670,8 +5739,9 @@ local function build()
 		-- (a built tram group whose track is cut is rebuilt, spec 4.5,
 		-- 11.50; the set the button was drawn with: model.build tells a
 		-- group whose cut was gone by the press)
-		local new, rebuild, relay = model.buildCounts(m)
-		m.relayDrawn = relay
+		-- (and one with a better way, 11.89)
+		local new, rebuild, relay, updates = model.buildCounts(m)
+		m.relayDrawn, m.updatesDrawn = relay, updates
 		-- the loops left out for want of stops (spec 11.38 2, BHP-81): the
 		-- first one's name and reason instead of "変更はありません", every
 		-- one's in the tooltip. A number's name is not cut (cut names are to
@@ -5712,7 +5782,9 @@ local function build()
 		-- built others: the ones left out say why on the tooltip
 		if new + rebuild > 0 and not (m.progress and m.progress.button == "build") then tip = needTip end
 		m.buttonsDrawn = m.buttonsDrawn or {}
-		m.buttonsDrawn.build = { label = label, enabled = controls.canBuild(m),
+		-- (grey also while a far depot is asked about, spec 11.91)
+		local canBuild = controls.canBuild(m) and not model.editBlocked(m)
+		m.buttonsDrawn.build = { label = label, enabled = canBuild,
 			progress = (m.progress and m.progress.button == "build") or nil, tooltip = tip }
 		-- an open stop list's least height (section.listNeed, LIST_ROWS_MIN
 		-- rows): when the group list under which the foot stays cannot give
@@ -5723,8 +5795,7 @@ local function build()
 		-- why, BHP-88). While a build, a purchase or the placing
 		-- runs, disabled as before: its tooltip then would tell the
 		-- reason of the plan, not of the wait
-		local canBuild = controls.canBuild(m)
-		local buildWhy = (not canBuild and not model.isBusy(m)) and tip or nil
+		local buildWhy = (not canBuild and not model.editBlocked(m)) and tip or nil
 		m.buttonsDrawn.build.refused = buildWhy ~= nil or nil
 		local buildButton = partsButton("build lines", { icon("lineplus", nil, buildWhy ~= nil), label }, function()
 			controls.build(m, buildMod, refresh)
@@ -5750,15 +5821,27 @@ local function build()
 	-- both tabs (spec 11.14): shown, not pressable, so no border and no
 	-- ground (a border or a ground reads as pressable); each with its tooltip,
 	-- its name first. The numbers come from one count (model.coverage)
+	settingsWin = settingsWin.make({ react = react, builtin = builtin, T = T, sectionOf = sectionOf,
+		planner = function() return bridge.planner end, blocked = model.settingsBlocked, change = model.setSetting,
+		gameCtx = function() return current and current.gameCtx end })
+	bridge.openSettings = settingsWin.open
+	bridge.closeSettings = settingsWin.close
+	bridge.changeSetting = settingsWin.change
 	local function coverRow(m)
 		local c = model.coverage(m)
+		local people, total = present.thousands(c.people), present.thousands(c.total)
+		-- (without the two icons where they and the gear would run over the
+		-- tabs: a long language at a larger font)
+		local icons = section.coverIcons({ T("BHP_TAB_STOPS"), T("BHP_TAB_LINES") }, people, total,
+			section.fonts(m.fontScale))
 		return withRef(layRef("cover"), builtin.Component, { meta = { class = "bhp-cover" }, layout = hbox({
 			builtin.Component{ meta = { class = "bhp-value", tooltip = T("BHP_TIP_COVER_PCT") },
-				layout = hbox({ icon("coverage", "bhp-cover-icon"), text(tostring(c.pct) .. "%", "bhp-text, " .. B) }, 2) },
+				layout = hbox({ icons and icon("coverage", "bhp-cover-icon") or nil, text(tostring(c.pct) .. "%", "bhp-text, " .. B) }, 2) },
 			builtin.Component{ meta = { class = "bhp-value", tooltip = T("BHP_TIP_COVER_PEOPLE") },
-				layout = hbox({ icon("people", "bhp-cover-icon"),
-					text(present.thousands(c.people) .. "/" .. present.thousands(c.total), "bhp-text, " .. B) }, 2) },
-		}) })
+				layout = hbox({ icons and icon("people", "bhp-cover-icon") or nil,
+					text(people .. "/" .. total, "bhp-text, " .. B) }, 2) },
+			mapButton("settings", "gear", "...", settingsWin.open, T("BHP_SET_TITLE")),
+		}, 3) })
 	end
 	local function sidePanel(m, refresh)
 		local function tab(value, key, item, ref)
@@ -6203,6 +6286,7 @@ local function build()
 			if om then
 				pcall(showDialog, om)
 				guard.call("ask far depot", askFar, om)
+				guard.call("ask switch", askSwitch, om)
 			end
 			-- the base game's ways of what changed (model.prepareWays):
 			-- asked in a join, on the main thread, then drawn
@@ -6282,6 +6366,7 @@ local function build()
 			-- might end the drag; the next read after it draws
 			if dragRunning(true) then
 				controls.dndHeld(cur:get().m)
+				model.goneWait(cur:get().m, "rowDrag")
 				linesWatch.step(cur:get(), refresh, true)
 				return
 			end
@@ -6289,15 +6374,27 @@ local function build()
 				local lm = cur:get() and cur:get().m
 				if not lm then return end
 				local before = lm.liveSig
-				lm.liveSig = model.timedLive(lm, buildMod)
-				if lm.farAsk then
-					replaceDialog.settleFar()
+				lm.liveSig = model.timedLive(lm, buildMod, controls.rereadWait(lm, replaceDialog.shown() ~= nil))
+				if model.asking(lm) then
+					replaceDialog.settleAsks()
 					askFar(lm)
+					askSwitch(lm)
 				end
 				if linesWatch.step(cur:get(), refresh) then return end
 				if model.liveDraw(lm, before) then liveRefresh() end
 			end), "BhpPlanner:live")
 		end), 2, false)
+		-- base's store is asked for some steps after the open one is closed
+		-- (consistadd.lua); counted here, sent on the main thread
+		react.onStep(guard.wrap("step consist store", function()
+			if consistadd.step() then react.enqueueJoin(guard.wrap("consist store", consistadd.fire), "BhpPlanner:store") end
+		end))
+		-- and base's own stores asked for meanwhile (BHP-141)
+		if react.onEvent then
+			for _, name in ipairs(consistadd.EVENTS) do
+				react.onEvent(name, guard.wrap("event consist store", function(_, param) consistadd.heard(name, param) end))
+			end
+		end
 		-- the content follows the window's size (resize.lua): the window
 		-- read every POLL s on the main thread, a draw only when the size
 		-- laid out changes
@@ -6415,6 +6512,12 @@ local function build()
 	-- addSingletonWindow gets an empty table, as the AoM window's does (base
 	-- passes tables with gameCtx, game.tl, so this only rules a cause out).
 	current = nil
+	-- what is bought in base's store comes to the planner open by then
+	consistadd.env.planner = function()
+		local m = current and type(current.opened) == "table" and current.opened.m or nil
+		local p = bridge.planner
+		return m, p and p.m == m and p.refresh or nil
+	end
 	local serial = 0
 
 	-- A wrapper recipe must give a builtin.Window back, so a failure inside
@@ -6584,10 +6687,16 @@ local function build()
 			windows.removeAllWindows(Window)
 			replaceDialog.close(windows)
 			replaceDialog.closeNotice(windows, true)
-			if old then model.farAnswer(old, "closed") end
+			if old then
+				model.farAnswer(old, "closed")
+				model.switchAnswer(old, "closed")
+			end
 			-- Select Terminals opened from the planner of before (another
 			-- town, or the same opened again): its rows are gone
 			terminal.close("planner")
+			-- and base's store opened to add a consist
+			consistadd.close("planner")
+			settingsWin.close()
 			diag.mark("open: old window removed")
 			local entry
 			local function onClose()
@@ -6604,9 +6713,15 @@ local function build()
 				replaceDialog.close(windows)
 				replaceDialog.closeNotice(windows, true)
 				-- and what waited for an answer is not bought
-				if entry and type(entry.opened) == "table" then model.farAnswer(entry.opened.m, "closed") end
+				if entry and type(entry.opened) == "table" then
+					model.farAnswer(entry.opened.m, "closed")
+					model.switchAnswer(entry.opened.m, "closed")
+				end
 				-- and Select Terminals opened from one of its rows
 				terminal.close("planner")
+				-- and base's store opened to add a consist
+				consistadd.close("planner")
+				settingsWin.close()
 				-- the e2e's BHP-33 switches end with the window (fill force:
 				-- discs past the measured size are no state to leave on)
 				controls.resetFillProbe()
@@ -6672,6 +6787,7 @@ local function build()
 		hoverZone = hoverZone,
 		-- the measured widgets (e2e_bridge.measure)
 		nodes = function() return nodes end, WINDOW_ID = WINDOW_ID,
+		SettingsWindow = settingsWin.Window, settingsPress = settingsWin.press,
 		-- the marked row's node ref (layoutrect's mark)
 		markRef = markRefOf,
 		-- a failure's dialog of the shown window (refresh; the e2e)

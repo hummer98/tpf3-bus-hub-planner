@@ -124,6 +124,14 @@ function vehmenu.protectedOf(gameCtx)
 	return ok and type(p) == "table" and p or nil
 end
 
+-- The same told apart for a sale nobody looks at (kindswitch.guard): nil only
+-- for a gameCtx without the table (the game bar's, the e2e's), false for one
+-- that has it and does not give it.
+function vehmenu.protectedRead(gameCtx)
+	if type(gameCtx) ~= "table" or gameCtx.filters == nil then return nil end
+	return vehmenu.protectedOf(gameCtx) or false
+end
+
 -- line's vehicles now (entities): a list, nil when not read
 local function onLine(line)
 	local ok, list = env("lineVehicles", line)
@@ -199,7 +207,7 @@ function vehmenu.items(m, gid, k, entity, protected)
 	if not g or not model.hasLineRows(g) then return nil, "noGroup" end
 	local v = vehmenu.vehicleOf(m, g, k, entity)
 	if not v then return nil, "gone" end
-	local busy = model.isBusy(m)
+	local busy = model.editBlocked(m)
 	local guarded = type(protected) == "table" and protected[entity] ~= nil and protected[entity] ~= false
 	local common = (busy and "busy") or (guarded and "protected") or nil
 	local out = {}

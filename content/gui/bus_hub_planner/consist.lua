@@ -9,8 +9,9 @@
 -- player's lines that have the same models in the same order are one row of
 -- the list. What the planner buys is the row chosen in the lines tab's foot.
 -- It picks a model of the year by itself only while no consist of the kind
--- runs in the game: the quietest on sale, as the list's one row (spec
--- 11.59).
+-- runs in the game: the quietest on sale, as the list's last row (spec
+-- 11.59). The consists the player added from base's store are rows too (spec
+-- 11.85, consist.merge).
 --
 -- A vehicle as game_read hands it (plain data):
 --   { entity, line, kind = "bus" | "tram" | "other", models = { model ids },
@@ -248,7 +249,7 @@ function consist.quietest(models)
 	return out
 end
 
--- The list's one row while no consist of the kind runs (spec 11.59): the
+-- The list's last row while no consist of the kind runs (spec 11.59): the
 -- model on sale (consist.quietest's first) as one car, a row like
 -- consist.collect's with count 0, no newest and no sample (consist.buyParts
 -- then buys it side front, one group), its noise, and quietest = true
@@ -259,6 +260,41 @@ function consist.saleRow(model, info, T)
 	return { key = consist.key(models), models = models, count = 0, label = consist.label(models, info, T),
 		capacity = consist.capacity(models, info), needsWire = consist.needsWire(models, info),
 		topSpeed = consist.topSpeed(models, info), noise = model.noise, quietest = true }
+end
+
+-- The row of a consist the player added (spec 11.85; e: consiststore's
+-- entry with the models' numbers), one like consist.collect's with count 0
+-- and added = true: bought with the sides and the groups it was added with.
+-- nil when a model of it is not in the game or was not read, or it is no
+-- longer one for the kind's list.
+function consist.addedRow(e, info, T)
+	local models = type(e) == "table" and e.models or nil
+	local key = consist.key(models)
+	if not key then return nil end
+	for _, id in ipairs(models) do
+		if infoOf(info, id).capacity == nil then return nil end
+	end
+	if not consist.passenger(models, info) or not consist.onRoad(models, info) then return nil end
+	return { key = key, models = models, count = 0, label = consist.label(models, info, T),
+		capacity = consist.capacity(models, info), needsWire = consist.needsWire(models, info),
+		topSpeed = consist.topSpeed(models, info), added = true,
+		sample = { models = models, reversed = e.reversed, groups = e.groups, mu = e.mu } }
+end
+
+-- A kind's list (spec 11.85): the consists running (consist.collect's), then
+-- those added (newest first), then the quietest on sale (consist.saleRow's;
+-- nil: none, or some run). One row a consist: an added one that runs is the
+-- running row, marked added too; an added one that is the quietest is the
+-- added row.
+function consist.merge(running, added, sale)
+	local out = {}
+	for _, row in ipairs(running) do out[#out + 1] = row end
+	for _, row in ipairs(added) do
+		local there = consist.find(out, row.key)
+		if there then there.added = true else out[#out + 1] = row end
+	end
+	if sale and not consist.find(out, sale.key) then out[#out + 1] = sale end
+	return out
 end
 
 -- The row of a key in a list, nil when none.
@@ -276,16 +312,19 @@ end
 -- first one with a vehicle of the list on its lines: its newest such
 -- vehicle's consist (why "group", group = its id); else the newest of the
 -- whole game (the list's first, why "game"); an empty list chooses none (why
--- "empty"). The row of a model on sale (consist.saleRow) is chosen as it is,
--- why "quietest"; that choice is not kept once vehicles run: it was the
--- planner's, so the groups' own consist comes first again.
+-- "empty"). With none running: the newest one added (why "added"), else the
+-- row of a model on sale (consist.saleRow), why "quietest"; that choice is
+-- kept while its consist is listed and does not run (one added while a build
+-- runs must not change what it buys, spec 11.85), and not once vehicles of it
+-- run: it was the planner's, so the groups' own consist comes first again.
 --   groups: { { id, vehicles = { vehicle records on its lines } } } in order
 -- Returns { key, why, group }.
 function consist.choose(list, groups, prev)
 	list = type(list) == "table" and list or {}
 	if #list == 0 then return { key = nil, why = "empty" } end
 	if list[1].quietest then return { key = list[1].key, why = "quietest" } end
-	if type(prev) == "table" and prev.key ~= nil and prev.why ~= "quietest" and consist.find(list, prev.key) then
+	local before = type(prev) == "table" and consist.find(list, prev.key) or nil
+	if before and (prev.why ~= "quietest" or before.quietest or (before.added and before.count == 0)) then
 		return { key = prev.key, why = prev.why, group = prev.group }
 	end
 	for _, g in ipairs(type(groups) == "table" and groups or {}) do
@@ -296,7 +335,7 @@ function consist.choose(list, groups, prev)
 		end
 		if best then return { key = consist.key(best.models), why = "group", group = g.id } end
 	end
-	return { key = list[1].key, why = "game" }
+	return { key = list[1].key, why = (list[1].added and list[1].count == 0) and "added" or "game" }
 end
 
 -- The parts of one vehicle of the row to buy at game time t (spec 3.7:

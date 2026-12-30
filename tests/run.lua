@@ -885,14 +885,14 @@ test("spec 11.80 plan: share keeps the stop in its groups and adds the current o
 	eq(ids(plan.groupStops(s, 1)), "n1,n3")
 	eq(ids(plan.groupStops(s, 0)), stops); eq(plan.signature(s, home), sig)
 	eq(home.kind, kind); eq(home.kindAuto, true, "the group it was in keeps its own kind's mark")
-	eq(g1.kindAuto, nil); eq(g2.kindAuto, true)
+	eq(g1.kindAuto, true, "also added: the mark stays (spec 11.86)"); eq(g1.kind, "loop1"); eq(g2.kindAuto, true)
 	eq(plan.share(s, "n3"), false, "in it already")
 	-- a third group
 	plan.setCurrent(s, 2)
 	truthy(plan.share(s, "n3"))
 	eq(table.concat(plan.groupsOf(s, n3), ","), "0,1,2")
 	eq(ids(plan.groupStops(s, 1)), "n1,n3"); eq(ids(plan.groupStops(s, 0)), stops)
-	-- out of both again: as before, but for the kinds' marks
+	-- out of both again: as before
 	truthy(plan.leave(s, "n3"))
 	plan.setCurrent(s, 1)
 	truthy(plan.leave(s, "n3"))
@@ -2104,6 +2104,103 @@ do
 		for _, sg in ipairs({ 71, 72, 73, 74 }) do pts[#pts + 1] = pos[sg] end
 		local cwLine = route.signedArea(h, pts) <= 0 and 760 or 761
 		eq(r.groups[1].lines[1], cwLine, "the clockwise line")
+	end)
+
+	test("spec 11.90 turn: way ccw gives a loop1's order the other way round, 1 to 9 stops; from the nearer end on one line either way; a loop both ways and no way given as before", function()
+		local h = { x = 0, y = 0 }
+		local function rev(l) local out = {} for i = #l, 1, -1 do out[#out + 1] = l[i] end return out end
+		for n = 1, 9 do
+			local stops = {}
+			for i = 1, n do
+				local a = 2.1 * i + 0.3
+				stops[i] = { id = "s" .. i, x = math.cos(a) * (300 + 37 * i), y = math.sin(a) * (300 + 37 * i) }
+			end
+			local cw, e1 = route.orders("loop1", h, stops)
+			local ccw, e2 = route.orders("loop1", h, stops, nil, "ccw")
+			eq(ids(ccw[1]), ids(rev(cw[1])), n .. " stops"); eq(e2.dir, "ccw"); eq(e1.dir, "cw")
+			eq(e2.method, e1.method); eq(e2.count, e1.count); near(e2.cost, e1.cost, 1e-6); eq(e2.dirWhy, e1.dirWhy)
+			eq(ids(e2.order and ccw[1]), table.concat(e2.order, ","))
+			if n > 1 then truthy(route.signedArea(h, ccw[1]) > 0) end
+			eq(ids(route.orders("loop1", h, stops, nil, "cw")[1]), ids(cw[1]))
+			local both, e3 = route.orders("loop", h, stops, nil, "ccw")
+			eq(ids(both[1]), ids(cw[1])); eq(e3.dir, "cw")
+		end
+		-- nearly on one line: one end clearly nearer, then ends as near
+		for _, n in ipairs({ 3, 9 }) do
+			local near1, even = {}, {}
+			for i = 1, n do
+				near1[i] = { id = "s" .. i, x = 100 * i, y = (i % 2) * 3 }
+				-- out on y = 0, back on y = 4
+				even[i] = { id = "s" .. i, x = i * 100, y = 0 }
+			end
+			even[n] = { id = "s" .. n, x = 100, y = 4 }
+			local a, ea = route.orders("loop1", h, near1)
+			local b, eb = route.orders("loop1", h, near1, nil, "ccw")
+			eq(ea.dir, "nearFirst"); eq(eb.dir, "nearFirst"); eq(ids(b[1]), ids(a[1])); eq(b[1][1].id, "s1")
+			a, ea = route.orders("loop1", h, even)
+			b, eb = route.orders("loop1", h, even, nil, "ccw")
+			eq(ea.dirWhy, "even"); eq(ea.dir, "cw"); eq(eb.dirWhy, "even"); eq(eb.dir, "ccw")
+			eq(ids(b[1]), ids(rev(a[1])))
+		end
+		-- exactly on one line through the hub, the ends as far
+		local line = { { id = "w", x = -500, y = 0 }, { id = "e", x = 500, y = 0 } }
+		local a, b = route.orders("loop1", h, line)[1], route.orders("loop1", h, line, nil, "ccw")[1]
+		eq(ids(b), ids(rev(a)), "no area"); eq(#a, 2)
+		-- a cost that differs by the way: the cheapest of the rounds run
+		-- anticlockwise, as it runs
+		local sq = { { id = "a", x = -300, y = 100 }, { id = "b", x = -100, y = 400 }, { id = "c", x = 200, y = 350 }, { id = "d", x = 320, y = 60 } }
+		local d = function(p, q)
+			local v = euclidD(p, q)
+			if p.id == "d" and q.id == "c" then v = v + 900 end
+			return v
+		end
+		local o, ev = route.orders("loop1", h, sq, d, "ccw")
+		near(ev.cost, round(h, o[1], d), 1e-9); eq(ev.dir, "ccw")
+		local best, cur, used = math.huge, {}, {}
+		local function go(k)
+			if k > #sq then
+				local _, _, turned = route.orient(h, cur, "ccw")
+				if not turned then best = math.min(best, round(h, cur, d)) end
+				return
+			end
+			for i = 1, #sq do if not used[i] then used[i] = true; cur[k] = sq[i]; go(k + 1); used[i] = false end end
+		end
+		go(1)
+		near(ev.cost, best, 1e-9)
+		-- a stop alone, none, junk
+		eq(#route.orders("loop1", h, {}, nil, "ccw"), 0); eq(#route.orders("loop1", nil, sq, nil, "ccw"), 0)
+		eq(select(2, route.orient(h, nil, "ccw")), "ccw"); eq(select(2, route.orient(h, sq, "sideways")), "cw")
+	end)
+
+	test("spec 11.94 way: the other way round only when it costs less by more than 5 %; turned, the order and its record run the other way, the costs the order was chosen by stay", function()
+		eq(route.WAY_GAP, 0.05)
+		for _, c in ipairs({ { 1000, 949.9, true }, { 1000, 950, false }, { 1000, 951, false }, { 1000, 1000, false }, { 1000, 1200, false },
+			{ 0, 0, false }, { 100, 0, true }, { nil, 1, false }, { 1, nil, false } }) do
+			eq(route.shorterBack(c[1], c[2]), c[3], tostring(c[1]) .. " " .. tostring(c[2]))
+		end
+		-- (exactly 5 % in sums that do not come out even)
+		for n = 3, 9 do
+			local x, y = 0, 0
+			for _ = 1, n do x, y = x + 1000 / n, y + 950 / n end
+			eq(route.shorterBack(x, y), false, n .. " legs")
+		end
+		local h = { x = 0, y = 0 }
+		local ring = { { id = "a", x = -300, y = 100 }, { id = "b", x = 0, y = 400 }, { id = "c", x = 300, y = 100 } }
+		local flat = { { id = "a", x = 100, y = 0 }, { id = "b", x = 200, y = 3 }, { id = "c", x = 300, y = 0 } }
+		for _, c in ipairs({ { ring, "cw", "cw", "ccw" }, { ring, "ccw", "ccw", "cw" }, { flat, "cw", "nearFirst", "farFirst" } }) do
+			local o, ev = route.orders("loop1", h, c[1], nil, c[2])
+			eq(ev.dir, c[3])
+			local was, cost, topCost = ids(o[1]), ev.cost, ev.top[1].cost
+			local back, e2 = route.turnBack(o[1], ev)
+			eq(ids(back), was:reverse()); eq(table.concat(e2.order, ","), ids(back)); eq(table.concat(e2.top[1].order, ","), ids(back))
+			eq(e2.dir, c[4]); eq(e2.dirWhy, "cost"); eq(e2.cost, cost); eq(e2.top[1].cost, topCost)
+			eq(ids(o[1]), was, "the order given stays")
+			e2.ways = { asked = 100.04, back = 80.26, unit = "s" }
+			local r = route.evalRecord(e2)
+			eq(r.dir, c[4]); eq(r.ways.asked, 100); eq(r.ways.back, 80.3); eq(r.ways.unit, "s"); eq(r.ways.why, nil)
+			e2.ways = { why = "none" }
+			eq(route.evalRecord(e2).ways.why, "none"); eq(route.evalRecord(e2).ways.asked, nil)
+		end
 	end)
 
 	test("BHP-112: a cost that differs by the way: a round nearly on one line is weighed the way it runs", function()
@@ -3574,17 +3671,6 @@ end)
 -- present
 ------------------------------------------------------------------------
 
-test("spec 11.7: the kind a group's vehicles lock it to: buses only, trams only, both, none", function()
-	eq(present.modeLock({ { kind = "bus" }, { kind = "bus" } }), "bus")
-	eq(present.modeLock({ { kind = "tram" } }), "tram")
-	eq(present.modeLock({ { kind = "tram" }, { kind = "bus" } }), nil, "both: either")
-	eq(present.modeLock({}), nil, "none: either")
-	eq(present.modeLock(nil), nil)
-	-- a vehicle whose kind was not read counts as a bus (read.vehicleKind)
-	eq(present.modeLock({ {} }), "bus")
-	eq(present.modeLock({ "x" }), nil, "a stray value is no vehicle")
-end)
-
 test("present: occupancy classes and percentages", function()
 	eq(present.occClass(90), "hi")
 	eq(present.occClass(29), "lo")
@@ -4035,7 +4121,8 @@ test("proto: the window's state adds the options, Undo, the message, the menu an
 	eq(s.groups[2].stopsOpen, true)
 	eq(s.groups[1].stopsOpen, false)
 	eq(s.groups[2].route[1], "n2")
-	eq(s.toBuild.new, 1)
+	-- (the first group too: out-and-back with the one stop left, spec 11.86)
+	eq(s.toBuild.new, 2)
 	local w = proto.state({ town = 42, plan = st, ui = { open = true, town = 42, tab = "lines", gone = 2 } })
 	eq(w.tab, "lines")
 	eq(w.gone, 2)
@@ -5056,6 +5143,7 @@ test("plan: restore of a stop of two groups goes back in place in both", functio
 	g1.order = { "n2", "g900" }
 	g1.builtOrder = { "n2", "g900" }
 	g1.built = plan.signature(s, g1)
+	plan.markKind(s, g1) -- (two stops besides the hub: it stays out-and-back)
 	local g0 = plan.group(s, 0)
 	eq(plan.status(s, g0), "built")
 	eq(plan.status(s, g1), "built")
@@ -5550,6 +5638,36 @@ test("present: money as the build's button writes it (fix 6-4: the dialog said $
 	eq(present.money(1631.6), "$1,632")
 	eq(present.money(nil), "-")
 	eq(present.money(0 / 0), "-")
+end)
+
+test("BHP-142: money through the game's own formatMoney, given a whole number; as before where it is not there, fails or gives no text", function()
+	local keep = rawget(_G, "api")
+	local given = {}
+	local function with(format, fn)
+		api = { util = { formatMoney = format } }
+		local ok, err = pcall(fn)
+		api = keep
+		if not ok then error(err, 0) end
+	end
+	with(function(n) given[#given + 1] = n; return "<" .. tostring(n) .. ">" end, function()
+		eq(present.money(579258), "<579258>"); eq(present.money(1631.6), "<1632>")
+		eq(present.money(-5000), "<-5000>"); eq(present.money(-1631.6), "<-1632>"); eq(present.money(-0.5), "<-1>")
+		eq(present.money(0), "<0>"); eq(present.money(-0.4), "<0>")
+		eq(1 / given[#given], math.huge, "no negative zero")
+		-- nil is "money without limit" to the game: never given
+		local n = #given
+		eq(present.money(nil), "-"); eq(present.money(0 / 0), "-"); eq(present.money(math.huge), "-"); eq(present.money("5"), "-")
+		eq(#given, n)
+	end)
+	local function before()
+		eq(present.money(579258), "$579,258"); eq(present.money(-5000), "-$5,000"); eq(present.money(-0.4), "$0")
+	end
+	with(nil, before)
+	with(function() error("no") end, before)
+	with(function() return nil end, before)
+	with(function() return 5 end, before)
+	with(function() return "" end, before)
+	before()
 end)
 
 test("plan: bus or tram per group, bus by default; a built group becomes changed; Undo brings it back", function()
@@ -11790,31 +11908,8 @@ end
 do
 	local lanes = require(P .. "lanes.lua")
 	local weights = require(P .. "weights.lua")
-	-- { index, fromE, fromI, toE, toI, length }
-	local STATION = {
-		{1,6022,2,6022,3,5}, {2,6022,3,6022,4,5}, {6,6022,9,6022,10,5}, {7,6022,10,6022,11,5}, {11,6022,16,6022,17,5},
-		{12,6022,17,6022,18,5}, {16,6022,23,6022,24,5}, {17,6022,24,6022,25,5}, {20,6022,28,6022,29,5},
-		{21,6022,29,6022,2,5}, {24,6022,32,6022,33,5}, {25,6022,33,6022,9,5}, {28,6022,18,6022,36,5},
-		{29,6022,36,6022,37,5}, {32,6022,25,6022,40,5}, {33,6022,40,6022,41,5}, {36,6022,44,6022,45,5},
-		{37,6022,45,6022,28,5}, {40,6022,48,6022,49,5}, {41,6022,49,6022,32,5}, {44,6022,37,6022,52,5},
-		{45,6022,52,6022,53,5}, {48,6022,41,6022,56,5}, {49,6022,56,6022,57,5}, {53,6022,62,6022,63,5},
-		{54,6022,63,6022,44,5}, {58,6022,67,6022,68,5}, {59,6022,68,6022,48,5}, {63,6022,53,6022,72,5},
-		{64,6022,72,6022,73,5}, {68,6022,57,6022,77,5}, {69,6022,77,6022,78,5},
-	}
-	local PART = {
-		{0,6022,80,6022,81,10}, {1,6022,81,6022,82,10}, {2,6022,82,6022,83,10}, {3,6022,83,6022,84,10},
-		{4,6022,85,6022,86,10}, {5,6022,87,6022,85,10}, {6,6022,88,6022,87,10}, {7,6022,89,6022,88,10},
-		{8,6022,90,6022,80,7.7}, {9,6022,11,6022,90,7.7}, {10,6022,91,6022,67,7.7}, {11,6022,84,6022,91,7.7},
-		{12,6022,92,6022,93,5}, {13,6022,93,6022,90,5}, {14,6022,91,6022,94,5}, {15,6022,94,6022,95,5},
-		{16,6022,96,6022,16,7.7}, {17,6022,86,6022,96,7.7}, {18,6022,97,6022,89,7.7}, {19,6022,73,6022,97,7.7},
-		{20,6022,96,6022,98,5}, {21,6022,98,6022,99,5}, {22,6022,100,6022,101,5}, {23,6022,101,6022,97,5},
-		{24,6022,90,6022,96,4.9}, {25,6022,97,6022,91,4.9}, {26,6022,11,31580,3,11.4}, {27,31580,2,6022,16,11.4},
-		{28,31339,2,6022,67,11.4}, {29,6022,73,31339,3,11.4}, {30,6022,99,6022,102,5}, {31,6022,102,6022,23,7.7},
-		{32,6022,103,6022,100,5}, {33,6022,78,6022,103,7.7}, {34,6022,95,6022,104,5}, {35,6022,104,6022,62,7.7},
-		{36,6022,105,6022,92,5}, {37,6022,4,6022,105,7.7}, {72,6022,93,31580,3,7.7}, {73,6022,86,31580,3,9.9},
-		{74,31580,2,6022,98,7.7}, {75,31580,2,6022,80,9.9}, {76,6022,101,31339,3,7.7}, {77,6022,84,31339,3,9.9},
-		{78,31339,2,6022,94,7.7}, {79,31339,2,6022,89,9.9},
-	}
+	local measured = dofile(root .. "/tests/hubterminal.lua")
+	local STATION, PART = measured.STATION, measured.PART
 	-- the station's lanes run at 5.56 m/s [計測]; the part's speed was not
 	-- read: the same here
 	local SLOW, ROAD = 5.5555558204651, 13.89

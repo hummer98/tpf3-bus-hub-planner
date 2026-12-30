@@ -116,6 +116,9 @@ section.BUTTON_PAD = section.BUTTON_PADDING[2] + section.BUTTON_PADDING[4]
 -- (entity_window_util.css.lua:404-417); its icon is drawn 18 (the kit's s18)
 section.SMALL = 24
 section.SMALL_ICON = 18
+-- the place of the icon before a consist list: the icon and 2 around it, for
+-- the ground of the current group's (spec 11.93)
+section.CONSIST_ICON = section.SMALL_ICON + 4
 -- the HUB button on a group's section: the map's
 -- HUB tag (geometry.HUB_TAG 36 x 20, font 11) made smaller, no padding, so
 -- it stays within the row's 24 high small buttons [the size is chosen
@@ -261,6 +264,8 @@ section.ICON = {
 	-- [ソース: base/_content.json, the mock's undo.png])
 	undo = { "::/gui/node_editor/icons/undo.tga", 24 },
 	redo = { "::/gui/node_editor/icons/redo.tga", 24 },
+	-- the planner's settings (spec 11.90): base's gear, 28 at @2x, drawn 24
+	gear = { "::/gui/main/icons/symbol_gear_28.tga", 24 },
 	-- the rows of the map's right-click menus (spec 11.80; with add,
 	-- lineplus, stations and undo above), each drawn SMALL_ICON: all base's,
 	-- in base/_content.json as @2x.tga [ソース 40456-40464]
@@ -788,6 +793,9 @@ end
 -- the word keeps SEG_PAD_X off each edge. T: the language drawn
 -- (segWidth; nil the least W).
 section.SEG_PAD_X = 8
+-- the widths a button of the settings' window can have (settings_window.lua
+-- row; bhp.css.lua has a class for each)
+section.SET_W_MIN, section.SET_W_MAX = 60, 216
 function section.segWordStyle(name, T)
 	return {
 		padding = { section.BUTTON_PADDING[1], section.SEG_PAD_X, section.BUTTON_PADDING[3], section.SEG_PAD_X },
@@ -1351,6 +1359,24 @@ function section.laneColumn(cw, ccw, px)
 end
 function section.laneClass(w) return "bhp-lanew-" .. string.format("%d", w) end
 
+-- A row of the question about a far depot (spec 11.91, replace_dialog.lua):
+-- its text and its button side by side, together as wide as the text of base's
+-- dialog (popover_react_util.css.lua: 400). A BoxLayout does not shrink its
+-- children along itself [計測], so the text's width is worked out: what the
+-- button's label (at the font setting scale) leaves, in steps of FAR_ROW_STEP
+-- (a class each, bhp.css.lua). { text, button } (the button's with its space).
+section.FAR_ROW = 400
+section.FAR_ROW_STEP = 10
+section.FAR_ROW_MIN, section.FAR_ROW_MAX = 120, 340
+-- the button's padding (base's 8) and the space before it (8)
+section.FAR_ROW_BUTTON = 8 + 8 + 8
+function section.farRow(label, scale)
+	local button = section.textWidth(label, section.fonts(scale).body) + section.FAR_ROW_BUTTON
+	local text = math.floor((section.FAR_ROW - button) / section.FAR_ROW_STEP) * section.FAR_ROW_STEP
+	return { text = math.max(section.FAR_ROW_MIN, math.min(section.FAR_ROW_MAX, text)), button = button }
+end
+function section.farRowClass(w) return "bhp-fardepot-w" .. string.format("%d", w) end
+
 -- the vehicle name column of a vehicle row
 section.VEH_NAME = 130
 
@@ -1821,11 +1847,14 @@ section.COVER_PAD = section.TAB_PAD
 -- The row's width: the coverage's icon and "100%", the people's icon and
 -- "people/total" (present.thousands, ASCII), GAP_TIGHT inside each, GAP
 -- between them, COVER_PAD at the right. The tests check it against the
--- room the tabs leave (coverRoom).
-function section.coverWidth(people, total)
-	local B = section.FONT.body
+-- room the tabs leave (coverRoom). F: the fonts drawn (section.fonts, nil
+-- the small ones); noIcons: the two icons left out. The settings' gear at
+-- its end is not in it (GEAR_ROOM).
+section.GEAR_ROOM = section.GAP + section.SMALL
+function section.coverWidth(people, total, F, noIcons)
+	local B = (F or section.FONT).body
 	local function group(iconName, s)
-		local iw = section.iconWidth(iconName)
+		local iw = noIcons and 0 or section.iconWidth(iconName)
 		return iw + (iw > 0 and section.GAP_TIGHT or 0) + section.textWidth(s, B)
 	end
 	return group("coverage", "100%") + section.GAP + group("people", tostring(people) .. "/" .. tostring(total))
@@ -1835,17 +1864,24 @@ end
 -- The tab indicators' width: each tab's text at the indicator's font
 -- (font-scale-tab-widget-indicator, small 16) and
 -- its padding 18 on each side (builtin.css.lua:740-747). texts: the
--- tabs' labels in the language drawn.
+-- tabs' labels in the language drawn. F: the fonts drawn (the indicator's
+-- is taken as the headline's: both 16 at the small font [推測]).
 section.TAB_FONT = 16
 section.TAB_TEXT_PAD = 18
-function section.tabsWidth(texts)
+function section.tabsWidth(texts, F)
 	local w = 0
-	for _, s in ipairs(texts or {}) do w = w + section.textWidth(s, section.TAB_FONT) + 2 * section.TAB_TEXT_PAD end
+	for _, s in ipairs(texts or {}) do w = w + section.textWidth(s, F and F.headline or section.TAB_FONT) + 2 * section.TAB_TEXT_PAD end
 	return w
 end
 -- What the tabs leave at the right of their row for the coverage row
-function section.coverRoom(texts)
-	return section.SIDE - section.tabsWidth(texts)
+function section.coverRoom(texts, F)
+	return section.SIDE - section.tabsWidth(texts, F)
+end
+-- Whether the coverage row has its two icons: without them where the row
+-- with the settings' gear would run over the tabs. They are wider than the
+-- gear, so the row never takes more than it did before it had one.
+function section.coverIcons(texts, people, total, F)
+	return section.coverWidth(people, total, F) + section.GEAR_ROOM <= section.coverRoom(texts, F)
 end
 
 -- The heights of the "fixed" layout: { side, scroll } (UI px) from the

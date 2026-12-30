@@ -23,6 +23,8 @@ local oneway = require "hummer_bus_hub_planner::/gui/bus_hub_planner/oneway.lua"
 local hand = require "hummer_bus_hub_planner::/gui/bus_hub_planner/handstop.lua"
 local trace = require "hummer_bus_hub_planner::/gui/bus_hub_planner/trace.lua"
 local diag = require "hummer_bus_hub_planner::/gui/bus_hub_planner/diag.lua"
+local settings = require "hummer_bus_hub_planner::/gui/bus_hub_planner/settings.lua"
+local kindswitch = require "hummer_bus_hub_planner::/gui/bus_hub_planner/kindswitch.lua"
 local lanesMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/lanes.lua"
 
 local build = {}
@@ -2423,11 +2425,42 @@ function build.depotFor(line, x, y, kind)
 	return nil
 end
 
+-- What the event "buyVehicles" is given to open base's vehicle store at a
+-- depot for a kind's list (spec 11.85), as base's line manager gives it
+-- (manager_window.tl openVehicleDepot [ソース]); consistadd.lua adds onClose
+-- and buyCallback. The depot's modes, only the kind's (a road depot sells
+-- trucks too). depot is always given: without one the store looks for a line
+-- itself. openedFromEOW: at the right edge, as the planner is on the left.
+function build.consistStoreParam(kind, depot)
+	local search = build.DEPOT_SEARCH[kind]
+	local E = api.type.enum
+	local d = read.comp(depot, "VEHICLE_DEPOT")
+	local modes = {}
+	for _, name in ipairs(search.modes) do
+		local mode = E.TransportMode[name]
+		if mode ~= nil and d.transportModes[mode] then modes[mode] = true end
+	end
+	-- base's own words
+	local title = "Buy Vehicles At {name}"
+	pcall(function() title = _(title) end)
+	local name = tostring(read.name(depot) or "")
+	return {
+		title = (title:gsub("{name}", function() return name end)),
+		depot = depot,
+		carrier = E.Carrier[search.carrier],
+		transportModes = modes,
+		filterTags = d.filterTags or {},
+		openedFromEOW = true,
+		onLocate = function() pcall(function() api.gui.camera.followEntity(depot, true) end) end,
+	}
+end
+
 -- A depot this far (m, straight) from the nearest stop of the line is far:
 -- the planner asks before it buys there (spec 11.83), as the town's own
 -- depot may have been forgotten. The game takes any depot the line can be
--- reached from, however far. A provisional value.
-build.DEPOT_FAR = 2000
+-- reached from, however far. How far is the player's setting (settings.lua,
+-- spec 11.90); nil: no depot is.
+function build.depotFarM() return settings.farDepotM() end
 
 -- The depot a vehicle for the line would be bought at, and how far it is:
 -- { depot (build.depotFor's; nil: none), depotM (m, straight, to the line's
@@ -2452,7 +2485,8 @@ function build.depotCheck(kind, line, x, y)
 			{ what = "build.depotCheck", line = line, depot = depot, kind = kind, got = got })
 		return { depot = depot, far = false }
 	end
-	return { depot = depot, depotM = math.floor(best + 0.5), far = best >= build.DEPOT_FAR }
+	local farM = build.depotFarM()
+	return { depot = depot, depotM = math.floor(best + 0.5), far = farM ~= nil and best >= farM }
 end
 
 -- What each step of buying or replacing a vehicle was doing when the game
@@ -2840,55 +2874,27 @@ local function placeAtOf(s)
 	return s.hand and { edge = s.edge, param = s.param } or nil
 end
 
--- Where a stop that was in the game and is gone goes again: { edge, param }
--- and x, y on its street, from the platforms last read (read.stopBoxes; its
--- x, y may be one platform's, off the street). nil when its street is not
--- known, and for one the planner does not build (a bus station, a stop for
--- trams only).
-local function placeAgainAt(s)
-	if s.terminal or s.tramOnly then return nil end
-	local boxes = type(s.boxes) == "table" and s.boxes or {}
-	local b = boxes[1]
-	if not b or b.edge == nil then return nil end
-	for _, other in ipairs(boxes) do
-		if other.edge ~= b.edge then return nil end
-	end
-	local f = hand.foot({ x0 = b.ex0, y0 = b.ey0, x1 = b.ex1, y1 = b.ey1 }, s.cx or s.x, s.cy or s.y, hand.END_M)
-	if not f then return nil end
-	return { edge = b.edge, param = f.param }, f.x, f.y
-end
-
 -- The step that gives the lines their first stop at the hub (hub:
 -- model.hub's form, changed in place): a stop hub that is still planned is
--- placed, so is one deleted in the game since the window read it, where it
--- was (placeAgainAt; "nohub" when that is not known: no line is sent to a
--- number that is no stop's), a terminal needs nothing. The build's (run):
--- the stops tab's placing (placeAll) places the hub's stop with the others,
--- so it is there unless the hub moved since. A step of chain(): next() or
--- stop(reason).
+-- placed, a terminal needs nothing. The build's (run): the stops tab's
+-- placing (placeAll) places the hub's stop with the others, so it is there
+-- unless the hub moved since. A step of chain(): next() or stop(reason).
 local function hubStep(ctx, state, hub)
 	local hubStop = planMod.hubStopId(state) and planMod.stop(state, planMod.hubStopId(state)) or nil
 	return function(nextStep, stop)
 		if hubStop then
-			local x0, y0, at = hubStop.x, hubStop.y, placeAtOf(hubStop)
 			if hubStop.phys and hubStop.entity then
-				-- (the component, not entityExists: the number may be another
-				-- entity's by now, BHP-19)
-				if read.comp(hubStop.entity, "STATION_GROUP") then
-					hub.group = hubStop.entity
-					return nextStep()
-				end
-				at, x0, y0 = placeAgainAt(hubStop)
-				if not at then return stop("nohub") end
+				hub.group = hubStop.entity
+				return nextStep()
 			end
 			ctx.progress("BHP_PROGRESS_STOP", { name = hubStop.name })
-			return build.placeStop(x0, y0, hubStop.name, function(g, x, y)
+			return build.placeStop(hubStop.x, hubStop.y, hubStop.name, function(g, x, y)
 				if not g then return stop("hubstop:" .. tostring(x)) end
 				quietly("the plan after a stop", placed, hubStop, g, x, y)
 				hub.group, hub.x, hub.y = g, x, y
 				quietly("saving the plan", ctx.save)
 				nextStep()
-			end, at)
+			end, placeAtOf(hubStop))
 		end
 		if hub.busReady then return nextStep() end
 		-- (no hub, or a station that is gone)
@@ -3105,6 +3111,12 @@ end
 --             for the line at that far depot; the vehicles of a line with
 --             another far one are not bought but left in result.held (absent:
 --             nobody is asked, they are bought),
+--           switching = fn(group) -> { sell = { [vehicle] = true }, guard
+--             (kindswitch.guard's) } for a group whose lines the player
+--             agreed to switch between buses and trams (spec 11.87,
+--             kindswitch.lua), switchGate = fn(group, buys) -> why its lines
+--             cannot be the trams' yet (nil: they can), noteSell = fn(line)
+--             after each sale and each vehicle moved,
 --           plannedLegs = fn(group, k) -> the legs line k was planned on
 --             ({fromName, toName, source}: model.traceLegs, the record's
 --             build.legs), for the values of the problems' warn,
@@ -3136,7 +3148,10 @@ end
 -- { {line, group, k, stops} } of the tram lines, renamed = the streets it
 -- laid again (build.renamed), made = { {group, lines, route} } (each group
 -- made or rewritten: its line ids now and the route it was built with,
--- plan.route; the window keeps the route per line id, routestore.lua) }.
+-- plan.route; the window keeps the route per line id, routestore.lua),
+-- sold, switches = { {group, name, to, n, done, left, why, stopped, unsold,
+-- stuck, lines} } (the groups switched between buses and trams; stopped:
+-- still "changed", the next press goes on) }.
 function build.run(ctx, done)
 	local state = ctx.state
 	local result = { new = 0, rebuilt = 0, bought = 0, missingBuses = 0, boughtTrams = 0, missingTrams = 0,
@@ -3340,7 +3355,35 @@ function build.run(ctx, done)
 	for _, g in ipairs(todo) do
 		steps[#steps + 1] = function(nextStep, stop)
 			-- left as it was (not built, a built group not rewritten)
-			if hubRefused(g) then return nextStep() end
+			-- the switch between buses and trams (spec 11.87): its work as the
+			-- lines are now, not as the question told it
+			-- agreed: what the player said yes to; only those are sold
+			local agreed = ctx.switching ~= nil and ctx.switching(g) or nil
+			local switch = nil
+			if agreed then switch = kindswitch.work(state, g, agreed.guard(), nil, agreed.sell)
+			elseif ctx.switching then
+				-- one nobody was asked about (left out of the question, buildable
+				-- only since) is not switched here: the next press asks
+				local w = kindswitch.work(state, g)
+				if w then
+					build.switchEntry(result, g, w, w.unread and "unread" or "unasked", w, true)
+					return nextStep()
+				end
+			end
+			-- gone, moved: the vehicles sold and sent to another line here;
+			-- held: its lines that wait for the far depot's answer
+			local run = switch and { lines = {}, gone = {}, moved = {}, from = switch.from, held = 0, guard = agreed.guard } or nil
+			if run then
+				-- (in the plan as it is then: an Undo makes its groups anew)
+				run.count = function(v)
+					local mark = (planMod.group(state, g.id) or g).switch
+					if type(mark) == "table" and mark.counted then mark.counted[v] = true end
+				end
+			end
+			if hubRefused(g) then
+				if switch then build.switchEntry(result, g, switch, "hub", switch, true) end
+				return nextStep()
+			end
 			local wasBuilt = g.built ~= nil
 			-- the lines it has in the game, and what runs on its first line,
 			-- before this build changes them (consist.buyCount)
@@ -3383,8 +3426,46 @@ function build.run(ctx, done)
 					platformFallback = info.platformFallback, keptWaypoints = info.keptWaypoints })
 				if not okN then failed("notewaypoints", "noting a line's waypoints (built.waypointsSent)", { group = g.id, k = k }, errN) end
 			end
+			if switch then
+				sub[#sub + 1] = function(nextSub, stopSub)
+					run.why = (switch.unread and "unread")
+						or (switch.to == "tram" and ctx.switchGate and ctx.switchGate(g, switch.buy > 0)) or nil
+					if run.why then return stopSub("switch") end
+					for _, l in ipairs(g.lines or {}) do run.lines[#run.lines + 1] = l end
+					run.stay = lines
+					-- (a press that goes on keeps the numbers it began with, and
+					-- adds the vehicles agreed to since)
+					g.switch = { targets = switch.targets, added = switch.added, counted = switch.counted, left = switch.left }
+					nextSub()
+				end
+			end
+			-- writes[k]: line k of the plan made or rewritten in the game
+			local writes = {}
 			for k, order in ipairs(orders) do
 				sub[#sub + 1] = function(nextSub, stopSub)
+					-- trams to buses: the line stays the trams' while one runs on
+					-- it (it is rewritten last, settle below). A bus runs on a
+					-- line made for trams, the other way round is not known
+					local it = switch and switch.to == "bus" and switch.lines[k] or nil
+					if it and it.line ~= nil then
+						lines[k] = it.line
+						return nextSub()
+					end
+					local mine = switch and switch.lines[k]
+					writes[k](function()
+						if mine then
+							-- (noted here: whatever stops the group after this
+							-- finds a line just made, stopped below)
+							if mine.line == nil then
+								mine.fresh = true
+								run.lines[#run.lines + 1] = lines[k]
+							end
+							mine.line = lines[k]
+						end
+						nextSub()
+					end, stopSub)
+				end
+				writes[k] = function(nextSub, stopSub)
 					-- a group that does not stop at the hub (noHub) starts at its
 					-- first stop (route.lineStops)
 					local seq = g.noHub and {} or { gh.group }
@@ -3538,9 +3619,20 @@ function build.run(ctx, done)
 					end
 				end
 			end
+			local function dropLine(extra)
+				send(api.cmd.makeLineDestroyCmd(extra), function(_, okD)
+					if okD ~= true then
+						failed("linedestroy:" .. tostring(extra), "makeLineDestroyCmd (the line the group no longer has)",
+							{ line = extra, group = g.id }, "answered " .. tostring(okD))
+						if ctx.wroteLine then ctx.wroteLine("destroyRefused", extra) end
+					end
+				end, { what = "lineDestroy", line = extra, group = g.id })
+			end
 			-- a loop that became an out-and-back: its second line's buses
 			-- move to the first line (none are sold), then the line goes
+			-- (switched between buses and trams: settle below)
 			sub[#sub + 1] = function(nextSub)
+				if switch then return nextSub() end
 				for k = #orders + 1, #(g.lines or {}) do
 					local extra = g.lines[k]
 					-- a line, not only an entity: the destroy must not reach
@@ -3568,13 +3660,7 @@ function build.run(ctx, done)
 							ctx.wroteLine("vehicles", extra)
 							ctx.wroteLine("destroy", extra)
 						end
-						send(api.cmd.makeLineDestroyCmd(extra), function(_, okD)
-							if okD ~= true then
-								failed("linedestroy:" .. tostring(extra), "makeLineDestroyCmd (the line the group no longer has)",
-									{ line = extra, group = g.id }, "answered " .. tostring(okD))
-								if ctx.wroteLine then ctx.wroteLine("destroyRefused", extra) end
-							end
-						end, { what = "lineDestroy", line = extra, group = g.id })
+						dropLine(extra)
 					end
 				end
 				nextSub()
@@ -3669,7 +3755,7 @@ function build.run(ctx, done)
 			-- built)
 			local kind = planMod.mode(g)
 			local row = ctx.consistFor and ctx.consistFor(kind) or nil
-			for k = 1, #orders do
+			for k = 1, switch and 0 or #orders do
 				sub[#sub + 1] = function(nextSub, stopSub)
 					local line = lines[k]
 					-- only the vehicles of the group's kind count; the others
@@ -3753,6 +3839,38 @@ function build.run(ctx, done)
 					nextSub()
 				end
 			end
+			-- the switch's lines, one after the other (kindswitch.chain): not
+			-- one is bought or sold where the trams have no way
+			if switch and switch.to == "tram" then
+				sub[#sub + 1] = function(nextSub, stopSub)
+					for _, p in ipairs(result.problems or {}) do
+						if p.group == g.id and (p.stops or 0) > 0 then run.why = "nopath" end
+					end
+					if run.why then return stopSub("switch") end
+					nextSub()
+				end
+			end
+			for k = 1, switch and #orders or 0 do
+				sub[#sub + 1] = function(nextSub)
+					local it, line = switch.lines[k], lines[k]
+					local from = (g.noHub and orders[k][1]) or gh
+					-- (trams to buses: the line has the stops of before still)
+					local stops = not it.fresh and switch.to == "bus" and count(field(read.comp(line, "LINE"), "stops")) or 0
+					local o = { g = g, name = planMod.groupName(g), k = k, kind = kind, line = line, row = row, want = it.need,
+						seqLen = stops > 0 and stops or #route.lineStops(g.kind, gh, orders[k], g.noHub), x = from.x, y = from.y,
+						item = it, run = run }
+					if it.need > 0 and row then
+						o.at = build.depotCheck(kind, line, from.x, from.y)
+						if o.at.far and ctx.farOk and not ctx.farOk(line, o.at.depot) then
+							result.held = result.held or {}
+							result.held[#result.held + 1] = o
+							run.held = run.held + 1
+							return nextSub()
+						end
+					end
+					kindswitch.chain(build, o, ctx, result, buyFails, nextSub)
+				end
+			end
 			-- the lines made or rewritten so far and their route, for the
 			-- save (spec 4.3): also when a later step stops the build, as
 			-- those lines are in the game with that route
@@ -3760,7 +3878,10 @@ function build.run(ctx, done)
 			-- the mark (11.51: a loop both ways switched to 標準 whose second
 			-- line was not rewritten still has BHP's waypoints there, so its
 			-- next 標準 build must take them off, spec 4.5 8)
-			local function noteMade(done)
+			-- into: the result it goes to (a switch's end may come after the
+			-- build's own, build.buyHeld)
+			local function noteMade(done, into)
+				local result = into or result
 				local made = {}
 				for k = 1, #orders do
 					if lines[k] then made[#made + 1] = lines[k] end
@@ -3785,25 +3906,111 @@ function build.run(ctx, done)
 				if not isTram and type(g.route) == "table" then g.route.track = nil end
 				result.made[#result.made + 1] = { group = g.id, lines = made, route = r }
 			end
-			chain(sub, function(reason)
-				if reason then
-					noteMade()
-					return stop(reason)
-				end
+			-- the group is built: its lines are the plan's
+			local function close(into)
 				g.lines = lines
+				g.switch = nil
 				-- the order the lines got is the group's own from now on, as
 				-- when the planner is opened again (before its signature)
 				planMod.takeLineOrder(g, orders[1])
 				g.built = planMod.signature(state, g)
-				-- its lines run this kind now: it no longer follows its stops
-				-- (spec 11.64 3 (b), as plan.markBuilt)
-				g.kindAuto = nil
+				-- whether its kind follows its stops from now on, as when the
+				-- planner is opened again (spec 11.86)
+				planMod.markKind(state, g)
 				-- made by its route now: not changed by it any more (spec 4.4)
 				planMod.markRouteBuilt(g)
 				-- the lines it has now and their route, for the save (spec 4.3)
-				noteMade(true)
-				if wasBuilt then result.rebuilt = result.rebuilt + 1 else result.new = result.new + 1 end
+				noteMade(true, into)
+				if wasBuilt then into.rebuilt = (into.rebuilt or 0) + 1 else into.new = (into.new or 0) + 1 end
 				ctx.save()
+			end
+			-- the end of a switch, here or once the far depot was answered for
+			-- (build.buyHeld): built when every line got through, else left
+			-- "changed" with its lines as they are, for the next press
+			-- reason: a line the game refused, which stops the build
+			local function settle(reason, into, nextG, stopG)
+				local now = planMod.group(state, g.id) or g
+				local after = kindswitch.work(state, now, run.guard(), run.gone, agreed.sell)
+				local why = reason or run.why or (after and after.unread and "unread") or nil
+				for _, it in ipairs(switch.lines) do why = why or it.why end
+				local function empty(line)
+					local s = kindswitch.survey(line, switch.to, nil, run.gone)
+					for _, list in ipairs({ s.old, s.new, s.unsold }) do
+						for _, v in ipairs(list) do if not run.moved[v] then return false end end
+					end
+					return not s.unread
+				end
+				local function stopped(because, all)
+					if after and type(now.switch) == "table" then now.switch.left = after.left end
+					for k = #switch.lines, 2, -1 do
+						local it = switch.lines[k]
+						-- a second line made just now that got no vehicle: a line
+						-- nothing runs on is not left behind
+						if it.fresh and (it.bought or 0) == 0 and it.line and now.lines and now.lines[k] == it.line
+							and empty(it.line) then
+							now.lines[k] = nil
+							if ctx.wroteLine then ctx.wroteLine("destroy", it.line) end
+							dropLine(it.line)
+						end
+					end
+					-- (BHP's waypoints for trams are on its lines: made a 標準 bus
+					-- group again, its next build takes them off)
+					if next(madeTrams) ~= nil then now.routeMark = true end
+					build.switchEntry(into, now, switch, because, after, true)
+					ctx.save()
+					if all then return stopG(because) end
+					nextG()
+				end
+				local left = after and after.sell or 0
+				for _, it in ipairs(switch.lines) do left = left + it.need end
+				-- (which ones are protected never read: that none may be sold is
+				-- not known, so it is no end)
+				if not why and after and after.unsold > 0 and run.guard() == false then why = "unread" end
+				-- trams nobody may sell: the line stays theirs
+				if not why and switch.to == "bus" and after and after.unsold > 0 then why = "unsold" end
+				-- (one of the old kind come on the lines since the question: told
+				-- and asked about at the next press)
+				if not why and after and after.late > 0 then why = "late" end
+				if why or left > 0 then return stopped(why, reason ~= nil) end
+				local last = {}
+				for k, it in ipairs(switch.lines) do
+					if switch.to == "bus" and not it.fresh then last[#last + 1] = writes[k] end
+				end
+				chain(last, function(r)
+					if r then return stopped(r, true) end
+					for k = #orders + 1, #(g.lines or {}) do
+						local extra = g.lines[k]
+						if read.exists(extra) and read.comp(extra, "LINE") and empty(extra) then
+							if ctx.wroteLine then
+								ctx.wroteLine("vehicles", extra)
+								ctx.wroteLine("destroy", extra)
+							end
+							dropLine(extra)
+						end
+					end
+					close(into)
+					build.switchEntry(into, g, switch, nil, after, false)
+					nextG()
+				end)
+			end
+			chain(sub, function(reason)
+				if switch then
+					if reason == "switch" then reason = nil end
+					if run.held > 0 and not reason then
+						-- (the plan as it is now: another by the answer is not
+						-- gone on with)
+						run.settle = settle
+						run.state = state
+						run.plan = planMod.signature(state, g) .. "|" .. planMod.routeKey(g)
+						return nextStep()
+					end
+					return settle(reason, result, nextStep, stop)
+				end
+				if reason then
+					noteMade()
+					return stop(reason)
+				end
+				close(result)
 				nextStep()
 			end)
 		end
@@ -3815,15 +4022,64 @@ function build.run(ctx, done)
 	end)
 end
 
+-- What a switch between buses and trams did for group g, into result.switches
+-- and one record entry a line (build.switch). switch: kindswitch.work's at its
+-- start, with what the chain did on its lines; why: what stopped it; after:
+-- the work left now (nil: none); stopped: the group is "changed" still.
+function build.switchEntry(result, g, switch, why, after, stopped)
+	-- (another kind chosen since: what is left of that one is not this one's)
+	if after and after.to ~= switch.to then after = nil end
+	local e = { group = g.id, name = planMod.groupName(g), to = switch.to, n = switch.n, why = why, stopped = stopped == true,
+		unsold = after and after.unsold or 0, late = after and after.late or 0, left = 0, stuck = 0, refused = false, lines = {} }
+	for k, it in ipairs(switch.lines) do
+		local rest = after and after.lines[k] and #after.lines[k].sell or #it.sell
+		local row = { group = g.id, line = it.line, from = switch.from, to = switch.to, sold = it.sold or 0,
+			bought = it.bought or 0, left = math.max(it.need, rest), why = it.why or why }
+		e.lines[k] = row
+		e.left = e.left + row.left
+		e.stuck = e.stuck + (it.stuck or 0)
+		e.refused = e.refused or it.why == "sell"
+		pcall(trace.add, "build.switch", { group = row.group, line = row.line, from = row.from, to = row.to,
+			sold = row.sold, bought = row.bought, left = row.left, why = row.why, unsold = e.unsold }, { level = "info" })
+	end
+	e.done = math.max(0, e.n - e.left)
+	result.switches = result.switches or {}
+	result.switches[#result.switches + 1] = e
+	return e
+end
+
 -- Buys the vehicles a build held back (result.held) at the depots it found,
--- once the player said yes (spec 11.83). ctx: progress, noteBuy as
+-- once the player said yes (spec 11.83). ctx: progress, noteBuy, noteSell as
 -- build.run's. done(result): { bought, boughtTrams, missingBuses,
--- missingTrams, reason, tramReason, buyError } as a build's.
-function build.buyHeld(held, ctx, done)
+-- missingTrams, reason, tramReason, buyError } as a build's, with what the
+-- switches waiting among them came to (sold, switches, made).
+-- no: the answer was no: nothing is bought, and those switches stop there.
+function build.buyHeld(held, ctx, done, no)
 	local result = { bought = 0, boughtTrams = 0, missingBuses = 0, missingTrams = 0 }
 	local fails, steps = {}, {}
-	for i, o in ipairs(held) do
-		steps[i] = function(next, stop) build.buyLine(o, ctx, result, fails, next, stop) end
+	for _, o in ipairs(held) do
+		local run = o.run
+		if run then
+			steps[#steps + 1] = function(next, stop)
+				local function after()
+					run.held = run.held - 1
+					if run.held > 0 then return next() end
+					run.settle(nil, result, next, stop)
+				end
+				local g = planMod.group(run.state, o.g.id)
+				-- (an Undo makes the plan's groups anew: o.g is not in it then)
+				if g ~= o.g or planMod.signature(run.state, g) .. "|" .. planMod.routeKey(g) ~= run.plan then
+					run.why = "changed"
+				elseif no then
+					o.item.why = "far"
+				else
+					return kindswitch.chain(build, o, ctx, result, fails, after)
+				end
+				after()
+			end
+		elseif not no then
+			steps[#steps + 1] = function(next, stop) build.buyLine(o, ctx, result, fails, next, stop) end
+		end
 	end
 	chain(steps, function(reason)
 		result.reason = reason or result.reason

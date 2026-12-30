@@ -56,6 +56,8 @@ function data()
 	add("Window!bhp-window", { minSize = { W + SIDE + 24, -1 }, maxSize = { WINDOW_MAX_W, WINDOW_MAX_H },
 		anchorPoint = { 0, 0.5 }, margin = { 0, 0, 0, 30 } })
 	add("Window!bhp-window Window::Content", { padding = { 8, 8, 8, 8 } })
+	add("Window!bhp-settings", { anchorPoint = { 0.5, 0.5 } })
+	add("Window!bhp-settings Window::Content", { padding = { 8, 8, 8, 8 } })
 	add("R::Component!bhp-row", { margin = { 2, 0, 2, 0 } })
 	add("R::Component!bhp-row Button", { margin = { 0, 4, 0, 0 } })
 	add("TextView!bhp-text", { textAutoWrap = false })
@@ -598,6 +600,7 @@ function data()
 		padding = { 0, COVER_PAD, 0, 0 }, margin = { 0, 0, 0, 0 } })
 	add("R::Component!bhp-cover > BoxLayout", { innerSpacing = { okS and section.GAP or 8, 0 } })
 	add("R::Component!bhp-cover R::Component!bhp-value", { gravity = { 0, 0.5 } })
+	add("R::Component!bhp-cover Button!bhp-small", { gravity = { 0, 0.5 } })
 	-- the two icons drawn 24, as the kinds' (their @2x 48)
 	-- the ranges toggle's coverage picture in the bar over the map (the
 	-- mapbar mock's s20)
@@ -635,15 +638,49 @@ function data()
 	-- the lines tab's hub list fills its card (the mock's ComboBox)
 	add("ComboBox!bhp-hubsel", { minSize = { INNER, -1 }, maxSize = { INNER, -1 } })
 	-- the consists bought (spec 3.5 6):
-	-- the kind's icon and the list filling the rest of the tab; 4 between
+	-- the kind's icon, the list filling the rest of the tab and the "+"; 4
+	-- between them, 4 between
+	-- The rows over the text of the question about a far depot (spec 11.91,
+	-- replace_dialog.lua). With base's own prefix, so they go before its rules
+	-- for the dialog's ScrollArea and Button; the height and the text's width
+	-- are its text's (popover_react_util.css.lua: 240, 400)
+	do
+		local ASK = "Window!popover!dialog R::DialogWindowContent "
+		local ROW = okS and section.FAR_ROW or 400
+		-- (a dialog's empty part, replace_dialog.lua onGone: it takes no room)
+		add(ASK .. "R::Component!bhp-dialog-hook", { size = { 0, 0 }, margin = { 0, 0, 0, 0 }, padding = { 0, 0, 0, 0 } })
+		-- a warning over the text (onGone's warn), as wide as the text
+		add(ASK .. "TextView!bhp-dialog-warn", { size = { ROW, -1 }, textAutoWrap = true, margin = { 16, 0, 0, 0 },
+			gravity = { 0.5, 0.5 }, color = C.Warning })
+		add(ASK .. "ScrollArea!bhp-fardepot-rows", { maxSize = { -1, 240 }, margin = { 16, 0, 0, 0 }, gravity = { -1, -1 } })
+		add(ASK .. "R::Component!bhp-fardepot-col", { gravity = { 0.5, 0 } })
+		add(ASK .. "R::Component!bhp-fardepot-col > BoxLayout", { innerSpacing = { 0, 4 } })
+		add(ASK .. "R::Component!bhp-fardepot-row > BoxLayout", { innerSpacing = { 0, 0 } })
+		add(ASK .. "Button!bhp-fardepot-show", { margin = { 0, 0, 0, 8 }, padding = { 4, 8, 4, 8 }, gravity = { 0, 0.5 } })
+		add(ASK .. "TextView!bhp-fardepot-label", { textAutoWrap = false })
+		add(ASK .. "TextView!bhp-fardepot-full", { size = { ROW, -1 }, textAutoWrap = true, margin = { 16, 0, 0, 0 },
+			gravity = { 0.5, 0.5 } })
+		if okS then
+			for w = section.FAR_ROW_MIN, section.FAR_ROW_MAX, section.FAR_ROW_STEP do
+				add(ASK .. "TextView!" .. section.farRowClass(w), { size = { w, -1 }, textAutoWrap = true, gravity = { 0, 0.5 } })
+			end
+		end
+	end
 	-- the two rows as between the foot's other rows, 8 over the first (the
 	-- mock's 12 screen px at 1.5: wider than the rows' gap)
 	add("R::Component!bhp-consist-row", { margin = { 4, 0, 0, 0 } })
 	add("R::Component!bhp-consist-first", { margin = { 8, 0, 0, 0 } })
-	local CONSIST_W = TAB_INNER - (okS and section.SMALL_ICON or 18) - 4
+	local CONSIST_ICON = okS and section.CONSIST_ICON or 22
+	local CONSIST_W = TAB_INNER - CONSIST_ICON - 4 - SMALL - 4
 	add("ComboBox!bhp-consist", { minSize = { CONSIST_W, -1 }, maxSize = { CONSIST_W, -1 } })
 	add("ComboBox!bhp-consist-in", { minSize = { CONSIST_W - (TAB_INNER - CARD_W), -1 },
 		maxSize = { CONSIST_W - (TAB_INNER - CARD_W), -1 } })
+	-- the icon's place, the same on both rows, so the list stays where it is
+	-- when the current group's kind changes (spec 11.93; lit further below)
+	add("R::Component!bhp-consist-icon", with(box({ CONSIST_ICON, CONSIST_ICON }), { gravity = { 0, 0.5 } }))
+	local ICON_GAP = (CONSIST_ICON - SMALL_ICON) / 2
+	add("R::Component!bhp-consist-icon ImageView", with(box({ SMALL_ICON, SMALL_ICON }),
+		{ margin = { ICON_GAP, ICON_GAP, ICON_GAP, ICON_GAP } }))
 	-- a line row's direction's word ("右回り"), before its buttons
 	local LANE_W = okS and section.LANE_W or 46
 	add("TextView!bhp-lane", { minSize = { LANE_W, -1 }, margin = { 0, okS and section.LANE_MARGIN or 4, 0, 0 } })
@@ -808,6 +845,25 @@ function data()
 		end
 		return c
 	end
+	-- the consist list of the current group's kind (ui.lua consistRow, spec
+	-- 11.93): the icon on the ground of a chosen segment, round as the "+",
+	-- and the closed box's edge in base's hover of that colour. The edge is
+	-- ComboBox::Button's borderImage in its borderColor (builtin.css.lua
+	-- 616-635). With the mouse on it the edge stays (base's hover edge is
+	-- darker); pressed, greyed and open are base's own (636-671), written
+	-- again after it as CUR_SEG's are, whichever way the game ranks rules
+	local CON = "R::Component!bhp-consist-row!bhp-consist-current "
+	local EDGE = shade(C.AccentMedium, "getHoverFromRaw")
+	-- (#77a8d9, what base's shade makes of it, when that cannot be asked)
+	if EDGE == C.AccentMedium then EDGE = { 0.467, 0.659, 0.851, 1 } end
+	add(CON .. "R::Component!bhp-consist-icon", { backgroundColor1 = C.AccentMedium,
+		backgroundImage1 = nine("::/gui/entity_window/design/collapsible_button_surface.tga", SMALL_NINE) })
+	add(CON .. "ComboBox::Button", { borderColor = EDGE })
+	add(CON .. "ComboBox::Button:hover", { borderColor = EDGE })
+	add(CON .. "ComboBox::Button:active", { borderColor = C.Invisible })
+	add(CON .. "ComboBox:disabled ComboBox::Button", { borderColor = C.NeutralMedium })
+	add(CON .. "ComboBox::Button!above", { borderColor = C.Invisible })
+	add(CON .. "ComboBox::Button!below", { borderColor = C.Invisible })
 	local GB, GBC = "Button!bhp-gamebar", "Button!bhp-gamebar!bhp-gamebar-checked"
 	add(GB, { padding = { 2, 4, 2, 4 }, minSize = { 32, 28 }, maxSize = { 32, 28 },
 		gravity = { 0, 0.5 }, backgroundColor1 = C.Invisible, borderColor = C.Invisible })
@@ -895,6 +951,19 @@ function data()
 	-- FloatingLayout > *") for one as wide as its word. The route bar's
 	-- gravity { 0, 0.5 } is now on its own words only (bhp-route-text): it
 	-- also hit the switch's words and put them at the left
+	-- the settings' choices (settings_window.lua, spec 11.90): the mock's
+	-- small words, one width for an item's buttons, a class per px as the
+	-- route switch's
+	local SEG_PAD = okS and section.SEG_PAD_X or 8
+	add("ToggleButtonGroup!bhp-set-seg ToggleButton", { padding = { 3, SEG_PAD, 3, SEG_PAD } })
+	for w = okS and section.SET_W_MIN or 60, okS and section.SET_W_MAX or 216 do
+		add("ToggleButtonGroup!bhp-setw-" .. string.format("%d", w) .. " ToggleButton", { minSize = { w - 2 * SEG_PAD, SEG_H } })
+	end
+	add("R::Component!bhp-set-turn", { gravity = { 0.5, 0.5 } })
+	add("R::Component!bhp-set-turn > BoxLayout", { innerSpacing = { TIGHT, 0 } })
+	add("ImageView!bhp-set-icon", with(box({ 18, 18 }), { gravity = { 0, 0.5 } }))
+	add("ToggleButtonGroup!bhp-set-seg ToggleButton!checked ImageView", { color = C.BaseVeryDark })
+	add("R::Component!bhp-set-foot", { margin = { 4, 0, 0, 0 } })
 	add("TextView!bhp-seg-word", { textAlignment = { 0.5, 0.5 }, gravity = { 0.5, 0.5 } })
 	-- the kinds' icons: drawn 24 (their @2x size), white, and BaseVeryDark
 	-- on the chosen one's AccentMedium (the kit's tf3-segment
