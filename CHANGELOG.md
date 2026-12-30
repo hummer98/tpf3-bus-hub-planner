@@ -7,6 +7,8 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-30
+
 ### Added
 - Planner settings: the new gear button at the right end of the row with the tabs opens a small
   window. You can choose how far away a depot must be before the planner asks about buying

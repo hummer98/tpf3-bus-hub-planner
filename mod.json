@@ -1,6 +1,6 @@
 {
 	"modId": "hummer_bus_hub_planner",
-	"revision": 10800,
+	"revision": 10900,
 	"severityAdd": "None",
 	"severityRemove": "None",
 	"visible": true,
