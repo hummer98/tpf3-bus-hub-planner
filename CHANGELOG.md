@@ -7,6 +7,10 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+### Changed
+- Released again so that it reaches consoles too; the upload of 1.10.0 for consoles failed. The mod
+  itself is the same as 1.10.0.
+
 ## [1.10.0] - 2027-01-01
 
 ### Added

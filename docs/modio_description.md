@@ -8,9 +8,9 @@
 
 Im Spiel ist die Mod auf Deutsch. Die ganze Beschreibung kannst du dir im Browser übersetzen lassen: Öffne mod.io/g/transportfever3/m/bus-tram-hub-planner und nutze die Übersetzungsfunktion des Browsers.
 
-**v1.10.0 (2027-01-01)** — Right-click the hub on the Lines tab's map to choose whether the selected group stops there. A loop left with only two stops, counting the hub, now becomes an out-and-back line by itself, so you can build it right away.
+**v1.10.1 (2027-01-01)** — The same mod as v1.10.0, released again so that it reaches consoles too. New in v1.10: right-click the hub on the Lines tab's map to choose whether the selected group stops there. A loop left with only two stops, counting the hub, now becomes an out-and-back line by itself, so you can build it right away.
 
-**v1.10.0（2027-01-01）** — 路線タブの地図でハブを右クリックすると、選択中のグループがハブに停車するかどうかを選べます。停留所がハブを含めて 2 つに減ったループは、自動で往復に替わり、そのまま路線を作れます。
+**v1.10.1（2027-01-01）** — コンソールにも届けるための出し直しです。中身は v1.10.0 と同じです。v1.10 の新しい機能: 路線タブの地図でハブを右クリックすると、選択中のグループがハブに停車するかどうかを選べます。停留所がハブを含めて 2 つに減ったループは、自動で往復に替わり、そのまま路線を作れます。
 
 # English
 
