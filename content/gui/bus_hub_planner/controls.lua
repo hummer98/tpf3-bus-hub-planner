@@ -1360,12 +1360,12 @@ function controls.chooseConsist(m, kind, key)
 	return model.chooseConsist(m, kind, key)
 end
 
--- The "+" beside a consist list (spec 11.85): base's vehicle store at the
+-- The "+" beside the buses' list (spec 11.85): base's vehicle store at the
 -- player's depot nearest the hub, looked for again now; what is bought there
 -- comes to the list (consistadd.lua). Main thread. Returns whether the store
 -- will open, and why not (model.canAddConsist's, "error").
 function controls.openConsistStore(m, kind, gameCtx)
-	if kind ~= "bus" and kind ~= "tram" then return false, "kind" end
+	if kind ~= "bus" then return false, "kind" end
 	model.refreshAddDepots(m, true)
 	local can, why = model.canAddConsist(m, kind)
 	if not can then return false, why end

@@ -8,25 +8,35 @@ What it checks (docs/i18n.md):
      placeholders ({group}, {n}, ...) and en's number of line breaks;
   2. every character is in the language's font (Lato or Noto Sans CJK),
      and none is U+2011;
-  3. the tooltips' lines are within 800 at the tooltip font, and the text
-     much wider than its English is listed as a note
-     (luajit tests/i18n_widths.lua <lang>);
+  3. no tooltip has a line wider than the screen, where the game cuts it,
+     at the largest text size (tools/widths). Listed as notes: a tooltip
+     close to that, one with a line past 800 (hard to read), and a text much
+     wider than its English;
   4. the window's layout tests in that language
      (luajit tests/run_game.lua, narrowed to it by BHP_LANGS): a row past
      its card, a word past its button. Skipped with --quick (about a
      minute).
 Prints one line per problem: "<lang> <key>: <what>". Exit code 0 when there
-is none. 3 and 4 read the repository's strings.json, so --strings (another
-file) runs 1 and 2 only.
+is none. 4 reads the repository's strings.json, so --strings (another file)
+runs 1 to 3 only.
 """
 import os
 import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(1, os.path.join(sys.path[0], "widths"))
 import i18n_lib  # noqa: E402
+import rules  # noqa: E402
+import table  # noqa: E402
 
 ROOT = i18n_lib.ROOT
+# the aim for a translation's width against its English. Not for Japanese,
+# Korean and Chinese: so few letters that the ratio says little
+RATIO = 1.3
+CJK = ("ja", "ko", "zh_CN", "zh_TW")
+# the languages the texts were written in
+SOURCES = ("en", "ja")
 
 
 def static_problems(strings, lang, fonts=None):
@@ -51,16 +61,50 @@ def run(cmd, env=None):
     return p.returncode, p.stdout + p.stderr
 
 
-def width_lines(lang):
-    """3: (problems, notes) as printed by tests/i18n_widths.lua."""
-    code, out = run(["luajit", "tests/i18n_widths.lua", lang])
-    problems = [l[len("PROBLEM "):] for l in out.splitlines()
-                if l.startswith("PROBLEM ")]
-    notes = [l[len("NOTE "):] for l in out.splitlines()
-             if l.startswith("NOTE ")]
-    if code != 0 and not problems:
-        problems.append("%s -: tests/i18n_widths.lua failed: %s" % (
-            lang, out.strip()[-500:]))
+def is_tip(key):
+    """Whether a key's text is a tooltip."""
+    return "TIP" in key
+
+
+def is_setting(key):
+    """Whether a key's text stands in the game's settings window (mod.json),
+    which may draw it in another font."""
+    return key.startswith("BHP_SET_")
+
+
+def width_lines(strings, lang, widths=None):
+    """3: (problems, notes), each "<lang> <key>: <what>", by key."""
+    t = widths or table.Table()
+    problems, notes = [], []
+    for key, text in sorted(strings[lang].items()):
+        if not isinstance(text, str):
+            continue
+        en = strings["en"].get(key)
+        if is_tip(key):
+            own = is_setting(key)
+            sources = [] if lang in SOURCES else [
+                (s, strings[s][key]) for s in SOURCES
+                if isinstance(strings.get(s, {}).get(key), str)]
+            verdict, long = t.tooltip(lang, text, sources, settings=own)
+            at = "%s %s: a tooltip line is %%d wide at the text size %%s, %%s" % (
+                lang, key)
+            if verdict != rules.FITS:
+                (problems if verdict == rules.OVER else notes).append(at % (
+                    t.width(lang, "tooltip", "large", text, own), "large",
+                    "the screen has room for %d" % rules.TIP_CUT))
+            if long:
+                notes.append(at % (
+                    t.width(lang, "tooltip", "small", text, own), "small",
+                    "hard to read past %d%s" % (
+                        rules.TIP_LONG,
+                        ", and wider than the original" if long["wider"]
+                        else "")))
+        if lang != "en" and lang not in CJK and isinstance(en, str):
+            e = t.width("en", "body", "small", en)
+            w = t.width(lang, "body", "small", text)
+            if e > 0 and w > e * RATIO:
+                notes.append("%s %s: %d wide, en %d (%.2f x)" % (
+                    lang, key, w, e, w / e))
     return problems, notes
 
 
@@ -98,14 +142,14 @@ def main(argv):
     for l, key, msg in static_problems(strings, lang):
         print("%s %s: %s" % (l, key, msg))
         bad += 1
-    if path is None and isinstance(strings.get(lang), dict):
-        problems, notes = width_lines(lang)
+    if isinstance(strings.get(lang), dict):
+        problems, notes = width_lines(strings, lang)
         for p in problems:
             print(p)
         bad += len(problems)
         for n in notes:
             print("note: " + n)
-        if not quick:
+        if path is None and not quick:
             for f in layout_failures(lang):
                 print(f)
                 bad += 1

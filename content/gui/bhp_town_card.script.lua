@@ -1,8 +1,17 @@
 -- Bus Hub Planner: the town window section (bhp_town_card.res.lua). The
 -- button that opens the planner window (ui.lua), alone: the section's title
 -- names the planner, and a sentence above the button only repeated it.
--- A failure leaves the town window as it was and logs one line.
+-- A failure leaves the town window as it was (NONE) and logs one line.
 local module = nil
+
+-- What bhp_town_card.res.lua names, for when build() fails: base's
+-- usePlugins calls a plugin whether it is there or not, and a nil one takes
+-- the game's whole UI down. Plain functions that need no other file; a
+-- plugin that gives nil adds nothing.
+local NONE = {
+	Plugin = function() return nil end,
+	condition = function() return false end,
+}
 
 local function build()
 	local builtin = ug_require "::/gui/main/builtin.lua"
@@ -85,6 +94,9 @@ function data()
 				require("hummer_bus_hub_planner::/gui/bus_hub_planner/diag.lua").error("load town section", result)
 			end)
 			result = {}
+		end
+		for name, fn in pairs(NONE) do
+			if result[name] == nil then result[name] = fn end
 		end
 		module = result
 	end

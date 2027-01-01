@@ -181,8 +181,15 @@ KINDS.list = enum({ "stops", "vehicles" })
 -- the consists' lists (spec 3.5 6) and a line row of a group both ways
 KINDS.vkind = enum({ "bus", "tram" })
 KINDS.lane = enum({ "cw", "ccw" })
--- a consist's key as state.consists lists it: model ids in order, "id,id"
+-- what the consist window's e2e command does (consist_picker/window.lua act)
+KINDS.consistwhat = enum({ "new", "edit", "copy", "delete", "answer", "show", "sort", "add", "more", "less", "flip", "move", "name",
+	"save", "use", "back" })
+KINDS.consistcol = enum({ "capacity", "topSpeed", "length", "price" })
+KINDS.rowplace = enum({ "before", "after" })
+-- a consist's key as state.consists lists it: model ids in order, "id,id"; a
+-- tram's saved one "saved:<id>", the one not saved "once"
 function KINDS.consistkey(v)
+	if v == "once" or type(v) == "string" and v:match("^saved:%d+$") then return v end
 	if type(v) ~= "string" or not v:match("^%d+[%d,]*$") or v:match(",,") or v:match(",$") then
 		return nil, 'a consist key as state.consists lists it ("1234" or "1234,1234,1240")'
 	end
@@ -386,11 +393,17 @@ proto.COMMANDS = {
 		description = "spec 11.40 3, test maps only: a press of a built line row's occupancy, its occupancy record's button, by the click's function: opens the field under the row or closes it. k: the row (2: a loop both ways' anticlockwise) or lane cw / ccw; none: 1. Every built line's row has the button, with vehicles or not (spec 11.66). Window only, no Undo. Answers changed, open and why (group, line); state lineRows[].recOpen" },
 	consist = { tag = "changes", planner = true,
 		args = { kind = { kind = "vkind", required = true }, key = { kind = "consistkey", required = true } },
-		description = "choose the consist to buy in the lines tab's bus or tram list (key as state.consists lists it). Buys nothing, no Undo step, the plan unchanged. Answers changed and chosen" },
+		description = "choose the consist to buy in the lines tab's bus or tram list (key as state.consists lists it: a tram's pick where it has one, saved:<id> or once). Buys nothing, no Undo step, the plan unchanged. Answers changed and chosen" },
 	consistadd = { tag = "changes", planner = true, args = { kind = { kind = "vkind", required = true } },
-		description = "spec 11.85: the + beside the bus or tram list: base's vehicle store at the player's depot nearest the hub, some frames later (state.consistAdd.open). Answers changed, why (nodepot, busy, farDepot, unread, error)" },
+		description = "spec 11.85: the + beside the bus list: base's vehicle store at the player's depot nearest the hub, some frames later (state.consistAdd.open). Answers changed, why (nodepot, busy, farDepot, unread, error; tram has none: kind)" },
+	consistwin = { tag = "changes", planner = true, args = { open = { kind = "onoff" } },
+		description = "the trams' consist window: on (the default) opens it by its button's function, off closes it by its x's. Answers changed, open (state.consistWin)" },
+	consistedit = { tag = "changes", planner = true, args = { what = { kind = "consistwhat", required = true }, key = { kind = "text" },
+			i = { kind = "positive" }, to = { kind = "positive" }, place = { kind = "rowplace" }, col = { kind = "consistcol" },
+			text = { kind = "text" }, yes = { kind = "onoff" } },
+		description = "a press in the open consist window, by the buttons' own functions. The list: show (key), sort (col), new, edit, copy, delete (asks), answer (yes on, off), use (chooses it and closes). The editor: add (key: a row of state.consistWin.lists), more, less, flip (i), move (i, to, place before or after: a drag's), name (text), sort, save, use, back. Buys nothing; save and delete change the save's list (test maps only). Answers changed, why, open; the window in state.consistWin" },
 	consistgot = { tag = "changes", planner = true, args = { vehicle = { kind = "entity", required = true } },
-		description = "spec 11.85: a vehicle just bought in a depot, handed over as the store opened by consistadd hands it: its consist goes to its kind's list and is chosen, and the vehicle is SOLD, only when it is the player's, on no line, in its depot and bought within a day. Test maps only. Answers changed (listed), key, sold (the game answered already), why; state.consistAdd" },
+		description = "spec 11.85: a vehicle just bought in a depot, handed over as the store opened by consistadd hands it: a bus's consist goes to the list and is chosen, and the vehicle (a tram too) is SOLD, only when it is the player's, on no line, in its depot and bought within a day. Test maps only. Answers changed (listed), key, sold (the game answered already), why; state.consistAdd" },
 	settings = { tag = "changes", planner = true, args = { open = { kind = "onoff" } },
 		description = "spec 11.90: the planner's settings window: on (the default) opens it by the gear's function, off closes it by its x's. Answers changed, open (state.settings.window)" },
 	setting = { tag = "changes", planner = true, args = { key = { kind = "settingkey", required = true },
@@ -763,6 +776,7 @@ function proto.answer(rep)
 	-- says (spec 3.7 11.11)
 	if rep.op == "consist" then out.chosen = rep.chosen end
 	if rep.op == "addconsist" or rep.op == "replace" or rep.op == "fardepot" or rep.op == "consistadd" then out.why = rep.why end
+	if rep.op == "consistwin" or rep.op == "consistedit" then out.open, out.why = rep.open == true, rep.why end
 	if rep.op == "fardepotshow" then out.why, out.shownDepot = rep.why, rep.shownDepot end
 	if rep.op == "settings" then out.open = rep.open == true end
 	if rep.op == "setting" then out.values = rep.values end
@@ -1774,7 +1788,7 @@ function proto.state(input)
 				failed = #(t.lastRun.failed or {}), cost = t.lastRun.cost } or nil }
 	end
 	-- the consists the planner buys (spec 3.5 6: bus and tram, each list
-	-- { key, models, label, capacity, count, newest, noise, added }, chosen,
+	-- { key, pick, name, models, label, capacity, count, newest, noise, added }, chosen,
 	-- why, group, none (no passenger consist of the kind runs), current (lit:
 	-- the current group buys it), candidates {
 	-- id, noise, capacity, from } when none runs;
@@ -1789,6 +1803,26 @@ function proto.state(input)
 			out.consists[kind] = { list = array(type(k.list) == "table" and k.list or {}), chosen = k.chosen, why = k.why,
 				group = k.group, none = k.none, current = k.current, candidates = type(k.candidates) == "table" and array(k.candidates) or nil }
 		end
+	end
+	-- the trams' consist window (consist_picker/window.lua look): open; up:
+	-- screen (pick, edit), sel, chosen, once, saved (how many), savedRead,
+	-- sort, asc, msg, ask, lists { kind (saved, running, onsale; motors,
+	-- trailers), note, rows }, can { why not, or "yes" }, sums, and in the
+	-- editor edit { id, name, print, rows, warn }, onSale, left { file, name,
+	-- why } (not on sale), saleErr
+	if ui and type(ui.consistWin) == "table" then
+		local w = ui.consistWin
+		local copy = {}
+		for k, v in pairs(w) do copy[k] = v end
+		if w.lists then
+			copy.lists = array({})
+			for i, l in ipairs(w.lists) do copy.lists[i] = { kind = l.kind, note = l.note, rows = array(l.rows) } end
+		end
+		if w.left then copy.left = array(w.left) end
+		if w.edit then
+			copy.edit = { id = w.edit.id, name = w.edit.name, print = w.edit.print, warn = w.edit.warn, rows = array(w.edit.rows) }
+		end
+		out.consistWin = copy
 	end
 	-- base's store opened to add a consist (spec 11.85): { open, phase, why,
 	-- kind, depot, depots (found now, by kind), got (remembered), sold, kept

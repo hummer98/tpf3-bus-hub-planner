@@ -5611,66 +5611,107 @@ local function build()
 	end
 
 	-- The consist the planner buys of a kind (spec 3.5 6, 11.11): the kind's
-	-- icon, base's ComboBox of the consists running on the player's lines and
-	-- those added (with none running, the quietest model on sale too, spec
-	-- 11.59; model.refreshConsists) and the "+" that adds one (spec 11.85),
-	-- the chosen one shown; its tooltip the whole
+	-- icon, then the one chosen. Buses: base's ComboBox of the consists running
+	-- on the player's lines and those added (with none running, the quietest
+	-- model on sale too, spec 11.59; model.refreshConsists) and the "+" that
+	-- adds one (spec 11.85); its tooltip the whole
 	-- text (a long one is cut in the box). An empty list: the box greyed
 	-- (Meta.enabled, react.d.tl 97-107; base's ComboBox:disabled rules,
 	-- builtin.css.lua 662, 729) [ソース] with its one sentence. Choosing buys
 	-- nothing. Which way it opens is base's (no parameter in ComboBoxParam,
 	-- builtin.d.tl 1035-1047; attach-above is the engine's) [ソース].
+	-- Trams: a button that opens the consist window.
 	-- first: the upper of the two (its margin over it, the mock's 12 px)
 	-- inScroll: in the group list (foot's inScroll), as wide as a section
 	-- The current group's kind (model.currentKind) is lit by a class on the
 	-- row (spec 11.93): the icon's ground and the box's edge, so the box's
 	-- own classes, which size it, are the same lit or not. Both stay
 	-- pressable: "Build lines" buys for the other groups too
-	local function consistRow(m, kind, refresh, first, inScroll)
-		local c = m.consists and m.consists[kind]
+	-- (on the bridge: this function is at Lua's 200 locals)
+	bridge.consistWin = require("hummer_bus_hub_planner::/gui/bus_hub_planner/consistwin.lua").make({ react = react, builtin = builtin,
+		T = T, planner = function() return bridge.planner end, gameCtx = function() return current and current.gameCtx end })
+
+	local consistRow
+	do
+	-- The buses' list
+	local function busBox(m, refresh, inScroll)
+		local c = m.consists and m.consists.bus
 		local list = c and c.list or {}
 		local items, value = {}, nil
 		for i, row in ipairs(list) do
 			items[#items + 1] = comboItem(i, row.label, "bhp-text, " .. B)
 			if row.key == c.chosen then value = i end
 		end
-		local box
 		if #items > 0 then
 			-- (grey while nothing can be chosen, model.chooseConsist)
-			local meta = { class = inScroll and "bhp-consist, bhp-consist-in" or "bhp-consist", tooltip = model.consistTip(m, kind) }
+			local meta = { class = inScroll and "bhp-consist, bhp-consist-in" or "bhp-consist", tooltip = model.consistTip(m, "bus") }
 			if model.editBlocked(m) then meta.enabled, meta.tooltip = false, T("BHP_TIP_BUSY") end
-			box = builtin.ComboBox{ meta = meta, items = items,
-				value = value or 1, onValueChange = guard.wrap("consist " .. kind, function(i)
+			return builtin.ComboBox{ meta = meta, items = items,
+				value = value or 1, onValueChange = guard.wrap("consist bus", function(i)
 					local row = list[i]
 					-- (the list read again can move the chosen row: the same key
 					-- is no choice of the player's)
-					local now = m.consists and m.consists[kind]
+					local now = m.consists and m.consists.bus
 					if row and not (now and now.chosen == row.key)
-						and controls.chooseConsist(m, kind, row.key) then refresh() end
+						and controls.chooseConsist(m, "bus", row.key) then refresh() end
 				end) }
-		else
-			local empty = model.consistText(m, kind)
-			box = builtin.ComboBox{ meta = { class = inScroll and "bhp-consist, bhp-consist-in" or "bhp-consist",
-				enabled = false, tooltip = empty },
-				items = { comboItem(0, empty, "bhp-text, " .. B) }, value = 0 }
 		end
+		local empty = model.consistText(m, "bus")
+		return builtin.ComboBox{ meta = { class = inScroll and "bhp-consist, bhp-consist-in" or "bhp-consist",
+			enabled = false, tooltip = empty },
+			items = { comboItem(0, empty, "bhp-text, " .. B) }, value = 0 }
+	end
+
+	-- The trams' button: the chosen one's pictures, its name cut to the room
+	-- left (the tooltip has it whole) and a pencil; the window's name with
+	-- nothing to choose. It opens while something is bought too: there is
+	-- something to compare, and the window refuses the choice by itself.
+	local function tramBox(m, inScroll)
+		local row = model.chosen(m, "tram")
+		local room = section.consistButtonRoom(inScroll)
+		local pics, used = {}, 0
+		if row then
+			pics, used = bridge.consistWin.pictures(row.sample or { models = row.models }, section.CONSIST_PIC, "bhp-consist-pic",
+				section.CONSIST_PICS, m.fontScale)
+		end
+		local label = section.fit(row and row.label or T("BHP_PICK_OPEN"), section.fonts(m.fontScale).body,
+			room - used - section.GAP_TIGHT - section.SMALL_ICON - (used > 0 and section.GAP_TIGHT or 0))
+		local kids = {}
+		if #pics > 0 then kids[1] = builtin.Component{ meta = { class = "bhp-consist-pics" }, layout = builtin.BoxLayout{ orientation = H, children = pics } } end
+		kids[#kids + 1] = text(label, "bhp-text, " .. B)
+		kids[#kids + 1] = spacer()
+		kids[#kids + 1] = icon("rename", "bhp-consist-pencil")
+		local press = guard.wrap("click consist window", function() bridge.consistWin.open() end)
+		m.pressDrawn = m.pressDrawn or {}
+		m.pressDrawn.consistwin = press
+		return builtin.Button{ meta = { class = inScroll and "bhp-consist-open, bhp-consist-open-in" or "bhp-consist-open",
+			tooltip = T("BHP_PICK_OPEN") .. (row and "\n" .. model.consistTip(m, "tram") or "") },
+			content = builtin.Component{ meta = { class = inScroll and "bhp-consist-line, bhp-consist-line-in" or "bhp-consist-line" }, layout = hbox(kids) },
+			onClick = press }
+	end
+
+	consistRow = function(m, kind, refresh, first, inScroll)
+		-- with no depot: grey, what to do first in its tooltip; while
+		-- something runs, disabled as the other buttons
+		local plus = nil
+		if kind == "bus" then
+			local can, why = model.canAddConsist(m, kind)
+			plus = smallButton("add consist " .. kind, "add", "+", function()
+				controls.openConsistStore(m, kind, current and current.gameCtx)
+				-- (the depots were looked for again)
+				refresh()
+			end, { enabled = can, tooltip = T("BHP_CONSIST_ADD_TIP"), m = m, key = "consistadd:" .. kind,
+				why = why == "nodepot" and T("BHP_CONSIST_ADD_NODEPOT_BUS") or nil })
+		end
+		local class = "bhp-srow, bhp-consist-row" .. (first and ", bhp-consist-first" or "")
+			.. (model.currentKind(m) == kind and ", bhp-consist-current" or "")
+		local place = builtin.Component{ meta = { class = "bhp-consist-icon" }, layout = hbox({ icon(kind) }, 1) }
 		-- keyed: the row "追加する車両" comes and goes over the two, and
 		-- with no key the bus row took the part that was the tram row, its
 		-- text with it (BHP-82; base keys against "taking another
 		-- child's identity", vehicle_store_window.tl 3205)
-		-- with no depot: grey, what to do first in its tooltip; while
-		-- something runs, disabled as the other buttons
-		local can, why = model.canAddConsist(m, kind)
-		local plus = smallButton("add consist " .. kind, "add", "+", function()
-			controls.openConsistStore(m, kind, current and current.gameCtx)
-			-- (the depots were looked for again)
-			refresh()
-		end, { enabled = can, tooltip = T("BHP_CONSIST_ADD_TIP"), m = m, key = "consistadd:" .. kind,
-			why = why == "nodepot" and T(kind == "tram" and "BHP_CONSIST_ADD_NODEPOT_TRAM" or "BHP_CONSIST_ADD_NODEPOT_BUS") or nil })
-		local class = "bhp-srow, bhp-consist-row" .. (first and ", bhp-consist-first" or "")
-			.. (model.currentKind(m) == kind and ", bhp-consist-current" or "")
-		local place = builtin.Component{ meta = { class = "bhp-consist-icon" }, layout = hbox({ icon(kind) }, 1) }
-		return srow({ place, box, plus }, class, nil, 3, nil, "consist-" .. kind)
+		return srow({ place, kind == "bus" and busBox(m, refresh, inScroll) or tramBox(m, inScroll), plus }, class, nil, 3, nil, "consist-" .. kind)
+	end
 	end
 
 	-- Whether the lines tab's whole side scrolls: an open stop list needs LIST_ROWS_MIN rows under its
@@ -6714,6 +6755,7 @@ local function build()
 			-- and base's store opened to add a consist
 			consistadd.close("planner")
 			settingsWin.close()
+			bridge.consistWin.close()
 			diag.mark("open: old window removed")
 			local entry
 			local function onClose()
@@ -6739,6 +6781,7 @@ local function build()
 				-- and base's store opened to add a consist
 				consistadd.close("planner")
 				settingsWin.close()
+				bridge.consistWin.close()
 				-- the e2e's BHP-33 switches end with the window (fill force:
 				-- discs past the measured size are no state to leave on)
 				controls.resetFillProbe()
@@ -6805,6 +6848,7 @@ local function build()
 		-- the measured widgets (e2e_bridge.measure)
 		nodes = function() return nodes end, WINDOW_ID = WINDOW_ID,
 		SettingsWindow = settingsWin.Window, settingsPress = settingsWin.press,
+		consistWin = bridge.consistWin,
 		-- the marked row's node ref (layoutrect's mark)
 		markRef = markRefOf,
 		-- a failure's dialog of the shown window (refresh; the e2e)

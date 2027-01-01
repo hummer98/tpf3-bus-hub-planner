@@ -26,8 +26,19 @@
 -- hasExpired so). These windows do not answer the remote probe: they are
 -- open in a player's game all the time, and its poll would run there too;
 -- the town window section and the planner answer it.
--- A failure leaves the window as it was and logs one line (guard).
+-- A failure leaves the window as it was (NONE) and logs one line (guard).
 local module = nil
+
+-- What bhp_jump_*.res.lua name, for when build() fails, or one window's
+-- plugin in it: base's usePlugins calls a plugin whether it is there or not,
+-- and a nil one takes the game's whole UI down. Plain functions that need no
+-- other file; a plugin that gives nil adds nothing.
+local NONE = {
+	LinePlugin = function() return nil end,
+	VehiclePlugin = function() return nil end,
+	StationPlugin = function() return nil end,
+	condition = function() return false end,
+}
 
 local function build()
 	local builtin = ug_require "::/gui/main/builtin.lua"
@@ -124,6 +135,9 @@ function data()
 				require("hummer_bus_hub_planner::/gui/bus_hub_planner/diag.lua").error("load window buttons", result)
 			end)
 			result = {}
+		end
+		for name, fn in pairs(NONE) do
+			if result[name] == nil then result[name] = fn end
 		end
 		module = result
 	end

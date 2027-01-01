@@ -13,6 +13,7 @@ local coverage = require "hummer_bus_hub_planner::/gui/bus_hub_planner/coverage.
 local trace = require "hummer_bus_hub_planner::/gui/bus_hub_planner/trace.lua"
 local diag = require "hummer_bus_hub_planner::/gui/bus_hub_planner/diag.lua"
 local lifespan = require "hummer_bus_hub_planner::/gui/bus_hub_planner/lifespan.lua"
+local catalog = require "hummer_bus_hub_planner::/gui/bus_hub_planner/consist_picker/catalog.lua"
 local read = {}
 
 -- Every call goes to the record (trace.lua: kind "log"; a repeat counted
@@ -46,6 +47,9 @@ function read.log(key, msg, level, data, each)
 	reported[key] = true
 	if debugPrint then pcall(debugPrint, "[BHP] " .. level .. " " .. tostring(msg)) else pcall(print, "[BHP] " .. level .. " " .. tostring(msg)) end
 end
+
+-- the consist picker knows nothing of the planner: its failures are told here
+catalog.log = read.log
 
 -- The slow path searches (over PATH_SLOW_MS) since the last report, told
 -- as one line a recalculation (read.slowReport; model.prepareWays, the end
@@ -2813,15 +2817,19 @@ end
 
 -- What the consist lists need of a model (consist.lua): { id, name,
 -- capacity, topSpeed, electricOnly, onRoad, price, tram }, read once per
--- model while the game runs (a model's metadata does not change). The
--- price is metadata.cost.price, as the vehicle store shows a part's
+-- model while the game runs, but the price: a mod may change it while the game
+-- runs, and the consist window shows the same one (catalog.forget). It
+-- is metadata.cost.price, as the vehicle store shows a part's
 -- (vehicle_store_window.tl 3786-3796) [ソース]; whether it is the price
 -- with the difficulty applied (postRun scales it) [推測].
 -- A model that cannot be read gives {} (consist.label shows its id).
 local infoCache = {}
 function read.modelInfo(id)
 	if type(id) ~= "number" then return {} end
-	if infoCache[id] then return infoCache[id] end
+	if infoCache[id] then
+		infoCache[id].price = catalog.car(id).price
+		return infoCache[id]
+	end
 	local okD, md = pcall(function() return api.res.modelRep.get(id).metadata end)
 	if not okD or type(md) ~= "table" and type(md) ~= "userdata" then
 		read.log("modelinfo", "model " .. tostring(id) .. " not read: " .. tostring(md))
@@ -2832,10 +2840,7 @@ function read.modelInfo(id)
 	local cap, known = read.modelCapacity(id)
 	-- (capacity nil: the seats were not read)
 	local info = { id = id, name = titleOf(md, file), capacity = known and cap or nil, topSpeed = topSpeedOf(md) }
-	pcall(function()
-		local p = md.cost.price
-		if type(p) == "number" then info.price = p end
-	end)
+	info.price = catalog.car(id).price
 	local tv = nil
 	pcall(function() tv = md.transportVehicle end)
 	local tram = enum("Carrier.TRAM")
@@ -2862,53 +2867,7 @@ end
 -- its parts; type.d.tl 1557-1569 [ソース]). Also { n, first }: how many
 -- vehicles could not be read and the first error (state.consists.readErr).
 function read.consistVehicles(player)
-	local out, errs = {}, { n = 0 }
-	local function fail(msg)
-		errs.n = errs.n + 1
-		if not errs.first then errs.first = msg end
-	end
-	local okL, lines = pcall(api.engine.system.lineSystem.getLinesForPlayer, player or read.player())
-	if not okL or type(lines) ~= "table" then
-		fail("getLinesForPlayer: " .. tostring(lines))
-		return out, errs
-	end
-	for _, l in ipairs(lines) do
-		local okV, vs = pcall(api.engine.system.transportVehicleSystem.getLineVehicles, l)
-		if not okV or type(vs) ~= "table" then
-			fail("getLineVehicles " .. tostring(l) .. ": " .. tostring(vs))
-		else
-			for _, v in ipairs(vs) do
-				local tv = read.comp(v, "TRANSPORT_VEHICLE")
-				local kind = read.vehicleCarrier(v, tv)
-				-- trains, ships and aircraft: their configs are not read (the
-				-- lists are of buses and trams; this runs every 10 s)
-				if kind == "bus" or kind == "tram" then
-					local rec = { entity = v, line = l, kind = kind, models = {}, reversed = {} }
-					local ok, err = pcall(function()
-						local cfg = tv.transportVehicleConfig
-						local best = nil
-						for i, part in ipairs(cfg.vehicles) do
-							rec.models[i] = part.part.modelId
-							rec.reversed[i] = part.part.reversed == true
-							local t = part.purchaseTime
-							if type(t) == "number" and (best == nil or t > best) then best = t end
-						end
-						rec.purchase = best
-						local groups, mu = {}, {}
-						pcall(function() for i, n in ipairs(cfg.vehicleGroups) do groups[i] = n end end)
-						pcall(function() for i, f in ipairs(cfg.muFileNames) do mu[i] = f end end)
-						rec.groups = #groups > 0 and groups or nil
-						rec.mu = #mu > 0 and mu or nil
-					end)
-					if ok and #rec.models > 0 then
-						out[#out + 1] = rec
-					else
-						fail("vehicle " .. tostring(v) .. ": " .. tostring(ok and "no parts" or err))
-					end
-				end
-			end
-		end
-	end
+	local out, errs = catalog.running(player or read.player(), read.vehicleCarrier)
 	-- (the numbers in data, not in the text: a text that changes would be
 	-- a new failure in diag on every read)
 	if errs.n > 0 then
@@ -3078,10 +3037,19 @@ end
 -- "purchase": read.consistVehicles' purchase is the newest part's, which
 -- consist.lua orders by. life (spec 11.67: the game shows the lifespan):
 -- each one's read.vehicleLife too, as life, its age the text from it.
+-- Second: true when the game answered, so an empty list is a line with no
+-- vehicle; false when it did not (the list is empty then too), and for a
+-- line gone from the game, which may be given an empty list as well.
 function read.lineVehicles(line, life)
 	local out = {}
 	local ok, list = pcall(api.engine.system.transportVehicleSystem.getLineVehicles, line)
-	if not ok or type(list) ~= "table" then return out end
+	if not ok or type(list) ~= "table" then
+		-- (a line gone is no failure: it would be one at every read)
+		if not read.comp(line, "LINE") then return out, false end
+		read.log("linevehicles", "getLineVehicles not read: " .. tostring(list), "warn",
+			{ what = "a line's vehicles (taken as none, its number as not known)", line = line, got = tostring(list) })
+		return out, false
+	end
 	local pax = read.passengerCargo()
 	-- the game's time, once for the line's vehicles
 	local now = (read.gameTime())
@@ -3119,7 +3087,7 @@ function read.lineVehicles(line, life)
 			capacity = cap, model = type(model) == "number" and model or nil, models = models, kind = read.vehicleKind(v, tv),
 			value = okW and type(value) == "number" and value or nil, age = age, oldest = oldest, life = info }
 	end
-	return out
+	return out, #out > 0 or read.comp(line, "LINE") ~= nil
 end
 
 -- Where a station group is: its first station's place (for the hub's bus

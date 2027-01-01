@@ -234,6 +234,10 @@ function bridge.snapshot()
 	if ok then out.windowMoved = wm end
 	out.settings = settings.view()
 	out.settings.window = settingsWin.isOpen()
+	if bridge.consistWin then
+		local okC, cw = pcall(bridge.consistWin.look)
+		out.consistWin = okC and cw or { open = bridge.consistWin.isOpen(), saleErr = tostring(cw) }
+	end
 	local okT, tp = pcall(terminal.read)
 	if okT then out.termPopover = tp end
 	return out
@@ -616,7 +620,7 @@ snapshotOf = function()
 			for i, row in ipairs(c.list or {}) do
 				list[i] = { key = row.key, models = row.models, label = row.label, capacity = row.capacity, count = row.count,
 					newest = row.newest, needsWire = row.needsWire, price = row.price, noise = row.noise,
-					added = row.added }
+					added = row.added, pick = row.pick, name = row.name, quietest = row.quietest }
 			end
 			-- the models on sale the quietest was picked from (spec 11.59)
 			local candidates = nil
@@ -1568,7 +1572,7 @@ RUN.consist = withPlanner(function(m, a)
 	-- a key the list does not have is a mistake in the test, not "no change"
 	if c and #(c.list or {}) > 0 and not consistMod.find(c.list, a.key) then
 		local keys = {}
-		for _, row in ipairs(c.list) do keys[#keys + 1] = row.key end
+		for _, row in ipairs(c.list) do keys[#keys + 1] = row.pick or row.key end
 		return nil, "consist " .. tostring(a.key) .. " is not in the " .. tostring(a.kind) .. " list (" .. table.concat(keys, " / ") .. ")"
 	end
 	local changed = controls.chooseConsist(m, a.kind, a.key)
@@ -1576,10 +1580,28 @@ RUN.consist = withPlanner(function(m, a)
 		disabled = model.editBlocked(m) or not (c and c.list and #c.list > 0) or nil }
 end)
 
--- The "+" beside a consist list (spec 11.85), its click's own function.
+-- The "+" beside the buses' list (spec 11.85), its click's own function.
 RUN.consistadd = withPlanner(function(m, a, p)
 	local opened, why = controls.openConsistStore(m, a.kind, p.gameCtx)
 	return { changed = opened, disabled = not opened or nil, why = why }
+end)
+
+-- The trams' consist window: opened by its button's function, or closed by
+-- its x's.
+RUN.consistwin = withPlanner(function(_, a)
+	local win = bridge.consistWin
+	local was = win.isOpen()
+	if a.open ~= "off" then win.open() else win.close() end
+	return { changed = win.isOpen() ~= was, open = win.isOpen() }
+end)
+
+-- A press in it, by the function its button, head, row or field calls.
+RUN.consistedit = withPlanner(function(_, a)
+	local win, w = bridge.consistWin, a.what
+	local args = ({ show = { a.key }, add = { a.key }, sort = { a.col }, name = { a.text or "", true }, answer = { a.yes == "on" },
+		more = { a.i }, less = { a.i }, flip = { a.i }, move = { a.i, a.to, a.place ~= "after" } })[w] or {}
+	local changed, why = win.run(w, args[1], args[2], args[3])
+	return { changed = changed == true, why = why, open = win.isOpen() }
 end)
 
 -- A vehicle bought in a depot by the test, handed over as base's store hands

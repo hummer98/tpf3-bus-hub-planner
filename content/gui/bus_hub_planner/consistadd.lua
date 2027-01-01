@@ -196,14 +196,15 @@ local function sellBought(vehicle, done)
 end
 
 -- Why the consist of a vehicle is not one for the kind's list: "unread" (and
--- what), else "kind", "freight", "offroad"; nil when it is one.
+-- what), else "kind" (a tram always: theirs are put together in a window of
+-- their own), "freight", "offroad"; nil when it is one.
 local function notForList(v, kind)
 	if v.err or not consistMod.key(v.models) then return "unread", v.err or "its models" end
 	if v.kind == nil then return "unread", "its carrier" end
 	for _, id in ipairs(v.models) do
 		if read.modelInfo(id).capacity == nil then return "unread", "model " .. tostring(id) end
 	end
-	if v.kind ~= kind then return "kind" end
+	if v.kind ~= kind or kind == "tram" then return "kind" end
 	if not consistMod.passenger(v.models, read.modelInfo) then return "freight" end
 	if not consistMod.onRoad(v.models, read.modelInfo) then return "offroad" end
 	return nil

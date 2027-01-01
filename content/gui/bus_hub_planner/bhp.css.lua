@@ -675,6 +675,19 @@ function data()
 	add("ComboBox!bhp-consist", { minSize = { CONSIST_W, -1 }, maxSize = { CONSIST_W, -1 } })
 	add("ComboBox!bhp-consist-in", { minSize = { CONSIST_W - (TAB_INNER - CARD_W), -1 },
 		maxSize = { CONSIST_W - (TAB_INNER - CARD_W), -1 } })
+	-- the trams' button: the closed list's ground and height, flat pictures
+	local OPEN, PAD_C = "Button!bhp-consist-open", okS and section.CONSIST_PAD or 8
+	add(OPEN, { padding = { PAD_C, PAD_C, PAD_C, PAD_C }, backgroundColor1 = C.AccentVeryDark, borderColor = C.AccentDark })
+	for _, x in ipairs({ { "bhp-consist-line", false }, { "bhp-consist-line-in", true } }) do
+		local w = okS and section.consistButtonRoom(x[2]) or 400
+		add("R::Component!" .. x[1], { minSize = { w, -1 }, maxSize = { w, -1 } })
+	end
+	add("R::Component!bhp-consist-line > BoxLayout", { innerSpacing = { okS and section.GAP_TIGHT or 4, 0 } })
+	add("R::Component!bhp-consist-line > BoxLayout > TextView", { gravity = { 0, 0.5 } })
+	add("R::Component!bhp-consist-pics > BoxLayout", { innerSpacing = { 2, 0 } })
+	local PIC = okS and section.CONSIST_PIC or 18
+	for w = 8, 100 do add("ImageView!bhp-consist-pic" .. string.format("%d", w), box({ w, PIC })) end
+	add("ImageView!bhp-consist-pencil", with(box({ SMALL_ICON, SMALL_ICON }), { gravity = { 0, 0.5 } }))
 	-- the icon's place, the same on both rows, so the list stays where it is
 	-- when the current group's kind changes (spec 11.93; lit further below)
 	add("R::Component!bhp-consist-icon", with(box({ CONSIST_ICON, CONSIST_ICON }), { gravity = { 0, 0.5 } }))
@@ -864,6 +877,8 @@ function data()
 	add(CON .. "ComboBox:disabled ComboBox::Button", { borderColor = C.NeutralMedium })
 	add(CON .. "ComboBox::Button!above", { borderColor = C.Invisible })
 	add(CON .. "ComboBox::Button!below", { borderColor = C.Invisible })
+	add(CON .. "Button!bhp-consist-open", { borderColor = EDGE })
+	add(CON .. "Button!bhp-consist-open:hover", { borderColor = EDGE })
 	local GB, GBC = "Button!bhp-gamebar", "Button!bhp-gamebar!bhp-gamebar-checked"
 	add(GB, { padding = { 2, 4, 2, 4 }, minSize = { 32, 28 }, maxSize = { 32, 28 },
 		gravity = { 0, 0.5 }, backgroundColor1 = C.Invisible, borderColor = C.Invisible })

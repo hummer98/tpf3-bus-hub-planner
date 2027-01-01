@@ -19,6 +19,8 @@ local planMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/plan.lua"
 local route = require "hummer_bus_hub_planner::/gui/bus_hub_planner/route.lua"
 local trackMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/track.lua"
 local consistMod = require "hummer_bus_hub_planner::/gui/bus_hub_planner/consist.lua"
+local calc = require "hummer_bus_hub_planner::/gui/bus_hub_planner/consist_picker/calc.lua"
+local catalog = require "hummer_bus_hub_planner::/gui/bus_hub_planner/consist_picker/catalog.lua"
 local oneway = require "hummer_bus_hub_planner::/gui/bus_hub_planner/oneway.lua"
 local hand = require "hummer_bus_hub_planner::/gui/bus_hub_planner/handstop.lua"
 local trace = require "hummer_bus_hub_planner::/gui/bus_hub_planner/trace.lua"
@@ -2362,6 +2364,14 @@ local function partFor(modelId, gameTime, reversed)
 	return part
 end
 
+-- Whether a tram consist has no engine: the game refuses it, with no reason
+-- for the player. Looked at just before the command: what is bought may have
+-- been put together by hand, and the lists were read a while ago.
+local function noMotor(row)
+	local models = type(row) == "table" and row.models or {}
+	return catalog.car(models[1]).tram == true and calc.blocked(models, catalog.car) == "motor"
+end
+
 -- The TransportVehicleConfig of one vehicle of a consist row bought at
 -- game time t (consist.buyParts: the models in order with their sides, the
 -- groups, the purchase time now), as the base GUI makes the one it buys
@@ -2556,7 +2566,7 @@ end
 -- as one vehicle, the purchase time the game time now (never 0), then
 -- makeVehicleSetLineCmd. The depot is the one of the kind ("bus" or
 -- "tram") the game finds for the line. done(true, nil, info) or
--- done(false, "nodepot" | "notime" | "refused" | "setline", info); info:
+-- done(false, "nodepot" | "nomotor" | "notime" | "refused" | "setline", info); info:
 -- { depot, sent (the config as plain data), vehicle, error } for
 -- state.lastBuy. at: build.depotCheck's answer, the depot to buy at (the
 -- one the player was asked about, also when the game would pick another by
@@ -2588,6 +2598,7 @@ function build.buyConsist(kind, line, row, stopIndex, x, y, done, sink, at)
 		info.depot = depot
 	end
 	if not depot then return done(false, "nodepot", info) end
+	if noMotor(row) then return done(false, "nomotor", info) end
 	local okC, cfg, why, sent = pcall(configFor, row, gameTime())
 	if not okC then
 		info.error = tostring(cfg)
@@ -2638,7 +2649,7 @@ end
 -- manager's "replace" sends (manager_window.tl: makeVehicleReplaceCmd with
 -- the vehicle and the new config; the game sells the old one) [ソース]. Whether
 -- it is replaced at once or at the depot is the game's [推測].
--- done(true, nil, info) or done(false, "notime" | "refused", info).
+-- done(true, nil, info) or done(false, "nomotor" | "notime" | "refused", info).
 function build.replaceVehicle(vehicle, row, done, line)
 	-- line: the vehicle's line, for the warn of a refusal (BHP-70)
 	local info = { vehicle = vehicle, line = line }
@@ -2651,6 +2662,7 @@ function build.replaceVehicle(vehicle, row, done, line)
 		if ok ~= true and step then pcall(buyFailed, nil, step, i, row, nil) end
 		return inner(ok, why, i)
 	end
+	if noMotor(row) then return done(false, "nomotor", info) end
 	local okC, cfg, why, sent = pcall(configFor, row, gameTime())
 	if not okC then
 		info.error = tostring(cfg)

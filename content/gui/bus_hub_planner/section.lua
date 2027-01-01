@@ -119,6 +119,15 @@ section.SMALL_ICON = 18
 -- the place of the icon before a consist list: the icon and 2 around it, for
 -- the ground of the current group's (spec 11.93)
 section.CONSIST_ICON = section.SMALL_ICON + 4
+-- the trams' button beside it, as wide as the row (the buses' list leaves room
+-- for its "+"); its content's width, in the group list (inScroll) a section's;
+-- its pictures: their height, the room they take at most
+section.CONSIST_PAD = 8
+section.CONSIST_PIC = 18
+section.CONSIST_PICS = 150
+function section.consistButtonRoom(inScroll)
+	return (inScroll and section.CARD or section.TAB_INNER) - section.CONSIST_ICON - section.GAP_TIGHT - 2 * section.CONSIST_PAD
+end
 -- the HUB button on a group's section: the map's
 -- HUB tag (geometry.HUB_TAG 36 x 20, font 11) made smaller, no padding, so
 -- it stays within the row's 24 high small buttons [the size is chosen

@@ -14551,6 +14551,8 @@ print(string.format("\n%d passed, %d failed", passes, failures))
 io.stdout:flush()
 local game = os.execute("luajit '" .. root .. "/tests/run_game.lua'")
 local function passed(code) return code == 0 or code == true end
+-- the consist picker by itself, as another mod would have it
+local picker = os.execute("luajit '" .. root .. "/tests/consist_picker.lua'")
 -- R4 of spec 11.49: every game-facing test again with the platforms picked
 -- leg by leg (greedy), as before 11.49 (once: not in the unpack pass)
 local greedyGame = true
@@ -14566,4 +14568,4 @@ if os.getenv("BHP_GAME_UNPACK") ~= "1" then
 	io.stdout:flush()
 	gameUnpack = os.execute("BHP_GAME_UNPACK=1 luajit '" .. root .. "/tests/run.lua'")
 end
-if failures > 0 or not passed(game) or not passed(gameUnpack) or not passed(greedyGame) then os.exit(1) end
+if failures > 0 or not passed(picker) or not passed(game) or not passed(gameUnpack) or not passed(greedyGame) then os.exit(1) end

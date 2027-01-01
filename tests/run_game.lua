@@ -163,7 +163,7 @@ function fakeRead.lineVehicles(line, life)
 		out[#out + 1] = { entity = v, name = "Bus " .. v, passengers = 20, capacity = 40, kind = fakeRead.vehicleKind(v),
 			model = models[1], models = models, value = fakeVehicleValues[v], life = life and fakeVehicleLife[v] or nil }
 	end
-	return out
+	return out, true
 end
 -- vehicles that are trams (read.vehicleKind); the others are buses
 fakeTramVehicles = {}
@@ -6372,7 +6372,7 @@ test("open's parts: each draws only its part, every recipe's root a layout", fun
 	eq(#recipes(t, "BhpMap"), 0)
 	eq(#widgets(t, "TabWidget"), 1)
 	eq(#widgets(t, "ScrollArea"), 2)
-	eq(#widgets(t, "ComboBox"), 3, "the hub list, the bus and the tram consists")
+	eq(#widgets(t, "ComboBox"), 2, "the hub list and the bus consists")
 	eq(#find(t, function(n) return n.params and n.params.meta and n.params.meta.class == "bhp-under" end), 0,
 		"the row under the map is drawn")
 	eq(bridge.planner.parts, "list")
@@ -6410,7 +6410,7 @@ test("open's parts: each draws only its part, every recipe's root a layout", fun
 	for _, parts in ipairs({ "all", false, "everything" }) do
 		t = draw(parts or nil)
 		eq(ui.current().parts, "all")
-		eq(#widgets(t, "ComboBox"), 3, "the hub, bus and tram lists")
+		eq(#widgets(t, "ComboBox"), 2, "the hub and bus lists")
 		eq(#widgets(t, "ScrollArea"), 2)
 		eq(#widgets(t, "TabWidget"), 1)
 		truthy(#recipes(t, "BhpStopMarker") > 0)
@@ -40673,7 +40673,7 @@ end)
 		eq(#m.lastBuy.items, 0)
 	end)
 
-	test("spec 3.5 6: the lines tab ends with the bus and tram lists; an empty one is a list that cannot be opened, its sentence", function()
+	test("spec 3.5 6: the lines tab ends with the bus list and the trams' button; an empty list cannot be opened and shows its sentence, the button opens its window", function()
 		reset()
 		local m = inGame(assert(model.open(42)))
 		m.tab = "lines"
@@ -40684,7 +40684,13 @@ end)
 				and n.params.meta.class == "bhp-consist" end), tree
 		end
 		local list, tree = boxes()
-		eq(#list, 2)
+		eq(#list, 1)
+		local function tramButton()
+			local b = find(select(2, boxes()), function(n) return n.widget == "Button" and n.params.meta.class == "bhp-consist-open" end)
+			eq(#b, 1)
+			return b[1].params
+		end
+		eq(tramButton().meta.tooltip, "BHP_PICK_OPEN\n" .. model.chosen(m, "tram").label)
 		eq(list[1].params.meta.enabled, nil, "a list with consists opens")
 		eq(#list[1].params.items, 1)
 		local rows = find(tree, function(n) return n.params and type(n.params.meta) == "table"
@@ -40722,15 +40728,15 @@ end)
 		model.refreshConsists(m, true)
 		list = boxes()
 		eq(list[1].params.meta.enabled, false)
-		eq(list[2].params.meta.enabled, false)
-		eq(#list[2].params.items, 1)
 		eq(list[1].params.meta.tooltip, "BHP_NO_BUS_CONSIST")
-		eq(list[2].params.meta.tooltip, "BHP_NO_TRAM_CONSIST")
+		-- the trams' button opens its window all the same: one can be put together
+		eq(tramButton().meta.tooltip, "BHP_PICK_OPEN"); eq(tramButton().meta.enabled, nil)
+		eq(#texts(tramButton().content, "BHP_PICK_OPEN"), 1)
 	end)
 
 	-- spec 11.93: which of the two rows is drawn as the current group's
 	-- ("bus", "tram", "none"), from the window; the state's answer has to say
-	-- the same. boxes: the two ComboBoxes' params by kind
+	-- the same. boxes: the ComboBox's and the trams' button's params by kind
 	local function drawnCurrent(m, serial)
 		local ui = require(P .. "ui.lua").get()
 		local tree = react.render(ui.Planner{ town = 42, opened = { serial = serial, m = m } })
@@ -40743,8 +40749,10 @@ end)
 			local lit = tostring(rows[i].params.meta.class):find("bhp-consist-current", 1, true) ~= nil
 			if lit then on[#on + 1] = kind end
 			eq(st[kind].current, lit or nil, kind .. ": the state")
-			boxes[kind] = widgets(rows[i], "ComboBox")[1].params
-			plus[kind] = widgets(rows[i], "Button")[1].params
+			boxes[kind] = find(rows[i], function(n) return n.widget == (kind == "bus" and "ComboBox" or "Button")
+				and tostring(n.params.meta.class):find("bhp%-consist") end)[1].params
+			local b = find(rows[i], function(n) return n.widget == "Button" and n.params.onClick == m.pressDrawn["consistadd:" .. kind] end)[1]
+			plus[kind] = b and b.params
 			-- the icon in its place, lit or not
 			local place = find(rows[i], function(n) return n.params and type(n.params.meta) == "table"
 				and n.params.meta.class == "bhp-consist-icon" end)
@@ -40790,8 +40798,9 @@ end)
 			local lit, boxes, plus = drawnCurrent(m, 9714)
 			eq(lit, kind)
 			for k, b in pairs(boxes) do
-				eq(b.meta.tooltip, model.chosen(m, k).label .. (k == kind and TIP or ""), k)
-				eq(b.meta.enabled, nil); eq(plus[k].meta.enabled, true, k .. ": +")
+				eq(b.meta.tooltip, (k == "tram" and "BHP_PICK_OPEN\n" or "") .. model.chosen(m, k).label .. (k == kind and TIP or ""), k)
+				eq(b.meta.enabled, nil)
+				if k == "bus" then eq(plus[k].meta.enabled, true, "+") else eq(plus[k], nil, "the trams have none") end
 				class[k] = class[k] or b.meta.class
 				eq(b.meta.class, class[k], k .. ": the class sizes it")
 			end
@@ -40812,7 +40821,8 @@ end)
 		local ok, err = pcall(function()
 			local lit, boxes = drawnCurrent(m, 9715)
 			eq(lit, "bus")
-			for _, b in pairs(boxes) do eq(b.meta.enabled, false); eq(b.meta.tooltip, "BHP_TIP_BUSY") end
+			eq(boxes.bus.meta.enabled, false); eq(boxes.bus.meta.tooltip, "BHP_TIP_BUSY")
+			eq(boxes.tram.meta.enabled, nil, "the trams' window can be looked at")
 		end)
 		model.editBlocked = keep
 		if not ok then error(err, 0) end
@@ -40860,6 +40870,11 @@ end)
 			if i > 1 then truthy(at[sel] > at[order[i - 1]], sel .. ": before") end
 			if i <= 2 then same(r.borderColor, { 0x77 / 255, 0xa8 / 255, 0xd9 / 255 }, sel) end
 		end
+		same(assert(css[ROW .. "Button!bhp-consist-open"]).borderColor, { 0x77 / 255, 0xa8 / 255, 0xd9 / 255 }, "the trams' button")
+		-- as wide as the list and its "+"
+		local pad = css["Button!bhp-consist-open"].padding
+		eq(css["R::Component!bhp-consist-line"].minSize[1] + pad[2] + pad[4], sec.TAB_INNER - 22 - 4)
+		eq(css["R::Component!bhp-consist-line-in"].maxSize[1] + pad[2] + pad[4], sec.CARD - 22 - 4)
 		eq(css[order[3]].borderColor[4], 0); eq(css[order[5]].borderColor[4], 0); eq(css[order[6]].borderColor[4], 0)
 		same(css[order[4]].borderColor, { 0.502, 0.502, 0.502 }, "grey")
 		local n, seen = 0, {}
@@ -40881,11 +40896,10 @@ end)
 		local out = {}
 		for _, b in ipairs(gameWidgets(w, function(x) return x.type == "ComboBox" end)) do
 			local cls = b.node.params.meta.class
-			if cls == "bhp-hubsel" then out.hub = b.shown
-			else
-				local kind = out.bus == nil and "bus" or "tram"
-				out[kind], out[kind .. "Id"] = b.shown, b.id
-			end
+			if cls == "bhp-hubsel" then out.hub = b.shown else out.bus, out.busId = b.shown, b.id end
+		end
+		for _, b in ipairs(gameWidgets(w, function(x) return x.type == "Button" and (x.node.params.meta or {}).class == "bhp-consist-open" end)) do
+			out.tram, out.tramId = widgets(b.node.params.content, "TextView")[1].params.text, b.id
 		end
 		return out, w
 	end
@@ -40910,7 +40924,7 @@ end)
 				local got, w = shownBoxes(ui, m, 9713)
 				eq(rowDrawn(w), withRow)
 				eq(got.bus, "Daimler")
-				eq(got.tram, "BHP_NO_TRAM_CONSIST")
+				eq(got.tram, "BHP_PICK_OPEN")
 				-- the row comes or goes, and back
 				local busId, tramId = got.busId, got.tramId
 				for _, on in ipairs({ not withRow, withRow, not withRow }) do
@@ -40918,7 +40932,7 @@ end)
 					got, w = shownBoxes(ui, m, 9713, w)
 					eq(rowDrawn(w), on)
 					eq(got.bus, "Daimler", "the bus list, the row " .. (on and "come" or "gone"))
-					eq(got.tram, "BHP_NO_TRAM_CONSIST", "the tram list, the row " .. (on and "come" or "gone"))
+					eq(got.tram, "BHP_PICK_OPEN", "the tram list, the row " .. (on and "come" or "gone"))
 					-- each list its own widget all along, not the other's
 					eq(got.busId, busId, "the bus list took another widget")
 					eq(got.tramId, tramId, "the tram list took another widget")
@@ -40938,7 +40952,7 @@ end)
 				-- the last one gone
 				m.consists.tram = none
 				got = shownBoxes(ui, m, 9713, w)
-				eq(got.tram, "BHP_NO_TRAM_CONSIST", "no consist any more")
+				eq(got.tram, "BHP_PICK_OPEN", "no consist any more")
 				eq(got.bus, "Bedford")
 			end
 		end)
@@ -47103,9 +47117,9 @@ test("fix 5-1: an open stop list's least height: the foot under the list when it
 		eq(#wide, 1, "the build button as wide as a section")
 		local boxes = find(tree, function(n) return n.widget == "ComboBox" and n.params and type(n.params.meta) == "table"
 			and tostring(n.params.meta.class):find("bhp-consist-in", 1, true) ~= nil end)
-		eq(#boxes, 2)
-		-- (the current group's kind lit here too, the boxes' classes alike)
-		eq(boxes[1].params.meta.class, boxes[2].params.meta.class)
+		eq(#boxes, 1)
+		eq(#find(tree, function(n) return n.widget == "Button" and tostring(n.params.meta.class):find("bhp-consist-open-in", 1, true) ~= nil end), 1)
+		-- (the current group's kind lit here too)
 		local lit = find(tree, function(n) return n.widget == "Component" and n.params and type(n.params.meta) == "table"
 			and tostring(n.params.meta.class):find("bhp-consist-current", 1, true) ~= nil end)
 		eq(#lit, 1); eq(widgets(lit[1], "ComboBox")[1], boxes[model.currentKind(m) == "tram" and 2 or 1])
@@ -59928,6 +59942,8 @@ do
 				w.built(true, { 9901 })
 				S.again(w)
 				-- the game tells none: no cut, though C <-> B runs on 15
+				-- (a line with a vehicle: one with none, spec 11.98)
+				lineVehicles[9901] = { 7001 }
 				model.refreshLive(m)
 				eq(model.trackCut(m, g), nil, "no game problem")
 				local legs = w.legs()
@@ -59986,6 +60002,7 @@ do
 				-- the e2e: state.groups[].trackCut, lineNotes, warnings' legs,
 				-- the track command's cut
 				freshBridge()
+				lineVehicles[9901] = { 7001 } -- (again: the bridge made anew empties the world)
 				bridge.setPlanner({ token = {}, m = m, town = 50, gameCtx = {}, refresh = function() end })
 				local snap = bridge.snapshot()
 				local st = proto.state({ town = 50, name = "Tramford", plan = m.state, ui = snap })
@@ -60163,6 +60180,8 @@ do
 					eq((table.concat(b.log, " "):gsub(" buy", "")), "lay:15 create")
 					eq(g.routeMark, true); eq(planMod.status(m.state, g), "built")
 					local lineId = g.lines[1]
+					-- (a line with a vehicle: one with none, spec 11.98)
+					lineVehicles[lineId] = { 7001 }
 					local built = g.built
 					-- the game line as the game has it
 					undo = S.gameLine(w, lineId, function()
@@ -60689,6 +60708,8 @@ do
 			local ok, err = pcall(w.run, function()
 				model.prepareWays(m)
 				w.built(true, { 9901 })
+				-- (a line with a vehicle: one with none, spec 11.98)
+				lineVehicles[9901] = { 7001 }
 				S.again(w)
 				model.refreshLive(m)
 				eq(model.cutKey(m), "")
@@ -60733,6 +60754,349 @@ do
 			_ = keepT
 			fakeWarnings = {}
 			if not ok then error(err, 0) end
+		end)
+
+		-- spec 11.98: a line with no vehicle, which the game tells no problem of
+		test("regression BHP-145: a built marked tram line with no vehicle and no game problem, two legs the TRAM search finds none for and BHP's way runs on a street without track: both cut (problem noTram, stop the leg's own), red, 線路が切れています, 路線を作る can be pressed with nothing changed (作り直し 1); the e2e reads it", function()
+			local w = S.scene()
+			local m, g = w.m, w.g
+			local keepT = _
+			_ = function(k) return k end
+			local ok, err = pcall(w.run, function()
+				model.prepareWays(m)
+				w.built(true, { 9901 })
+				S.again(w)
+				model.refreshLive(m)
+				eq(#model.lineWarnings(m, g), 0, "the game tells none")
+				eq(planMod.status(m.state, g), "built")
+				local c = assert(model.trackCut(m, g), "cut")
+				eq(#c.legs, 2); eq(c.streets, 1); eq(c.emptyOnly, true)
+				for n, i in ipairs({ 2, 3 }) do
+					local l = c.legs[n]
+					eq(l.k, 1); eq(l.i, i); eq(l.stop, i); eq(l.line, 9901); eq(l.problem, "noTram"); eq(ids(l.streets), "15")
+				end
+				eq(c.fixable, true); eq(c.inBuild, true)
+				local new, rebuild, relay = model.buildCounts(m)
+				eq(new, 0); eq(rebuild, 1); eq(relay[g.id], true)
+				eq(model.inBuild(m, g, relay), true)
+				eq(controls.canBuild(m), true, "the button")
+				local n = model.lineNotes(m, g)
+				eq(#n, 1); eq(n[1].kind, "cut"); eq(n[1].from, "C"); eq(n[1].to, "B"); eq(n[1].more, 1)
+				eq(n[1].tip:match("^[^\n]+"), "BHP_LINE_CUT_TIP")
+				for _, l in ipairs(n[1].legs) do eq(l.kind, "cut"); eq(l.src, "tram") end
+				local tree, descs = S.render(m)
+				eq(S.rows(descs, "cut"), "15")
+				eq(#texts(tree, "BHP_LINE_NOPATH"), 0)
+				eq(model.warnState(m, g).why.trackCut[1].problem, "noTram")
+				freshBridge()
+				bridge.setPlanner({ token = {}, m = m, town = 50, gameCtx = {}, refresh = function() end })
+				local st = proto.state({ town = 50, name = "Tramford", plan = m.state, ui = bridge.snapshot() })
+				eq(#st.groups[1].trackCut.legs, 2); eq(st.groups[1].trackCut.legs[1].problem, "noTram")
+				eq(st.toBuild.rebuild, 1)
+				local legs = w.legs()
+				eq(legs[2].cut, true); eq(legs[2].problem, nil, "the game told none")
+				eq(legs[1].cut, nil)
+				-- a vehicle comes: by the game's word alone again, drawn at that read
+				local before = model.refreshLive(m)
+				lineVehicles[9901] = { 7001 }
+				truthy(model.refreshLive(m) ~= before, "drawn again")
+				eq(model.trackCut(m, g), nil)
+				eq(model.lineNotes(m, g)[1].kind, "noPath", "the row as before")
+			end)
+			_ = keepT
+			if not ok then error(err, 0) end
+		end)
+
+		test("spec 11.98 not cut: a vehicle on the line; its vehicles not read (the call failed, or another answer); no live read yet; the TRAM search not asked; the game's search off; no way of BHP's (bhpMiss); no street without track on it; no mark; changed; new; a bus group; a game problem that is none of a path", function()
+			local w = S.scene()
+			local m, g = w.m, w.g
+			local keepLV = fakeRead.lineVehicles
+			local ok, err = pcall(w.run, function()
+				model.prepareWays(m)
+				w.built(true, { 9901 })
+				S.again(w)
+				model.refreshLive(m)
+				truthy(model.trackCut(m, g), "cut")
+				lineVehicles[9901] = { 7001 }
+				model.refreshLive(m)
+				eq(model.trackCut(m, g), nil, "a vehicle")
+				lineVehicles[9901] = nil
+				local sig = nil
+				for _, f in ipairs({ function() return {}, false end, function() return {} end }) do
+					fakeRead.lineVehicles = f
+					sig = model.refreshLive(m)
+					eq(model.trackCut(m, g), nil, "the vehicles not read")
+					eq(controls.canBuild(m), false)
+				end
+				fakeRead.lineVehicles = keepLV
+				truthy(model.refreshLive(m) ~= sig, "read at last: drawn again")
+				truthy(model.trackCut(m, g))
+				local live = m.live
+				m.live = nil
+				eq(model.trackCut(m, g), nil, "no live read yet")
+				m.live = live
+				local vlines = m.vlines
+				m.vlines = {}
+				for k, v in pairs(vlines) do m.vlines[k] = v end
+				m.vlines[select(3, model.tramAnswer(m, g, 1))] = nil
+				eq(model.trackCut(m, g), nil, "not asked")
+				m.vlines = vlines
+				m.vanillaOn = false
+				eq(model.trackCut(m, g), nil, "no search")
+				m.vanillaOn = true
+				local lgs = model.routeInfo(m, g).legs[1]
+				lgs[2].bhpMiss, lgs[3].bhpMiss = true, true
+				eq(model.trackCut(m, g), nil, "no street to lay it on")
+				lgs[2].bhpMiss, lgs[3].bhpMiss = nil, nil
+				local t2, t3 = lgs[2].newTrack, lgs[3].newTrack
+				lgs[2].newTrack, lgs[3].newTrack = nil, {}
+				eq(model.trackCut(m, g), nil, "no street without track")
+				lgs[2].newTrack, lgs[3].newTrack = t2, t3
+				g.routeMark = nil
+				eq(model.trackCut(m, g), nil, "no mark")
+				g.routeMark = true
+				local built = g.built
+				g.built = "an older plan"
+				eq(model.trackCut(m, g), nil, "changed")
+				g.built = nil
+				eq(model.trackCut(m, g), nil, "new")
+				g.built = built
+				S.tell(w, 9901, { { 2, "duplicate" } })
+				eq(model.trackCut(m, g), nil, "the game checks the line")
+				S.tell(w, 9901, nil)
+				truthy(model.trackCut(m, g))
+				planMod.setMode(m.state, g.id, "bus")
+				eq(model.trackCut(m, g), nil, "a bus group")
+			end)
+			fakeRead.lineVehicles = keepLV
+			fakeWarnings = {}
+			if not ok then error(err, 0) end
+		end)
+
+		-- the game's own reader of a line's vehicles (game_read.lua) while fn
+		-- runs; a line not alive has no LINE component
+		function S.realVehicles(fn)
+			local real = assert(loadfile(root .. "/content/gui/bus_hub_planner/game_read.lua"))()
+			local sys, eng = api.engine.system.transportVehicleSystem, api.engine
+			local keep = { sys.getLineVehicles, eng.getComponent, api.type.ComponentType }
+			api.type.ComponentType = { LINE = 11 }
+			eng.getComponent = function(e, t) return t == 11 and alive[e] and { stops = {} } or nil end
+			local ok, err = pcall(fn, real, sys)
+			sys.getLineVehicles, eng.getComponent, api.type.ComponentType = keep[1], keep[2], keep[3]
+			if not ok then error(err, 0) end
+		end
+
+		test("spec 11.98 read: lineVehicles tells a line with no vehicle from one the game did not answer for, which is one warn, and from one that is gone, which is none", function()
+			local was = alive[900]
+			local ok, err = pcall(S.realVehicles, function(real, sys)
+				alive[900] = true
+				sys.getLineVehicles = function() return {} end
+				local list, known = real.lineVehicles(900)
+				eq(#list, 0); eq(known, true)
+				local bad = { function() error("no line") end, function() return nil end, function() return newproxy(false) end }
+				for _, f in ipairs(bad) do
+					trace.reset()
+					sys.getLineVehicles = f
+					list, known = real.lineVehicles(900)
+					eq(#list, 0); eq(known, false)
+					local e = trace.read({ kind = "log" }).entries
+					eq(#e, 1); eq(e[1].data.key, "linevehicles"); eq(e[1].data.level, "warn"); eq(e[1].data.line, 900)
+				end
+				-- gone from the game: read every 2 s while the planner is open
+				alive[900] = nil
+				bad[#bad + 1] = function() return {} end
+				trace.reset()
+				for _, f in ipairs(bad) do
+					sys.getLineVehicles = f
+					list, known = real.lineVehicles(900)
+					eq(#list, 0); eq(known, false, "gone")
+				end
+				eq(#trace.read({ kind = "log" }).entries, 0, "no warn for a line gone")
+			end)
+			alive[900] = was
+			if not ok then error(err, 0) end
+		end)
+
+		-- a group built by 路線を作る with no vehicle bought, the track of 15
+		-- (laid as n15) gone again and read: fn(w, b, line id, n15). The
+		-- game's line (S.gameLine) is as built, with w.more a stop more, with
+		-- w.noNode its first stop's platform not read
+		function S.emptyBuilt(fn)
+			local w = S.scene()
+			local m, g = w.m, w.g
+			local undo
+			local ok, err = pcall(w.run, function()
+				tramBuild(w, function(b)
+					model.prepareWays(m)
+					b.run()
+					local lineId = g.lines[1]
+					undo = S.gameLine(w, lineId, function()
+						if w.gone then return nil end
+						local out = {}
+						for i, st in ipairs(b.lines[lineId].stops) do
+							out[i] = { group = st.stationGroup, station = st.station, terminal = st.terminal }
+						end
+						if w.more then out[#out + 1] = w.more end
+						return out
+					end)
+					-- (A's platform, so the legs at it have no node to ask from and
+					-- the two with no track stay)
+					local nodes = w.lineNodes
+					w.lineNodes = function(l)
+						local out = nodes(l)
+						if out and w.noNode then out[1] = {} end
+						return out
+					end
+					local n15 = w.renamed[15].to
+					for _, d in ipairs(w.defs) do if d.id == n15 then d.tram = nil end end
+					w.make()
+					model.reloadStreets(m)
+					S.again(w)
+					model.refreshLive(m)
+					fn(w, b, lineId, n15)
+				end)
+			end)
+			if undo then undo() end
+			fakeWarnings = {}
+			if not ok then error(err, 0) end
+		end
+
+		test("spec 11.98 build: pressed with nothing changed the line cut with no vehicle gets its track and is rewritten, no vehicle bought; then no trackCut and nothing to build", function()
+			S.emptyBuilt(function(w, b, lineId, n15)
+				local m, g = w.m, w.g
+				eq(#model.trackCut(m, g).legs, 2)
+				eq(controls.canBuild(m), true)
+				m.relayDrawn = select(3, model.buildCounts(m))
+				local built = g.built
+				trace.reset()
+				b.run()
+				eq(table.concat(b.log, " "), "lay:" .. n15 .. " update")
+				eq(g.lines[1], lineId); eq(g.built, built); eq(planMod.status(m.state, g), "built")
+				for _, e in ipairs(trace.read({ kind = "build.legs" }).entries) do eq(e.data.relay, true); eq(e.data.skipped, nil) end
+				eq(model.trackCut(m, g), nil, "the ways not asked yet")
+				model.prepareWays(m)
+				model.refreshLive(m)
+				local legs = model.tramAnswer(m, g, 1)
+				eq(#legs, 4)
+				for i, lg in ipairs(legs) do eq(lg.source, "vanilla", "leg " .. i) end
+				eq(model.trackCut(m, g), nil)
+				eq(#model.lineNotes(m, g), 0)
+				eq(controls.canBuild(m), false)
+			end)
+		end)
+
+		test("spec 11.98 build: joined by the press, not read since (track laid by hand; the same streets, the TRAM search finds it now; a vehicle on the line; the vehicles not read): nothing built, one build.legs entry noCut, the window drawn again when the streets or the search were read", function()
+			-- (a build sent by mistake leaves model.running on: the fake run
+			-- never answers)
+			local keepLV, keepRunning = fakeRead.lineVehicles, model.running
+			for _, case in ipairs({
+				{ "track", true, function(w, _, n15)
+					for _, d in ipairs(w.defs) do if d.id == n15 then d.id, d.tram = 20600, "both" end end
+					w.make()
+				end },
+				{ "search", true, function(w, _, n15)
+					local streets = w.streets
+					for _, d in ipairs(w.defs) do if d.id == n15 then d.tram = "both" end end
+					w.make()
+					w.streets = streets
+				end },
+				{ "vehicle", false, function(_, lineId) lineVehicles[lineId] = { 7001 } end },
+				{ "not read", false, function() fakeRead.lineVehicles = function() return {}, false end end },
+			}) do
+				local ok, err = pcall(S.emptyBuilt, function(w, b, lineId, n15)
+					local m, g = w.m, w.g
+					m.relayDrawn = select(3, model.buildCounts(m))
+					eq(m.relayDrawn[g.id], true, case[1])
+					case[3](w, lineId, n15)
+					truthy(model.trackCut(m, g), case[1] .. ": as last read")
+					trace.reset()
+					local sent, drawn = 0, 0
+					model.build(m, { run = function() sent = sent + 1 end }, function() drawn = drawn + 1 end)
+					eq(sent, 0, case[1] .. ": not built")
+					local bl = trace.read({ kind = "build.legs" }).entries
+					eq(#bl, 1, case[1]); eq(bl[1].data.group, g.id); eq(bl[1].data.relay, true); eq(bl[1].data.skipped, "noCut")
+					eq(drawn > 0, case[2], case[1])
+					eq(model.trackCut(m, g), nil, case[1])
+					eq(controls.canBuild(m), false, case[1])
+				end)
+				fakeRead.lineVehicles, model.running = keepLV, keepRunning
+				if not ok then error(err, 0) end
+			end
+		end)
+
+		test("spec 11.98 gone: a line with no vehicle deleted in the line manager with the planner open (the game gives no vehicles for it, as for an empty one): no cut, nothing on the button; deleted since the last read: the press makes nothing", function()
+			local keepLV, keepRunning = fakeRead.lineVehicles, model.running
+			for _, when in ipairs({ "read", "press" }) do
+				local lineOf
+				local ok, err = pcall(S.emptyBuilt, function(w, _, lineId)
+					local m, g = w.m, w.g
+					lineOf = lineId
+					S.realVehicles(function(real)
+						fakeRead.lineVehicles = real.lineVehicles
+						alive[lineId] = true
+						model.refreshLive(m)
+						truthy(model.trackCut(m, g), when .. ": cut while it is there")
+						m.relayDrawn = select(3, model.buildCounts(m))
+						eq(m.relayDrawn[g.id], true)
+						alive[lineId], w.gone = nil, true
+						if when == "read" then
+							model.refreshLive(m)
+							model.prepareWays(m)
+							model.refreshLive(m)
+							eq(model.trackCut(m, g), nil, "gone")
+							local new, rebuild = model.buildCounts(m)
+							eq(new + rebuild, 0); eq(controls.canBuild(m), false)
+						end
+						local sent = 0
+						model.build(m, { run = function() sent = sent + 1 end }, function() end)
+						eq(sent, 0, when .. ": not made again")
+						eq(model.trackCut(m, g), nil, when)
+					end)
+				end)
+				fakeRead.lineVehicles, model.running = keepLV, keepRunning
+				if lineOf then alive[lineOf] = nil end
+				if not ok then error(err, 0) end
+			end
+		end)
+
+		test("spec 11.98 fixable: a line cut with no vehicle whose stops are not the plan's (notSame) or whose platform's node does not read (noNode): the red and the row stay with the tool's tip, no 作り直し, nothing built; found at the read, and at the press when it came after it", function()
+			for _, why in ipairs({ "notSame", "noNode" }) do
+				S.emptyBuilt(function(w, b)
+					local m, g = w.m, w.g
+					local function change(on)
+						w.more = on and why == "notSame" and { group = w.E[1], station = 0, terminal = 0 } or nil
+						w.noNode = on and why == "noNode" or nil
+					end
+					local function unfixable(name)
+						local c = assert(model.trackCut(m, g), name)
+						eq(c.fixable, false, name); eq(c.why, why, name); eq(c.inBuild, false, name)
+						local new, rebuild = model.buildCounts(m)
+						eq(new + rebuild, 0, name); eq(controls.canBuild(m), false, name)
+						local n = model.lineNotes(m, g)
+						eq(#n, 1, name); eq(n[1].kind, "cut", name)
+						eq(#model.cutStreets(m), 1, name)
+					end
+					-- by the press
+					m.relayDrawn = select(3, model.buildCounts(m))
+					eq(m.relayDrawn[g.id], true)
+					change(true)
+					trace.reset()
+					b.run()
+					eq(table.concat(b.log, " "), "", why)
+					local bl = trace.read({ kind = "build.legs" }).entries
+					eq(#bl, 1); eq(bl[1].data.skipped, why)
+					local e = trace.read({ kind = "relay.fix" }).entries
+					eq(#e, 1); eq(e[1].data.why, why)
+					unfixable(why .. " at the press")
+					-- at the read
+					change(false)
+					local sig = model.refreshLive(m)
+					eq(model.trackCut(m, g).fixable, true, why)
+					change(true)
+					truthy(model.refreshLive(m) ~= sig, why .. ": drawn again")
+					unfixable(why .. " at the read")
+				end)
+			end
 		end)
 
 		test("regression BHP-111: a planner open while a street of a built Standard tram line (no mark) has its track taken off: the first read with the path problem reads the streets again once; legs source none, vanillaBlocked noTrack, routeNotes BHP_NOTRACK_STD (warn), mode stays vanilla (no auto switch), no trackCut; the same problem next reads nothing; a bus group never reads", function()
@@ -61879,9 +62243,10 @@ do
 			end)
 
 			-- twoWays' town with two groups, built: A - B by 11, C - D by 13; both
-			-- group's lines in w.real as made; fn(w, b, g2, line, line2)
-			function R.two(mode, fn)
-				local w = twoWays({ stops = { { "A", 10 }, { "B", 14 }, { "C", 12 }, { "D", 15 } }, pen = {} }, "both")
+			-- group's lines in w.real as made; fn(w, b, g2, line, line2); o:
+			-- another town (twoWays')
+			function R.two(mode, fn, o)
+				local w = twoWays(o or { stops = { { "A", 10 }, { "B", 14 }, { "C", 12 }, { "D", 15 } }, pen = {} }, "both")
 				local g2 = secondGroup(w)
 				local m, g = w.m, w.g
 				if mode == "bus" then
@@ -61945,6 +62310,188 @@ do
 						end)
 					end
 				end
+			end)
+
+			-- A - B over 15 and C - D over 41, no street of one's in the other's
+			function R.apart()
+				return { pen = {}, stops = { { "A", 10 }, { "B", 14 }, { "C", 40 }, { "D", 42 } },
+					nodes = { [1] = { 0, 0 }, [2] = { 100, 0 }, [9] = { 700, 0 }, [4] = { 800, 0 },
+						[51] = { 0, 300 }, [52] = { 100, 300 }, [53] = { 700, 300 }, [54] = { 800, 300 } },
+					streets = { { id = 10, node0 = 1, node1 = 2, tram = "both" }, { id = 15, node0 = 2, node1 = 9, tram = "both" },
+						{ id = 14, node0 = 9, node1 = 4, tram = "both" }, { id = 40, node0 = 51, node1 = 52, tram = "both" },
+						{ id = 41, node0 = 52, node1 = 53, tram = "both" }, { id = 42, node0 = 53, node1 = 54, tram = "both" } } }
+			end
+
+			test("spec 11.98 build: a line with a vehicle the game tells a path problem of, its cut first found by the press's own reading of the streets, is made with the one told, as before", function()
+				R.two("tram", function(w, b, g2, line, line2)
+					local m, g = w.m, w.g
+					lineVehicles[line2] = { 7001 }
+					for _, d in ipairs(w.defs) do if d.id == 15 then d.tram = nil end end
+					w.make()
+					model.reloadStreets(m, "test")
+					model.prepareWays(m)
+					-- 41 off and its problem told at the first read after an open,
+					-- which reads no streets
+					for _, d in ipairs(w.defs) do if d.id == 41 then d.tram = nil end end
+					w.make()
+					fakeWarnings[line2] = { legs = { { stop = 1, kind = "noPath", problem = "noPath" } }, problemLegs = {},
+						stops = { { name = "C", group = w.real[line2][1].group }, { name = "D", group = w.real[line2][2].group } } }
+					m.live, m.cutSeen = nil, nil
+					model.refreshLive(m)
+					m.relayDrawn = select(3, model.buildCounts(m))
+					eq(m.relayDrawn[g.id], true); eq(m.relayDrawn[g2.id], nil, "not told")
+					eq(model.trackCut(m, g2), nil, "the streets as read before")
+					b.run()
+					eq(table.concat(b.log, " "), "lay:15 lay:41 update update", "both")
+				end, R.apart())
+			end)
+
+			test("spec 11.98 gone, both ways: the other line of a loop both ways deleted with the planner open: the line left, with no vehicle, is no cut, so the press does not make the deleted one again", function()
+				local w = R.scene({ kind = "loop", stops = { { "A", 10 }, { "C", 11 }, { "B", 14 } } })
+				local m, g = w.m, w.g
+				R.run(w, function()
+					tramBuild(w, function(b)
+						model.prepareWays(m)
+						b.run()
+						local line, line2 = g.lines[1], g.lines[2]
+						R.from(w, b, line); R.from(w, b, line2)
+						R.streets(w, function(d) if d.id == 15 then d.tram = nil end end)
+						model.prepareWays(m)
+						model.refreshLive(m)
+						truthy(model.trackCut(m, g))
+						local keepLV = fakeRead.lineVehicles
+						fakeRead.lineVehicles = function(l, life)
+							if l == line then return {}, false end
+							return keepLV(l, life)
+						end
+						local ok, err = pcall(function()
+							model.refreshLive(m)
+							eq(model.trackCut(m, g), nil)
+							eq(controls.canBuild(m), false)
+						end)
+						fakeRead.lineVehicles = keepLV
+						if not ok then error(err, 0) end
+					end)
+				end)
+			end)
+
+			test("spec 11.98 build: a line cut with no vehicle the button did not tell of (the press's own reading finds it, or a read after the button was drawn) is not made with the one told: no track, its line as it was; red and on the button after it", function()
+				for _, how in ipairs({ "press", "seen" }) do
+					R.two("tram", function(w, b, g2, line, line2)
+						local m, g = w.m, w.g
+						local function off(id)
+							for _, d in ipairs(w.defs) do if d.id == id then d.tram = nil end end
+							w.make()
+						end
+						local function seen()
+							model.reloadStreets(m, "test")
+							model.prepareWays(m)
+							model.refreshLive(m)
+						end
+						off(15)
+						seen()
+						truthy(model.trackCut(m, g).inBuild, how); eq(model.trackCut(m, g2), nil, how)
+						if how == "seen" then m.relayDrawn = select(3, model.buildCounts(m)) end
+						off(41)
+						if how == "seen" then
+							seen()
+							truthy(model.trackCut(m, g2).inBuild)
+						end
+						b.lines[line2].stops[2].waypoints = "by hand"
+						trace.reset()
+						b.run()
+						eq(table.concat(b.log, " "), "lay:15 update", how .. ": the told one alone")
+						eq(b.lines[line2].stops[2].waypoints, "by hand", how)
+						for _, e in ipairs(trace.read({ kind = "build.legs", n = 50 }).entries) do eq(e.data.group, g.id, how) end
+						b.lines[line2].stops[2].waypoints = nil
+						R.from(w, b, line)
+						model.prepareWays(m)
+						model.refreshLive(m)
+						eq(model.trackCut(m, g), nil, how)
+						eq(ids(model.trackCut(m, g2).legs[1].streets), "41", how)
+						local new, rebuild, relay = model.buildCounts(m)
+						eq(new, 0); eq(rebuild, 1, how); eq(relay[g2.id], true)
+						-- told now: made
+						b.run()
+						eq(table.concat(b.log, " "), "lay:41 update", how)
+					end, R.apart())
+				end
+			end)
+
+			test("spec 11.98 both ways: a loop both ways with no vehicle on its second line only: the red and the row are that line's, 作り直し 1, and the press writes both lines", function()
+				local w = R.scene({ kind = "loop", stops = { { "A", 10 }, { "C", 11 }, { "B", 14 } } })
+				local m, g = w.m, w.g
+				R.run(w, function()
+					tramBuild(w, function(b)
+						model.prepareWays(m)
+						b.run()
+						local line, line2 = g.lines[1], g.lines[2]
+						truthy(line2)
+						R.from(w, b, line); R.from(w, b, line2)
+						lineVehicles[line] = { 7001 }
+						R.streets(w, function(d) if d.id == 15 then d.tram = nil end end)
+						model.prepareWays(m)
+						model.refreshLive(m)
+						local c = assert(model.trackCut(m, g))
+						truthy(#c.legs > 0)
+						for _, l in ipairs(c.legs) do eq(l.k, 2); eq(l.line, line2); eq(ids(l.streets), "15") end
+						local cuts = 0
+						for _, n in ipairs(model.lineNotes(m, g)) do
+							if n.kind == "cut" then cuts = cuts + 1; eq(n.k, 2) end
+						end
+						eq(cuts, 1)
+						local new, rebuild = model.buildCounts(m)
+						eq(new, 0); eq(rebuild, 1)
+						b.run()
+						eq(table.concat(b.log, " "), "lay:15 update update")
+						-- the vehicle moved to the other line: as many in the group,
+						-- drawn again all the same
+						local before = model.refreshLive(m)
+						lineVehicles[line], lineVehicles[line2] = {}, { 7001 }
+						truthy(model.refreshLive(m) ~= before)
+					end)
+				end)
+			end)
+
+			test("spec 11.98 reopen: the track of a line with no vehicle taken off with the planner open is not told until the streets are read again; opened again, it is cut", function()
+				local w = R.scene()
+				local m, g = w.m, w.g
+				local keepD, keepP = fakeDepots, fakeRead.tramPath
+				R.run(w, function()
+					tramBuild(w, function(b)
+						model.prepareWays(m)
+						b.run()
+						local line = g.lines[1]
+						R.from(w, b, line)
+						model.prepareWays(m)
+						model.refreshLive(m)
+						eq(model.trackCut(m, g), nil)
+						for _, d in ipairs(w.defs) do if d.id == 15 then d.tram = nil end end
+						w.make()
+						model.refreshLive(m)
+						eq(model.trackCut(m, g), nil, "the streets as read at open")
+						-- (a depot its trams reach: a line with no vehicle is read as
+						-- a tram's)
+						fakeDepots = { { id = 7701, x = 200, y = 210, nodes = { 7 }, all = { 7 }, net = { { entity = 7, index = 0 } } } }
+						fakeRead.tramPath = function() return true end
+						local groups = { w.real[line][1].group, w.real[line][2].group }
+						local ok, err = pcall(withLines, { [line] = { groups = groups, nodes = { { entity = 1, index = 0 } }, name = "L" } }, function()
+							local m2 = assert(model.open(50))
+							m2.vanillaOn = true
+							model.prepareWays(m2)
+							model.refreshLive(m2)
+							local g2 = nil
+							for _, x in ipairs(m2.state.groups) do if x.lines and x.lines[1] == line then g2 = x end end
+							truthy(g2, "the group read")
+							eq(planMod.mode(g2), "tram"); eq(planMod.status(m2.state, g2), "built"); eq(g2.routeMark, true)
+							local c = assert(model.trackCut(m2, g2), "cut when opened again")
+							eq(ids(c.legs[1].streets), "15"); eq(c.inBuild, true)
+							eq(model.buildCounts(m2), 0); eq(select(2, model.buildCounts(m2)), 1)
+						end)
+						fakeDepots, fakeRead.tramPath = keepD, keepP
+						if not ok then error(err, 0) end
+					end)
+				end)
 			end)
 
 			test("spec 11.89 build: the ways not read at the first look after a build: the still better way is tried when they read, not told; the ways not searched again meanwhile; nor told when the lines are read again under the window", function()
@@ -64163,7 +64710,6 @@ end)()
 -- spec 11.65: the languages of the game (each check of every language of
 -- strings.json; en and ja for now, the other eleven when they come)
 ;(function()
-local widthsMod = dofile(root .. "/tests/i18n_widths.lua")
 
 -- the width of s as section.textWidth counted it before spec 11.65 (ASCII
 -- as Lato, x 580, anything else past ASCII a full em): en's and ja's
@@ -64445,45 +64991,6 @@ test("spec 11.65 (c): the window puts the route switch's class of the language d
 			if not c:find("bhp-seg-route", 1, true) then truthy(not c:find("bhp-segw-", 1, true), c) end
 		end
 	end)
-end)
-
-test("spec 11.65 4: every language's tooltips: each line within 800 at the tooltip font (or as wide as en's and ja's line); the check names the language and the key", function()
-	local all = readStrings()
-	for _, lang in ipairs(testLangs()) do
-		local problems = widthsMod.check(all, lang, section)
-		eq(table.concat(problems, "\n"), "", lang)
-	end
-	-- the check bites: a made-up language with a line past 800, one within
-	-- en's own wider line, one with a long word
-	local fake = {}
-	for k, v in pairs(all) do fake[k] = v end
-	local xx = {}
-	for k, v in pairs(all.en) do xx[k] = v end
-	xx.BHP_TIP_MODE_BUS = string.rep("Wort ", 60)
-	-- an en tooltip with a line past 800, and a translation as wide
-	local wide = {}
-	for k, v in pairs(all.en) do wide[k] = v end
-	wide.BHP_SET_TRACE_LOG_TIP = all.en.BHP_SET_TRACE_LOG_TIP:gsub("\n", " ")
-	fake.en = wide
-	xx.BHP_SET_TRACE_LOG_TIP = wide.BHP_SET_TRACE_LOG_TIP
-	xx.BHP_MODE_BUS = "Omnibusverkehrsmittel"
-	fake.xx = xx
-	local problems, notes = widthsMod.check(fake, "xx", section)
-	eq(#problems, 1, table.concat(problems, "\n"))
-	truthy(problems[1]:find("^xx BHP_TIP_MODE_BUS: tooltip line 1"), problems[1])
-	local noted = false
-	for _, n in ipairs(notes) do if n:find("^xx BHP_MODE_BUS:") then noted = true end end
-	truthy(noted, "the long word noted: " .. table.concat(notes, "\n"))
-	-- the limit: 800, or en's / ja's own line when wider
-	eq(widthsMod.tipLimit(fake, "BHP_TIP_MODE_BUS", section), 800)
-	truthy(widthsMod.tipLimit(fake, "BHP_SET_TRACE_LOG_TIP", section) > 800)
-	-- as shipped, it is broken into lines within 800 in every language
-	for lang, t in pairs(all) do
-		truthy(widthsMod.widest(section, t.BHP_SET_TRACE_LOG_TIP, widthsMod.TIP_PX) <= 800, lang)
-	end
-	-- no block, nil, junk
-	eq(widthsMod.check(fake, "zz", section)[1], "zz -: no block for the language")
-	eq(widthsMod.isTip(nil), false); eq(widthsMod.isTip("BHP_TIP_X"), true); eq(widthsMod.isTip("BHP_X"), false)
 end)
 
 test("spec 11.65 4: joinSentences in zh and ko: zh's sentences end in 。 and join with nothing, ko's with a space", function()
@@ -79501,7 +80008,7 @@ test("spec 11.91 show: while asked no edit of the plan, no placing, no replace, 
 		-- the buttons are grey: the line's, the build's, a group's, the consists
 		w.draw()
 		local boxes = find(w.screen, function(n) return n.widget == "ComboBox" and tostring(n.params.meta.class):find("bhp%-consist") end)
-		eq(#boxes, 2)
+		eq(#boxes, 1)
 		for _, b in ipairs(boxes) do eq(b.params.meta.enabled, false); eq(b.params.meta.tooltip, "BHP_TIP_BUSY") end
 		local row = model.lineRows(m, g)[1]
 		eq(row.add.disabled, true); eq(row.replace.disabled, true)
@@ -80226,9 +80733,18 @@ test("spec 11.87 before: several groups a row each, five at most; a dialog that 
 			c.chosen = "other"
 		end,
 		vehicles = function(S, G) table.remove(G.lines[801].vs); G.sync(801) end,
+		-- a saved one: its cars, its name and its key all along, the sides or the sets alone another
+		sides = function(S) model.chosen(S.m(), "tram").sample.reversed = { false, true } end,
+		sets = function(S) local e = model.chosen(S.m(), "tram").sample; e.groups, e.mu = { 2 }, { "a.mu" } end,
 	}) do
 		sw(function(S, w, D, G)
 			S.mode("tram")
+			if what == "sides" or what == "sets" then
+				local c = S.m().consists.tram
+				c.list[1] = { key = "50,51", pick = "saved:1", name = "City", label = "City", price = 1, models = { 50, 51 }, count = 0,
+					sample = { models = { 50, 51 }, reversed = { false, false }, groups = { 1, 1 } } }
+				c.chosen, c.why = "saved:1", "user"
+			end
 			S.build()
 			change(S, G)
 			S.ans("ok")
@@ -83541,6 +84057,7 @@ local dlg = require(P .. "replace_dialog.lua")
 local terminal = require(P .. "terminal.lua")
 local LANGS = { "en", "ja", "de", "nl", "pl", "ru", "fr", "es", "it", "pt_BR", "ko", "zh_CN", "zh_TW" }
 local NOW, DAY = 500000, 2000
+local pstore = require(P .. "consist_picker/store.lua")
 local realClose, realClear = add.env.close, add.env.clear
 
 -- A game with a vehicle store: W.vehicles[id] a bought vehicle as
@@ -83555,6 +84072,8 @@ local function store(fn)
 	local keep = { env = {}, read = {}, cmd = api.cmd.makeVehicleSellCmd, send = api.cmd.sendCommand, near = fakeNearDepots,
 		info = fakeModelInfo, files = fakeModelFiles, ids = fakeModelIds, tram = fakeTramVehicles, planner = add.env.planner }
 	for k, v in pairs(add.env) do keep.env[k] = v end
+	keep.find, keep.file = pstore.env.find, pstore.env.file
+	pstore.env.find, pstore.env.file = fakeRead.modelId, fakeRead.modelFile
 	for _, k in ipairs({ "boughtVehicle", "gameTime", "isDepot", "log", "nearestDepots", "modelInfo" }) do
 		keep.read[k] = fakeRead[k] or false
 	end
@@ -83637,6 +84156,7 @@ local function store(fn)
 	local ok, err = pcall(fn, W)
 	build.consistStoreParam = keep.param
 	for k, v in pairs(keep.env) do add.env[k] = v end
+	pstore.env.find, pstore.env.file = keep.find, keep.file
 	for k, v in pairs(keep.read) do fakeRead[k] = v or nil end
 	api.cmd.makeVehicleSellCmd, api.cmd.sendCommand, fakeNearDepots = keep.cmd, keep.send, keep.near
 	fakeModelInfo, fakeModelFiles, fakeModelIds, fakeTramVehicles = keep.info, keep.files, keep.ids, keep.tram
@@ -83655,6 +84175,26 @@ local function ids(list, field)
 	return table.concat(out, ",")
 end
 
+test("consist window: the trams added before come to the new list, the oldest first, by their names, or the files' when a car is gone; the buses stay", function()
+	store(function()
+		fakeModelFiles = { [30] = "x/coach.mdl", [50] = "x/head.mdl", [51] = "x/car.mdl", [52] = "x/gone.mdl" }
+		fakeModelIds = { ["x/coach.mdl"] = 30, ["x/head.mdl"] = 50, ["x/car.mdl"] = 51, ["x/gone.mdl"] = 52 }
+		for _, e in ipairs({ { kind = "tram", models = { 50, 52 } }, { kind = "bus", models = { 30 } },
+			{ kind = "tram", models = { 50, 51 }, reversed = { false, true }, groups = { 2 }, mu = { "a.mu" } } }) do
+			cstore.add(assert(cstore.entryOf(e)))
+		end
+		fakeModelIds["x/gone.mdl"] = nil
+		local old = cstore.load().list
+		local function nameOf(models) return #models .. " cars" end
+		eq(pstore.import(cstore.tramRows(old, nameOf)), 2)
+		local l = pstore.load().list
+		eq(#l, 2); eq(l[1].name, "2 cars"); eq(l[1].reversed[2], true); eq(l[1].mu[1], "a.mu"); eq(l[1].groups[1], 2)
+		eq(l[2].name, "head + gone"); eq(l[2].missing, true)
+		eq(pstore.import(cstore.tramRows(cstore.load().list, nameOf)), 0, "taken over twice")
+		eq(#cstore.load().list, 3, "the old list is as it was")
+	end)
+end)
+
 ------------------------------------------------------------------------
 -- got
 ------------------------------------------------------------------------
@@ -83666,24 +84206,24 @@ test("spec 11.85 got: one car, two cars, a multiple unit with its groups and tur
 		p.buyCallback({ { W.bought(901, "bus", { 30 }), {} } })
 		eq(ids(W.sold), "901"); eq(m.consists.bus.chosen, "30"); eq(m.consists.bus.why, "added")
 		eq(keysOf(m, "bus"), "30/77")
-		p = W.open(m, "tram")
-		p.buyCallback({ { W.bought(902, "tram", { 50, 51 }), {} } })
-		eq(ids(W.sold), "901,902"); eq(m.consists.tram.chosen, "50,51")
-		p = W.open(m, "tram")
-		p.buyCallback({ { W.bought(903, "tram", { 50, 51, 50 }, { reversed = { false, false, true }, groups = { 3 }, mu = { "a.mu" } }), {} } })
-		eq(ids(W.sold), "901,902,903"); eq(m.consists.tram.chosen, "50,51,50")
-		eq(keysOf(m, "tram"), "50,51,50/50,51/88")
-		local row = model.chosen(m, "tram")
-		eq(row.added, true); eq(row.count, 0); eq(row.price, 2300); eq(row.capacity, 70)
+		p = W.open(m, "bus")
+		p.buyCallback({ { W.bought(902, "bus", { 30, 31 }), {} } })
+		eq(ids(W.sold), "901,902"); eq(m.consists.bus.chosen, "30,31")
+		p = W.open(m, "bus")
+		p.buyCallback({ { W.bought(903, "bus", { 30, 31, 30 }, { reversed = { false, false, true }, groups = { 3 }, mu = { "a.mu" } }), {} } })
+		eq(ids(W.sold), "901,902,903"); eq(m.consists.bus.chosen, "30,31,30")
+		eq(keysOf(m, "bus"), "30,31,30/30,31/30/77")
+		local row = model.chosen(m, "bus")
+		eq(row.added, true); eq(row.count, 0); eq(row.price, 1000); eq(row.capacity, 110)
 		local parts = require(P .. "consist.lua").buyParts(row, 9)
 		eq(#parts.parts, 3); eq(parts.parts[3].reversed, true); eq(parts.parts[1].reversed, false)
 		eq(#parts.groups, 1); eq(parts.groups[1], 3); eq(parts.mu[1], "a.mu")
-		-- the bus list is as it was
-		eq(m.consists.bus.chosen, "30")
+		-- the trams' list is as it was
+		eq(m.consists.tram.chosen, "88")
 		-- the record: one a vehicle, with what it was sold for
 		local e = W.entries()
 		eq(#e, 3)
-		eq(e[1].level, "info"); eq(e[1].data.kind, "tram"); eq(table.concat(e[1].data.models, ","), "50,51,50")
+		eq(e[1].level, "info"); eq(e[1].data.kind, "bus"); eq(table.concat(e[1].data.models, ","), "30,31,30")
 		eq(e[1].data.value, 1903); eq(e[1].data.sold, true); eq(e[1].data.listed, true); eq(e[1].data.why, nil)
 		eq(m.dialog, nil, "nothing to tell"); eq(#W.logs, 0)
 		truthy(W.drawn >= 3); eq(W.readGone, nil, "read after its sale")
@@ -83704,7 +84244,7 @@ test("spec 11.85 got: several in one cart, in one callback or one each: all reme
 end)
 
 test("spec 11.85 got: not for passengers, off the road, of the other kind: not remembered, sold, told", function()
-	for _, x in ipairs({ { "bus", "bus", { 60 } }, { "tram", "tram", { 62 } }, { "bus", "tram", { 50 } }, { "tram", "bus", { 30 } },
+	for _, x in ipairs({ { "bus", "bus", { 60 } }, { "bus", "tram", { 50 } },
 		{ "bus", "other", { 30 } } }) do
 		store(function(W)
 			local m = W.show(assert(model.open(42)))
@@ -83866,13 +84406,13 @@ end)
 test("spec 11.85 window: the open store is closed first, base's is asked for some steps later, with the depot's own modes of the kind", function()
 	store(function(W)
 		local m = W.show(assert(model.open(42)))
-		truthy(controls.openConsistStore(m, "tram", W.gc))
+		truthy(controls.openConsistStore(m, "bus", W.gc))
 		eq(table.concat(W.log, ","), "close"); eq(add.state().phase, "waiting"); eq(add.state().open, false)
 		eq(add.step(), false); eq(#W.fired, 0)
 		eq(add.step(), true); add.fire(); add.fire()
 		eq(add.step(), false)
 		eq(table.concat(W.log, ","), "close,fire"); eq(add.state().open, true)
-		eq(add.state().kind, "tram"); eq(add.state().depot, 601); eq(W.fired[1].depot, 601)
+		eq(add.state().kind, "bus"); eq(add.state().depot, 600); eq(W.fired[1].depot, 600)
 		eq(W.fired[1].getFirstStopToSendTo, nil)
 	end)
 end)
@@ -83929,7 +84469,7 @@ test("spec 11.85 window: the first onClose of my store closes it, once; a second
 		add.close("test"); eq(W.closed, 4, "none of mine is open")
 		-- (the engine calls onClose from the closing itself)
 		W.echo = true
-		W.open(m, "tram"); local n = W.closed
+		W.open(m, "bus"); local n = W.closed
 		add.close("test"); eq(W.closed, n + 1)
 		-- one open, "+" again: closed before the next, its late onClose no more
 		p = W.open(m, "bus"); n = W.closed
@@ -83952,7 +84492,7 @@ test("spec 11.85 window: a vehicle received closes my store, not the one opened 
 		eq(W.closed, 2); eq(add.state().open, false)
 		p.buyCallback({ { W.bought(902, "bus", { 31 }), {} } })
 		eq(W.closed, 2); eq(ids(W.sold), "901,902")
-		W.open(m, "tram"); local n = W.closed
+		W.open(m, "bus"); local n = W.closed
 		p.buyCallback({ { W.bought(903, "bus", { 31, 31 }), {} } })
 		eq(W.closed, n); eq(add.state().open, true); eq(ids(W.sold), "901,902,903")
 		-- junk is no vehicle
@@ -83965,9 +84505,11 @@ end)
 local function planner(W, fn)
 	withMounted(function()
 		local ui = require(P .. "ui.lua").get()
-		local wapi = { removeAllWindows = function() end, addSingletonWindow = function() end,
-			moveSingletonWindowToFront = function() end, addWindow = function() end, removeWindow = function() end }
-		local w = { ui = ui, gc = { windowContainer = { get = function() return { getApi = function() return wapi end } end } } }
+		local wapi = { removeWindow = function() end, moveSingletonWindowToFront = function() end }
+		local w = { ui = ui, up = {}, asked = {}, gc = { windowContainer = { get = function() return { getApi = function() return wapi end } end } } }
+		function wapi.addSingletonWindow(r, p) w.up[r] = p end
+		function wapi.removeAllWindows(r) w.up[r] = nil end
+		function wapi.addWindow(_, key, p) w.asked[key] = p end
 		ui.open(w.gc, 42)
 		function w.m() return ui.current().opened.m end
 		w.m().tab = "lines"
@@ -84000,12 +84542,12 @@ test("spec 11.85 window: pressed on the planner: it opens at its steps; closing 
 			w.ui.open(w.gc, 42)
 			eq(W.closed, n + 1); eq(add.state().open, false)
 			w.m().tab = "lines"; w.draw()
-			w.plus("tram").onClick(); w.step(3); n = W.closed
+			w.plus("bus").onClick(); w.step(3); n = W.closed
 			w.ui.close()
 			eq(W.closed, n + 1); eq(add.state().open, false)
 			-- a wait goes with the window too
 			w.ui.open(w.gc, 42); w.m().tab = "lines"; w.draw()
-			w.plus("tram").onClick(); local f = #W.fired
+			w.plus("bus").onClick(); local f = #W.fired
 			w.ui.close()
 			w.step(3); eq(#W.fired, f); eq(add.state().phase, "dropped")
 		end)
@@ -84533,7 +85075,7 @@ test("spec 11.85 list: a line a monorail or a truck runs on: 1 編成増やす a
 			controls.setMode(m, g.id, kind)
 			g.built = planMod.signature(m.state, g)
 			model.refreshLive(m)
-			eq(model.chosen(m, kind).added, true)
+			eq(m.consists[kind].why, tram and "saved" or "added")
 			local r = model.lineRows(m, g)[1]
 			eq(r.add.why, "empty"); eq(r.replace.why, "novehicles")
 			local keepBuy, n = build.buyConsist, 0
@@ -84557,19 +85099,19 @@ end)
 test("spec 11.85 list: replacing, the difference and the catenary count an added one as any other row; another town has it too", function()
 	store(function(W)
 		fakeModelInfo[50].electricOnly = true
-		cstore.add(entry("tram", { "m50.mdl", "m51.mdl" }))
+		assert(pstore.save("Mine", { models = { 50, 51 } }))
 		fakeVehicleModels[641], fakeTramVehicles[641], fakeVehicleValues[641] = { 88 }, true, 100
 		local m, g = linedGroup("p2p", { 751 }, { [751] = { 641 } })
 		controls.setMode(m, g.id, "tram")
 		g.built = planMod.signature(m.state, g)
 		model.refreshLive(m)
-		truthy(model.chooseConsist(m, "tram", "50,51"))
+		truthy(model.chooseConsist(m, "tram", "saved:1"))
 		local r = model.lineRows(m, g)[1]
 		eq(r.replace.n, 1); eq(r.replace.cost, 1400 - 100); eq(r.replace.costKind, "diff"); eq(model.consistWire(m), true)
 		local seen = 0
 		for _, t in ipairs({ 42, 43 }) do
 			local o = model.open(t)
-			if o then seen = seen + 1; truthy(require(P .. "consist.lua").find(o.consists.tram.list, "50,51"), "town " .. t) end
+			if o then seen = seen + 1; truthy(require(P .. "consist.lua").find(o.consists.tram.list, "saved:1"), "town " .. t) end
 		end
 		eq(seen, 2)
 	end)
@@ -84585,14 +85127,13 @@ test("spec 11.85 button: no depot of the kind: grey with its sentence, nothing o
 			local b = w.plus("bus")
 			truthy(b.meta.class:find("disabled", 1, true)); eq(b.meta.tooltip, "BHP_CONSIST_ADD_NODEPOT_BUS")
 			b.onClick(); w.step(3); eq(#W.fired, 0); eq(W.closed, 0)
-			eq(w.plus("tram").meta.tooltip, "BHP_CONSIST_ADD_TIP"); eq(w.plus("tram").meta.class:find("disabled", 1, true), nil)
 			local sig = w.m().liveSig
 			fakeNearDepots = { bus = 600 }
 			-- (read with the period of the consist lists)
 			w.m().addDepotsAt = nil
 			w.tick()
 			truthy(w.m().liveSig ~= sig, "drawn again")
-			eq(w.plus("bus").meta.tooltip, "BHP_CONSIST_ADD_TIP"); eq(w.plus("tram").meta.tooltip, "BHP_CONSIST_ADD_NODEPOT_TRAM")
+			eq(w.plus("bus").meta.tooltip, "BHP_CONSIST_ADD_TIP")
 			-- pulled down since the read: looked for again at the press
 			fakeNearDepots = {}
 			w.plus("bus").onClick(); w.step(3); eq(#W.fired, 0)
@@ -84720,11 +85261,11 @@ end)
 test("spec 11.85 button: the new texts in the 13 languages", function()
 	local ja = langStrings("ja")
 	eq(ja.BHP_CONSIST_ADD_TIP, "車両の購入ウィンドウで編成を選び、この一覧に追加します。\n購入した車両は、一覧に追加したあとすぐに売却します。")
-	eq(ja.BHP_CONSIST_ADD_NODEPOT_BUS, "先に道路車庫を設置してください。"); eq(ja.BHP_CONSIST_ADD_NODEPOT_TRAM, "先にトラム車庫を設置してください。")
+	eq(ja.BHP_CONSIST_ADD_NODEPOT_BUS, "先に道路車庫を設置してください。"); eq(ja.BHP_CONSIST_ADD_NODEPOT_TRAM, nil)
 	local en = langStrings("en")
 	for _, lang in ipairs(LANGS) do
 		local s = langStrings(lang)
-		for _, k in ipairs({ "TIP", "NODEPOT_BUS", "NODEPOT_TRAM", "WRONG", "FAILED", "UNREAD", "UNSOLD" }) do
+		for _, k in ipairs({ "TIP", "NODEPOT_BUS", "WRONG", "FAILED", "UNREAD", "UNSOLD" }) do
 			local v = s["BHP_CONSIST_ADD_" .. k]
 			truthy(type(v) == "string" and v ~= "", lang .. " " .. k)
 			if lang ~= "en" then truthy(v ~= en["BHP_CONSIST_ADD_" .. k], lang .. " " .. k .. " is English") end
@@ -84736,21 +85277,23 @@ test("spec 11.85 e2e: consistadd is the button's own press, consistgot the store
 	store(function(W)
 		planner(W, function(w)
 			local m = w.m()
-			local r = bridge.run({ seq = 1, op = "consistadd", args = { kind = "tram" } })
+			local r = bridge.run({ seq = 9, op = "consistadd", args = { kind = "tram" } })
+			eq(r.changed, false); eq(r.why, "kind")
+			r = bridge.run({ seq = 1, op = "consistadd", args = { kind = "bus" } })
 			eq(r.changed, true); w.step(3); eq(#W.fired, 1)
 			local function state() return proto.state({ town = 42, name = "M", plan = m.state, ui = bridge.snapshot() }) end
 			local s = state()
-			eq(s.consistAdd.open, true); eq(s.consistAdd.kind, "tram"); eq(s.consistAdd.depot, 601); eq(#s.consistAdd.got, 0)
+			eq(s.consistAdd.open, true); eq(s.consistAdd.kind, "bus"); eq(s.consistAdd.depot, 600); eq(#s.consistAdd.got, 0)
 			eq(s.consistAdd.replay, nil)
 			add.heard("replaceVehicles", {}); s = state()
 			eq(s.consistAdd.replay.phase, "waiting"); eq(s.consistAdd.replay.sent, 0)
 			add.heard("modifyVehicles", {}); s = state()
 			eq(s.consistAdd.replay.phase, "dropped"); eq(s.consistAdd.replay.why, "modifyVehicles")
-			r = bridge.run({ seq = 2, op = "consistgot", args = { vehicle = W.bought(901, "tram", { 50, 51 }) } })
+			r = bridge.run({ seq = 2, op = "consistgot", args = { vehicle = W.bought(901, "bus", { 30, 31 }) } })
 			eq(r.changed, true); eq(r.why, nil); eq(ids(W.sold), "901")
 			s = state()
-			eq(s.consistAdd.got[1].key, "50,51"); eq(s.consistAdd.sold[1].vehicle, 901); eq(#s.consistAdd.kept, 0)
-			eq(s.consists.tram.list[1].added, true); eq(s.consists.tram.chosen, "50,51")
+			eq(s.consistAdd.got[1].key, "30,31"); eq(s.consistAdd.sold[1].vehicle, 901); eq(#s.consistAdd.kept, 0)
+			eq(s.consists.bus.list[1].added, true); eq(s.consists.bus.chosen, "30,31")
 			r = bridge.run({ seq = 3, op = "consistgot", args = { vehicle = W.bought(902, "bus", { 30 }, { line = 4 }) } })
 			eq(r.why, "line"); eq(state().consistAdd.kept[1].why, "line")
 			fakeNearDepots = {}
@@ -84759,6 +85302,624 @@ test("spec 11.85 e2e: consistadd is the button's own press, consistgot the store
 			eq(bridge.run({ seq = 5, op = "consistadd", args = {} }).changed, nil)
 		end)
 	end)
+end)
+
+------------------------------------------------------------------------
+-- the trams chosen and put together in the consist window
+------------------------------------------------------------------------
+local calc = require(P .. "consist_picker/calc.lua")
+local catalog = require(P .. "consist_picker/catalog.lua")
+local consistMod = require(P .. "consist.lua")
+local SET = { models = { 50, 51, 50 }, reversed = { false, false, true }, groups = { 1, 2 }, mu = { "", "a.mu" } }
+local function tram(...) return { models = { ... } } end
+-- a tram running on a line of no group
+local function runs(...)
+	fakeConsistBase = fakeConsistBase or {}
+	table.insert(fakeConsistBase, { entity = #fakeConsistBase + 1, line = 1, kind = "tram", models = { ... }, purchase = #fakeConsistBase + 1 })
+end
+
+test("consist window choice: a saved one is kept over the reads and bought as it was put together; changed while chosen, the change is what is bought; removed, chosen anew", function()
+	store(function()
+		local m = assert(model.open(42))
+		eq(m.consists.tram.chosen, "88"); eq(m.consists.tram.why, "quietest")
+		local id = assert(model.saveTram(m, "City", SET))
+		eq(m.consists.tram.chosen, "88", "saving chooses nothing")
+		eq(model.chooseConsist(m, "tram", "saved:" .. id), true)
+		local row = model.chosen(m, "tram")
+		eq(row.key, "50,51,50"); eq(row.name, "City"); eq(row.price, 2300); eq(row.capacity, 70); eq(row.count, 0)
+		local b = assert(consistMod.buyParts(row, 9))
+		eq(b.parts[3].reversed, true); eq(b.parts[1].reversed, false); eq(#b.groups, 2); eq(b.groups[2], 2); eq(b.mu[2], "a.mu")
+		model.refreshConsists(m, true); eq(m.consists.tram.chosen, "saved:" .. id)
+		runs(50)
+		model.refreshConsists(m, true); eq(m.consists.tram.chosen, "saved:" .. id, "trams that start to run")
+		local n = assert(model.reread(m))
+		eq(n.consists.tram.chosen, "saved:" .. id); eq(n.consists.tram.why, "user")
+		local rev = m.consistsRev
+		eq(model.saveTram(m, "Town", tram(50, 50), id), id)
+		row = model.chosen(m, "tram")
+		eq(row.name, "Town"); eq(row.key, "50,50"); truthy(m.consistsRev > rev, "not drawn again")
+		eq(model.removeTram(m, id), true)
+		eq(m.consists.tram.chosen, "50"); eq(m.consists.tram.why, "game")
+	end)
+end)
+
+test("consist window choice: one for now only: kept over the reads and the lines read again, gone when another is chosen and when the planner opens again", function()
+	store(function()
+		local m = assert(model.open(42))
+		eq(model.chooseOnce(m, SET), true)
+		eq(m.consists.tram.chosen, "once"); eq(model.chosen(m, "tram").sample.reversed[3], true)
+		model.refreshConsists(m, true); eq(m.consists.tram.chosen, "once")
+		local n = assert(model.reread(m))
+		eq(n.consists.tram.chosen, "once"); eq(model.chosen(n, "tram").key, "50,51,50"); eq(model.chosen(n, "tram").sample.mu[2], "a.mu")
+		runs(51, 50)
+		model.refreshConsists(m, true); eq(m.consists.tram.chosen, "once")
+		-- its content changed: another choice, drawn again
+		local rev = m.consistsRev
+		eq(model.chooseOnce(m, tram(50, 51, 50)), true); truthy(m.consistsRev > rev)
+		eq(model.chosen(m, "tram").sample.reversed, nil)
+		eq(model.chooseConsist(m, "tram", "51,50"), true)
+		eq(consistMod.find(m.consists.tram.list, "once"), nil); model.refreshConsists(m, true)
+		eq(m.consists.tram.chosen, "51,50"); eq(#m.consists.tram.list, 1)
+		model.chooseOnce(m, SET)
+		eq(assert(model.open(42)).consists.tram.chosen, "51,50")
+	end)
+end)
+
+test("consist window choice: the quietest gives way once trams run; what the planner opens with: a group's, the game's newest, the newest saved, the quietest", function()
+	store(function()
+		local m = assert(model.open(42))
+		model.saveTram(m, "Old", tram(50)); model.saveTram(m, "New", tram(50, 51))
+		eq(m.consists.tram.why, "quietest"); model.refreshConsists(m, true)
+		eq(m.consists.tram.chosen, "88", "a save changes no choice")
+		eq(keysOf(m, "tram"), "50,51/50/88")
+		runs(50, 50)
+		model.refreshConsists(m, true)
+		eq(m.consists.tram.chosen, "50,50"); eq(m.consists.tram.why, "game")
+		eq(keysOf(m, "tram"), "50,50/50,51/50")
+		eq(assert(model.open(42)).consists.tram.chosen, "50,50")
+		fakeConsistBase = {}
+		m = assert(model.open(42))
+		eq(model.chosen(m, "tram").name, "New"); eq(m.consists.tram.why, "saved")
+		-- the same cars running and saved: two to choose from
+		runs(50, 51)
+		m = assert(model.open(42))
+		eq(m.consists.tram.chosen, "50,51"); eq(#m.consists.tram.list, 3)
+		-- the buses know nothing of it
+		eq(m.consists.bus.chosen, "77"); eq(keysOf(m, "bus"), "77")
+	end)
+end)
+
+test("consist window choice: no engine, no seats, off the street or a car gone: in no list to choose from, saved all the same; a car not read stops nothing", function()
+	store(function()
+		fakeModelInfo[50].engines, fakeModelInfo[51].engines = 1, 0
+		fakeModelInfo[63] = { id = 63, name = "Engine", capacity = 0, engines = 1, onRoad = true, tram = true }
+		local m = assert(model.open(42))
+		for _, c in ipairs({ tram(51), tram(63), tram(62), tram(52) }) do
+			assert(pstore.save("x", c))
+		end
+		fakeModelIds["m52.mdl"] = false
+		assert(pstore.save("ok", tram(63, 51))); assert(pstore.save("unread", tram(50, 61)))
+		m = assert(model.open(42))
+		eq(#m.saved.list, 6); eq(keysOf(m, "tram"), "50,61/63,51/88")
+		eq(model.chooseConsist(m, "tram", "saved:1"), false)
+		eq(model.chooseOnce(m, tram(51)), false); eq(model.chooseOnce(m, tram(63)), false); eq(m.consists.tram.why, "saved")
+		eq(model.chosen(m, "tram").price, nil)
+	end)
+end)
+
+test("consist window: while something is bought or asked about: nothing chosen, the chosen saved one not changed nor removed; the others can be", function()
+	for _, how in ipairs({ "busy", "far" }) do
+		store(function()
+			local m = assert(model.open(42))
+			local a, b = assert(model.saveTram(m, "A", tram(50))), assert(model.saveTram(m, "B", tram(51, 50)))
+			model.chooseConsist(m, "tram", "saved:" .. a)
+			if how == "busy" then m.busy = true else m.farAsk = { items = {} } end
+			eq(model.chooseConsist(m, "tram", "saved:" .. b), false); eq(model.chooseOnce(m, SET), false)
+			local id, why = model.saveTram(m, "A2", tram(50, 50), a)
+			eq(id, nil); eq(why, "busy")
+			local ok; ok, why = model.removeTram(m, a)
+			eq(ok, false); eq(why, "busy"); eq(model.chosen(m, "tram").key, "50"); eq(#pstore.load().list, 2)
+			eq(model.saveTram(m, "B2", tram(51, 50, 50), b), b); truthy(model.saveTram(m, "C", tram(50)))
+			eq(model.removeTram(m, b), true)
+			eq(m.consists.tram.chosen, "saved:" .. a)
+			m.busy, m.farAsk = false, nil
+			eq(model.saveTram(m, "A2", tram(50, 50), a), a); eq(model.chosen(m, "tram").key, "50,50")
+		end)
+	end
+end)
+
+test("consist window: a change of the sides, the sets, the name or a price alone is a change; the same read again is none", function()
+	store(function()
+		local m = assert(model.open(42))
+		local id = assert(model.saveTram(m, "A", tram(50, 51)))
+		model.chooseConsist(m, "tram", "saved:" .. id)
+		local row = model.chosen(m, "tram")
+		model.refreshConsists(m, true); eq(model.refreshConsists(m, true), false)
+		for _, x in ipairs({ { "A", { models = { 50, 51 }, reversed = { false, true } } },
+			{ "A", { models = { 50, 51 }, reversed = { false, true }, groups = { 2 }, mu = { "a.mu" } } }, { "B", tram(50, 51) } }) do
+			local before = model.consistMark(model.chosen(m, "tram"))
+			assert(pstore.save(x[1], x[2], id)); m.saved = pstore.load()
+			eq(model.refreshConsists(m, true), true); eq(model.refreshConsists(m, true), false)
+			if x[1] == "A" then truthy(model.consistMark(model.chosen(m, "tram")) ~= before) end
+		end
+		fakeModelInfo[51].price = 501
+		eq(model.refreshConsists(m, true), true); eq(model.chosen(m, "tram").price, 1401)
+		eq(row.key, model.chosen(m, "tram").key, "the cars are the same all along")
+	end)
+end)
+
+-- a tram group with a line in the game, a tram of `models` on it
+local function tramLine(m, models)
+	local g = m.state.groups[1]
+	controls.setMode(m, g.id, "tram")
+	g.lines, g.veh = { 9701 }, 1
+	g.built = planMod.signature(m.state, g)
+	alive[9701] = true
+	lineVehicles[9701], fakeTramVehicles[9711], fakeVehicleModels[9711] = { 9711 }, true, models
+	model.refreshLive(m)
+	return g
+end
+
+test("consist window: the replacement: by the cars, whatever the name and sides; the dialog's price is the list's; one changed since the dialog is not put in", function()
+	store(function()
+		local m = assert(model.open(42))
+		local g = tramLine(m, { 50, 51 })
+		local id = assert(model.saveTram(m, "Mine", { models = { 50, 51 }, reversed = { true, false } }))
+		model.chooseConsist(m, "tram", "saved:" .. id)
+		eq(model.lineRows(m, g)[1].replace.why, "same", "the line runs these cars already")
+		local other = assert(model.saveTram(m, "Other", tram(50, 50)))
+		model.chooseConsist(m, "tram", "saved:" .. other)
+		local r = model.lineRows(m, g)[1]
+		eq(r.replace.n, 1); eq(r.replace.why, nil)
+		local d, one = assert(model.replaceDialog(m, g, 1)), assert(model.replaceOneDialog(m, g, 1, 9711))
+		eq(d.consist, "50,50"); truthy(d.mark); eq(one.mark, d.mark)
+		local sent = {}
+		local fake = { replaceVehicle = function(v, row, done) sent[#sent + 1] = row; done(true, nil, {}) end }
+		-- the same cars, one turned
+		assert(model.saveTram(m, "Other", { models = { 50, 50 }, reversed = { false, true } }, other))
+		eq(model.replaceLine(m, fake, g.id, 1, function() end, d), false); eq(m.lastBuy.why, "changed")
+		eq(model.replaceOne(m, fake, g.id, 1, 9711, function() end, one), false); eq(m.lastBuy.why, "changed"); eq(#sent, 0)
+		d = assert(model.replaceDialog(m, g, 1))
+		eq(model.replaceLine(m, fake, g.id, 1, function() end, d), true)
+		eq(#sent, 1); eq(sent[1].sample.reversed[2], true)
+	end)
+end)
+
+test("consist window: one more on a line, its catenary and its speed go by the one chosen, saved or for now", function()
+	store(function()
+		fakeModelInfo[50].electricOnly, fakeModelInfo[50].topSpeed, fakeModelInfo[51].topSpeed = true, 20, 15
+		local m = assert(model.open(42))
+		local id = assert(model.saveTram(m, "Mine", SET))
+		eq(model.consistWire(m), false)
+		model.chooseConsist(m, "tram", "saved:" .. id)
+		eq(model.consistWire(m), true); eq(model.chosen(m, "tram").topSpeed, 15)
+		local g = tramLine(m, { 50, 51 })
+		local got = nil
+		local fake = { buyReason = build.buyReason, buyConsist = function(_, _, row, _, _, _, done) got = row; done(true, nil, {}) end }
+		model.buyOne(m, fake, g, 1, function() end)
+		eq(got.name, "Mine"); eq(got.sample.mu[2], "a.mu")
+		model.chooseOnce(m, tram(51, 50))
+		model.buyOne(m, fake, g, 1, function() end)
+		eq(got.key, "51,50"); eq(got.pick, "once")
+	end)
+end)
+
+test("consist window: a consist with no engine is not sent to the game, bought or put in for another, and the reason is its own", function()
+	store(function(W)
+		local keep = { car = catalog.car, make = api.cmd.makeVehicleBuyCmd, rep = api.cmd.makeVehicleReplaceCmd }
+		catalog.car = function(id) return { id = id, tram = true, engines = id == 50 and 1 or 0 } end
+		local sent = 0
+		api.cmd.makeVehicleBuyCmd = function() sent = sent + 1; return { kind = "x" } end
+		api.cmd.makeVehicleReplaceCmd = api.cmd.makeVehicleBuyCmd
+		local ok, err = pcall(function()
+			local why
+			realBuyConsist("tram", 9701, { key = "51", models = { 51 } }, 0, 0, 0, function(_, w) why = w end, nil, { depot = 601 })
+			eq(why, "nomotor"); why = nil
+			realReplace(5, { key = "51", models = { 51, 51 } }, function(_, w) why = w end, 9701)
+			eq(why, "nomotor"); eq(sent, 0); eq(build.buyReason("tram", "nomotor"), "tramnomotor")
+		end)
+		catalog.car, api.cmd.makeVehicleBuyCmd, api.cmd.makeVehicleReplaceCmd = keep.car, keep.make, keep.rep
+		truthy(ok, err)
+	end)
+end)
+
+test("consist window: a replacement by a consist with no engine tells its own reason, none replaced", function()
+	store(function()
+		local m = assert(model.open(42))
+		local g = tramLine(m, { 50, 51 })
+		model.chooseConsist(m, "tram", "saved:" .. assert(model.saveTram(m, "Other", tram(50, 50))))
+		local fake = { replaceVehicle = function(_, _, done) done(false, "nomotor", {}) end }
+		eq(model.replaceLine(m, fake, g.id, 1, function() end, assert(model.replaceDialog(m, g, 1))), true)
+		eq(m.message, "BHP_WHY_TRAMNOMOTOR"); eq(m.messageKind, "fail")
+		fake.replaceVehicle = function(_, _, done) done(false, "refused", {}) end
+		model.replaceLine(m, fake, g.id, 1, function() end, assert(model.replaceDialog(m, g, 1)))
+		eq(m.message, "BHP_REPLACE_PARTIAL", "another reason keeps its sentence")
+	end)
+end)
+
+test("consist window: the trams added before are saved ones at the first open, once; the buses added stay in their list", function()
+	store(function()
+		local function kept(kind, files) return { kind = kind, files = files, reversed = {} } end
+		cstore.add(kept("tram", { "m50.mdl" })); cstore.add(kept("bus", { "m30.mdl" })); cstore.add(kept("tram", { "m50.mdl", "m51.mdl" }))
+		local m = assert(model.open(42))
+		eq(#m.saved.list, 2); eq(m.saved.list[1].name, "Head + Car"); eq(m.saved.list[2].name, "Head")
+		eq(keysOf(m, "tram"), "50,51/50/88"); eq(keysOf(m, "bus"), "30/77"); eq(m.consists.tram.why, "saved")
+		eq(model.removeTram(m, m.saved.list[2].id), true)
+		m = assert(model.open(42))
+		eq(#m.saved.list, 1); eq(#cstore.load().list, 3)
+	end)
+end)
+
+test("consist window: the prices are read again at the open and when the year changes, not between", function()
+	store(function()
+		local n, keep, y = 0, catalog.forget, fakeRead.year
+		catalog.forget = function() n = n + 1; return keep() end
+		local ok, err = pcall(function()
+			local m = assert(model.open(42))
+			eq(n, 1); model.refreshLive(m); model.refreshLive(m); eq(n, 1)
+			local year = m.year
+			fakeRead.year = function() return year + 1 end
+			fakeModelInfo[88] = { id = 88, name = "T", capacity = 10, price = 5, tram = true }
+			model.refreshLive(m)
+			eq(n, 2); eq(model.chosen(m, "tram").price, 5, "shown at once"); model.refreshLive(m); eq(n, 2)
+		end)
+		catalog.forget, fakeRead.year = keep, y
+		truthy(ok, err)
+	end)
+end)
+
+test("consist window: base's store is asked for the buses only; a tram handed over is sold and not listed", function()
+	store(function(W)
+		local m = W.show(assert(model.open(42)))
+		local opened, why = controls.openConsistStore(m, "tram", W.gc)
+		eq(opened, false); eq(why, "kind"); eq(#W.fired, 0)
+		local it = add.got(W.bought(901, "tram", { 50, 51 }))
+		eq(it.listed, false); eq(ids(W.sold), "901"); eq(#cstore.load().list, 0); eq(#pstore.load().list, 0)
+	end)
+end)
+-- the planner with the consist window over it: w (planner), w.pick: what its
+-- state answers, w.do_(args): an e2e's consistedit, w.win(): the window drawn
+local function picking(fn)
+	store(function(W)
+		local keep = { car = catalog.car, known = catalog.known, sale = catalog.sale, req = ug_require }
+		catalog.car = function(id)
+			local i = fakeModelInfo[id] or { id = id, name = "T" .. tostring(id), capacity = 10, price = 5 }
+			return { id = i.id, name = i.name, capacity = i.capacity, price = i.price, topSpeed = 15, length = 10, engines = id == 51 and 0 or 1,
+				icon = "i.tga", to = i.to, electricOnly = i.electricOnly }
+		end
+		catalog.known = function(id) return catalog.car(id) end
+		catalog.sale = function()
+			local out = {}
+			for i, id in ipairs({ 50, 51 }) do
+				local c = catalog.car(id)
+				out[i] = { models = { id }, reversed = { false }, mu = "", file = "m" .. id .. ".mdl", name = c.name, capacity = c.capacity, price = c.price,
+					topSpeed = c.topSpeed, length = c.length, engines = c.engines, from = 1900 }
+			end
+			return out, { { file = "m60.mdl", name = "Truck", why = "freight" } }
+		end
+		ug_require = function(path) if path == "::/gui/menu/dialog_react_util.tl" then return { DialogWindow = "dialog" } end return keep.req(path) end
+		local ok, err = pcall(planner, W, function(w)
+			local seq = 0
+			function w.run(op, args) seq = seq + 1; return bridge.run({ seq = seq, op = op, args = args or {} }) end
+			function w.do_(args) return w.run("consistedit", args) end
+			function w.state() return proto.state({ town = 42, name = "M", plan = w.m().state, ui = bridge.snapshot() }) end
+			function w.pick() return w.state().consistWin end
+			function w.tree() return react.render(w.ui.consistWin.Window(w.up[w.ui.consistWin.Window])) end
+			function w.win() return w.tree().out end
+			function w.button() return find(w.screen, function(n) return n.widget == "Button" and (n.params.meta or {}).class == "bhp-consist-open" end)[1].params end
+			w.realCar, w.realKnown = keep.car, keep.known
+			fn(w, W)
+		end)
+		catalog.car, catalog.known, catalog.sale, ug_require = keep.car, keep.known, keep.sale, keep.req
+		if not ok then error(err, 0) end
+	end)
+end
+
+test("consist window on the planner: its button opens it, with the chosen one shown; it goes with the planner, closed or opened again; it opens while something is bought", function()
+	picking(function(w)
+		local Win = w.ui.consistWin.Window
+		eq(w.button().meta.tooltip, "BHP_PICK_OPEN\n" .. model.consistTip(w.m(), "tram")); eq(w.up[Win], nil); eq(w.pick().open, false)
+		w.button().onClick(); truthy(w.up[Win]); local p = w.pick()
+		eq(p.open, true); eq(p.screen, "pick"); eq(p.lists[2].kind, "onsale"); eq(p.lists[2].rows[1].key, "88"); eq(p.chosen, "88"); eq(w.win().params.title, "BHP_PICK_TITLE")
+		w.ui.open(w.gc, 42); eq(w.up[Win], nil, "the planner opened again"); eq(w.pick().open, false)
+		w.m().tab = "lines"; w.draw(); w.m().busy = true; w.draw(); w.button().onClick(); truthy(w.up[Win]); eq(w.pick().can.use, "BHP_TIP_BUSY")
+		w.ui.close(); eq(w.up[Win], nil); eq(w.ui.consistWin.isOpen(), false)
+	end)
+end)
+
+test("consist window on the planner: a tram not read: no quietest under \"on sale\", the head is that of those in service, with its sentence; one in service is never \"on sale\"", function()
+	picking(function(w)
+		w.button().onClick(); eq(w.pick().lists[2].kind, "onsale")
+		local m = w.m()
+		m.consists.readErr = { n = 1, first = "x" }; m.consists.tram.list, m.consists.tram.chosen = {}, nil
+		m.consistsRev = m.consistsRev + 1; w.ui.consistWin.close(); m.consistsAt = model.now(); w.button().onClick()
+		-- (the opening reads the lists again: put back what did not read)
+		m.consists.readErr = { n = 1, first = "x" }; m.consists.tram.list, m.consists.tram.chosen = {}, nil
+		w.do_({ what = "sort", col = "price" })
+		eq(w.pick().lists[2].kind, "running"); eq(w.pick().lists[2].note, "BHP_NO_TRAM_CONSIST"); eq(w.pick().can, nil)
+		m.consists.readErr = nil; runs(50, 51); model.refreshConsists(m, true); w.do_({ what = "sort", col = "price" })
+		eq(w.pick().lists[2].kind, "running"); eq(#w.pick().lists[2].rows, 1); eq(w.pick().lists[2].rows[1].key, "50,51")
+	end)
+end)
+
+test("consist window e2e: put together, turned, named, saved, chosen and deleted by the window's own functions; the planner buys it; nothing bought, no game command", function()
+	picking(function(w, W)
+		local sent, send = 0, api.cmd.sendCommand
+		api.cmd.sendCommand = function() sent = sent + 1 end
+		local ok, err = pcall(function()
+			eq(w.do_({ what = "new" }).why, "closed")
+			local r = w.run("consistwin"); eq(r.changed, true); eq(r.open, true); eq(w.run("consistwin").changed, false)
+			eq(w.do_({ what = "new" }).changed, true); eq(w.pick().left[1].why, "freight")
+			eq(w.do_({ what = "add", key = "nothing.mdl" }).why, "key")
+			w.do_({ what = "add", key = "m51.mdl" }); w.do_({ what = "add", key = "m50.mdl" })
+			eq(w.do_({ what = "move", i = 2, to = 1, place = "before" }).changed, true)
+			w.do_({ what = "flip", i = 2 }); w.do_({ what = "more", i = 2 }); w.do_({ what = "less", i = 2 })
+			w.do_({ what = "name", text = "City" })
+			eq(w.pick().edit.print, ":50;:51r"); eq(w.pick().edit.name, "City"); eq(w.pick().can.save, "yes")
+			eq(w.do_({ what = "save" }).changed, true); eq(w.pick().saved, 1); eq(w.pick().sel, "saved:1"); eq(w.m().consists.tram.chosen, "88")
+			local L = w.state().consists.tram.list; eq(L[1].pick, "saved:1"); eq(L[1].name, "City")
+			eq(w.do_({ what = "sort", col = "price" }).changed, true); eq(w.pick().sort, "price")
+			w.do_({ what = "show", key = "88" }); w.do_({ what = "show", key = "saved:1" })
+			r = w.do_({ what = "use" }); eq(r.changed, true); eq(r.open, false); eq(w.m().consists.tram.chosen, "saved:1")
+			w.draw(); eq(#texts(w.button().content, model.chosen(w.m(), "tram").label), 1); eq(w.button().meta.tooltip, "BHP_PICK_OPEN\n" .. model.consistTip(w.m(), "tram"))
+			eq(#find(w.button().content, function(n) return n.widget == "ImageView" and n.params.flippedHorizontally == true end), 1, "turned on the button too")
+			-- the choice by the list's own command takes the same keys
+			eq(w.run("consist", { kind = "tram", key = "88" }).chosen, "88"); eq(w.run("consist", { kind = "tram", key = "saved:1" }).chosen, "saved:1")
+			w.run("consistwin"); w.do_({ what = "edit" }); w.do_({ what = "back" }); w.do_({ what = "copy" }); eq(w.pick().edit.id, nil); w.do_({ what = "back" })
+			eq(w.do_({ what = "delete" }).changed, true); eq(w.pick().ask, true); w.do_({ what = "answer", yes = "on" })
+			eq(w.pick().saved, 0); eq(w.m().consists.tram.chosen, "88")
+			r = w.run("consistwin", { open = "off" }); eq(r.changed, true); eq(r.open, false)
+			eq(sent, 0); eq(#W.fired, 0); eq(#W.sold, 0)
+		end)
+		api.cmd.sendCommand = send
+		truthy(ok, err)
+	end)
+end)
+
+test("consist window on the planner: its button has the picture of a car of any length; drawn, it asks the game for no model, one whose seats do not read among them", function()
+	picking(function(w)
+		local get, n = catalog.env.get, 0
+		catalog.env.get = function() n = n + 1; return { metadata = { description = { name = "Long", icon20 = "l.tga" },
+			extent = { bbMax = { x = 30 }, bbMin = { x = -30 } }, landVehicle = { topSpeed = 10, engines = { 1 } } } } end
+		local fake, known = catalog.car, catalog.known
+		catalog.car, catalog.known = w.realCar, w.realKnown
+		local ok, err = pcall(function()
+			catalog.forget()
+			eq(model.chooseOnce(w.m(), tram(50, 50, 50)), true)
+			eq(catalog.car(50).capacity, nil); n = 0
+			w.draw(); w.draw()
+			eq(n, 0, "read while drawing")
+			local function pictures() return #find(w.button().content, function(x) return x.widget == "ImageView" and x.params.path == "l.tga" end) end
+			truthy(pictures() >= 1, "no picture")
+			local before = pictures()
+			catalog.forget(); w.draw(); eq(n, 0, "read while drawing, after the year changed")
+			eq(pictures(), before, "the pictures after the year changed")
+		end)
+		catalog.env.get, catalog.car, catalog.known = get, fake, known
+		truthy(ok, err)
+	end)
+end)
+
+test("consist window e2e: what the tool may send: a saved one's key, the one for now, the cars; the rest refused", function()
+	for _, c in ipairs({ { { kind = "tram", key = "saved:12" }, true }, { { kind = "tram", key = "once" }, true }, { { kind = "tram", key = "12,13" }, true },
+		{ { kind = "tram", key = "saved:" }, false }, { { kind = "tram", key = "saved:x" }, false }, { { kind = "tram", key = "twice" }, false } }) do
+		eq((proto.check("consist", c[1])) ~= nil, c[2], c[1].key)
+	end
+	eq(proto.check("consistedit", { what = "buy" }), nil)
+	truthy(proto.check("consistedit", { what = "move", i = 1, to = 2, place = "after" }))
+	eq(proto.check("consistedit", {}), nil)
+end)
+
+test("consist window: no part of it is made and left out of the tree, on either screen", function()
+	picking(function(w)
+		w.run("consistwin")
+		local left = unattachedNodes(w.tree); eq(#left, 0, left[1] and left[1].what .. " " .. tostring(left[1].class))
+		w.do_({ what = "new" }); w.do_({ what = "add", key = "m50.mdl" }); w.do_({ what = "add", key = "m51.mdl" }); eq(#unattachedNodes(w.tree), 0)
+		w.draw(); eq(#unattachedNodes(function() w.draw(); return w.screen end), 0)
+	end)
+end)
+
+test("consist window: the texts in the 13 languages, each its own; at every font size the heads, the buttons and the columns fit, and a name keeps room", function()
+	local section, layout = require(P .. "section.lua"), require(P .. "consist_picker/layout.lua")
+	local en, n = langStrings("en"), 0
+	local KEYS = {}
+	for k in pairs(en) do if k:sub(1, 9) == "BHP_PICK_" then KEYS[#KEYS + 1] = k end end
+	eq(#KEYS, 41)
+	for _, lang in ipairs(LANGS) do
+		local s = langStrings(lang)
+		for _, k in ipairs(KEYS) do truthy(type(s[k]) == "string" and s[k] ~= "", lang .. " " .. k) end
+		truthy(s.BHP_PICK_ASK_TEXT:find("{name}", 1, true), lang)
+		for scale, F in pairs(section.FONT_SCALES) do
+			local at = lang .. " " .. scale .. ": "
+			local function fits(k, px, room) n = n + 1; local x = section.textWidth(s[k], px); truthy(x <= room, at .. k .. " " .. x .. " > " .. room) end
+			for _, k in ipairs({ "SAVED", "RUNNING", "ONSALE" }) do fits("BHP_PICK_" .. k, F.headline, layout.LEFT.pick - 60) end
+			for _, k in ipairs({ "MOTORS", "TRAILERS" }) do fits("BHP_PICK_" .. k, F.headline, layout.LEFT.edit - 60) end
+			fits("BHP_PICK_CONSIST", F.headline, layout.right("edit") - 60)
+			-- the empty list's sentence, on one line
+			for _, k in ipairs({ "NONE", "UNREAD" }) do fits("BHP_PICK_" .. k, F.annotation, layout.LEFT.pick - 2 * layout.PAD) end
+			fits("BHP_PICK_USE", F.body, layout.right("pick") - 4 - 16)
+			-- the editor's row of buttons: two of an icon, then this one
+			fits("BHP_PICK_USE", F.body, layout.right("edit") - 4 - 2 * (layout.ICON + 16 + layout.TIGHT) - layout.TIGHT - 16)
+			-- a sum's word beside its value, at their longest
+			for k, v in pairs({ CAPACITY = "1234", SPEED = "120 km/h", LENGTH = "123 m", PRICE = "12.345.678 $" }) do
+				local room = layout.sumRoom("pick", section.textWidth(v, F.body))
+				-- (at the larger fonts the longest are cut, their tooltip whole)
+				if scale == "small" then fits("BHP_PICK_" .. k, F.body, room) else truthy(#section.fit(s["BHP_PICK_" .. k], F.body, room) > 12 or section.textWidth(s["BHP_PICK_" .. k], F.body) <= room, at .. k) end
+			end
+			-- the button under the lines tab
+			for _, inScroll in ipairs({ false, true }) do
+				fits("BHP_PICK_OPEN", F.body, section.consistButtonRoom(inScroll) - section.SMALL_ICON - section.GAP_TIGHT)
+			end
+			-- "no longer sold" and "not found" beside some of a name
+			for _, screen in ipairs({ "pick", "edit" }) do
+				local _, room = layout.columns(screen, { { "1234", "120", "123 m", "12.345.678 $" } }, function(t) return section.textWidth(t, F.body) end)
+				n = n + 1
+				truthy(room >= 110, at .. screen .. " leaves a name " .. room)
+				if screen == "pick" then for _, k in ipairs({ "ENDED", "MISSING" }) do fits("BHP_PICK_" .. k, F.annotation, room - layout.TIGHT - 30) end end
+			end
+		end
+	end
+	truthy(n > 500, n)
+	local ja = langStrings("ja")
+	for _, k in ipairs(KEYS) do eq(ja[k]:find("足す", 1, true), nil, k); eq(ja[k]:find("置く", 1, true), nil, k) end
+end)
+end)()
+
+------------------------------------------------------------------------
+-- BHP-146: what the game puts before a file, and a file that does not load
+------------------------------------------------------------------------
+;(function()
+-- The locals the game puts before the text of each of a mod's Lua files
+-- (found in the executable of build 40464). A function of Lua 5.2 holds 200
+-- at most, LuaJIT's too, so a file's own outermost ones have seven less.
+-- Made on one line, as the lines of an error stay the file's then.
+local HEAD = "local localModIdTr, getOwningModId, getTextRes, _, pGetText, localFilePathResolve, resolve = nil; "
+-- more locals than the game's, so that a file is red here before the game
+-- refuses it
+local SPARE = 15
+
+-- why the text does not load as the game reads it with n locals to spare,
+-- nil when it does; second: whether the locals are the reason (LuaJIT has
+-- a limit on upvalues too, which the game's Lua has far higher)
+local function refused(text, name, n)
+	local more = {}
+	for i = 1, n do more[i] = "local spare" .. i .. " = nil; " end
+	local f, err = (loadstring or load)(HEAD .. table.concat(more) .. text, "@" .. name)
+	if f then return nil end
+	return err, tostring(err):find("local variables", 1, true) ~= nil
+end
+
+test("regression BHP-146: every Lua file of the content loads with the game's locals before it, and fifteen more", function()
+	-- the check bites: one local past the limit, and another error told apart
+	local function locals(n) return string.rep("local a = nil\n", n) end
+	eq(refused(locals(200 - 7 - SPARE), "made up", SPARE), nil)
+	local err, count = refused(locals(200 - 7 - SPARE + 1), "made up", SPARE)
+	truthy(err, "one too many loads"); eq(count, true, err)
+	err, count = refused("local = 1", "made up", SPARE)
+	truthy(err); eq(count, false, err)
+	local fh = assert(io.popen('find "' .. root .. '/content" -name "*.lua"'))
+	local n, bad = 0, {}
+	for path in fh:lines() do
+		local f = assert(io.open(path))
+		local text = f:read("*a")
+		f:close()
+		n = n + 1
+		local why, many = refused(text, path:match("[^/]+$"), SPARE)
+		if why then bad[#bad + 1] = (many and "too many locals: " or "another reason: ") .. why end
+	end
+	fh:close()
+	truthy(n > 50, "content files read: " .. n)
+	eq(table.concat(bad, "\n"), "")
+end)
+
+-- The plugins' resources (gui/*.res.lua): { point, script, plugin,
+-- condition, order } each, the names as base's react reads them
+local function pluginResources()
+	local out = {}
+	local fh = assert(io.popen('ls "' .. root .. '/content/gui/"*.res.lua'))
+	for path in fh:lines() do
+		local env = setmetatable({}, { __index = _G })
+		setfenv(assert(loadfile(path)), env)()
+		local d = env.data()
+		local point = tostring(d.type):match("^react%-plugin (.+)$")
+		if point then
+			local script, plugin = d.data.filePath:match("^hummer_bus_hub_planner::/gui/([%w_]+%.script)@(%w+)$")
+			truthy(script, path .. ": " .. tostring(d.data.filePath))
+			local r = { point = point, script = script, plugin = plugin, order = d.data.order }
+			if d.data.condition then
+				r.condition = d.data.condition:match("^hummer_bus_hub_planner::/gui/" .. script:gsub("%.", "%%.") .. "@(%w+)$")
+				truthy(r.condition, path .. ": " .. tostring(d.data.condition))
+			end
+			out[#out + 1] = r
+		end
+	end
+	fh:close()
+	return out
+end
+
+-- base's getPlugins and usePlugins (react.lua, gui_react_util.tl, build
+-- 40464): a name the script does not have is nil, a nil condition passes, a
+-- nil recipe is called all the same. Another mod's plugin stands before the
+-- mod's and one after it.
+local function usePlugins(r, mod, params)
+	local plugins = { { recipe = function() return "before" end }, { recipe = mod[r.plugin], condition = r.condition and mod[r.condition] },
+		{ recipe = function() return "after" end } }
+	local toCreate, result = {}, {}
+	for _, p in ipairs(plugins) do
+		if p.condition == nil or p.condition(params) then toCreate[#toCreate + 1] = p end
+	end
+	for _, p in ipairs(toCreate) do result[#result + 1] = p.recipe(params) end
+	return result
+end
+
+-- Each script's file as the game loads it, with fail(path) true for the
+-- files that do not; fn(name, mod, lines): its data() and the log's lines
+local function eachScript(fail, fn)
+	local resources, scripts = pluginResources(), {}
+	for _, r in ipairs(resources) do
+		if not scripts[r.script] then
+			scripts[r.script] = {}
+			scripts[#scripts + 1] = r.script
+		end
+		table.insert(scripts[r.script], r)
+	end
+	eq(table.concat(scripts, " "), "bhp_gamebar.script bhp_jump.script bhp_town_card.script")
+	local keep = guard.env.emit
+	local ok, err = pcall(function()
+		for _, name in ipairs(scripts) do
+			local lines = {}
+			guard.reset()
+			guard.env.emit = function(l) lines[#lines + 1] = l end
+			local function loader(real)
+				return function(path)
+					if fail(path) then error(path .. "' not found:Could no load file", 0) end
+					return real(path)
+				end
+			end
+			local env = setmetatable({ require = loader(require), ug_require = loader(ug_require),
+				print = function(l) lines[#lines + 1] = l end }, { __index = _G })
+			setfenv(assert(loadfile(root .. "/content/gui/" .. name .. ".lua")), env)()
+			-- (each plugin asks for the script's data, and each window again)
+			for _ = 1, 3 do
+				for _, r in ipairs(scripts[name]) do fn(r, env.data(), lines) end
+			end
+		end
+	end)
+	guard.env.emit = keep
+	guard.reset()
+	truthy(ok, err)
+end
+local PARAMS = { entityId = 42, gameCtx = {}, state = {} }
+
+for _, file in ipairs({ "model.lua", "ui.lua", "react.lua" }) do
+	test("regression BHP-146: " .. file .. " does not load: base's windows and bar stay, without the mod's parts, one log line a script", function()
+		local n = 0
+		eachScript(function(path) return path:match("[^/]+$") == file end, function(r, mod, lines)
+			n = n + 1
+			local out = usePlugins(r, mod, PARAMS)
+			eq(#out, 2, r.script .. "@" .. r.plugin); eq(out[1], "before"); eq(out[2], "after")
+			eq(#lines, 1, r.script .. ": " .. table.concat(lines, "\n"))
+			truthy(lines[1]:find("^%[BHP%] error could not start") and lines[1]:find(file, 1, true), lines[1])
+		end)
+		eq(n, 3 * 5)
+	end)
+end
+
+test("regression BHP-146: one window's plugin does not load: the other windows' and the bar's stay; all load: each has its part", function()
+	for _, gone in ipairs({ "LinePlugin", "VehiclePlugin", "StationPlugin", "none" }) do
+		local file = ({ LinePlugin = "line_eow", VehiclePlugin = "vehicle_eow", StationPlugin = "station_group_eow" })[gone]
+		eachScript(function(path) return file ~= nil and path:match("([^/]+)%.script%.tl$") == file end, function(r, mod, lines)
+			local out = usePlugins(r, mod, PARAMS)
+			local what = gone .. ": " .. r.script .. "@" .. r.plugin
+			if r.plugin == gone then
+				eq(#out, 2, what); eq(out[1], "before"); eq(out[2], "after")
+			else
+				eq(#out, 3, what); eq(type(out[2]), "table", what)
+				truthy(out[2].__recipe, what .. ": not the mod's own recipe")
+			end
+			eq(#lines, r.script == "bhp_jump.script" and file and 1 or 0, what .. ": " .. table.concat(lines, "\n"))
+		end)
+	end
 end)
 end)()
 

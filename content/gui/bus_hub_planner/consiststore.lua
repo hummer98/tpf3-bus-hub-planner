@@ -133,8 +133,30 @@ function consiststore.fromSave(data)
 	if not okL then return {}, "list unread: " .. tostring(err), 0 end
 	table.sort(order)
 	local out = {}
-	for _, n in ipairs(order) do out[#out + 1] = consiststore.decode(texts[n]) end
+	for _, n in ipairs(order) do
+		local e = consiststore.decode(texts[n])
+		e.text = texts[n]
+		out[#out + 1] = e
+	end
 	return out, nil, dropped
+end
+
+-- The trams of the list (load's) as the consist picker's store takes them
+-- over (consist_picker/store.lua import), the oldest first. nameOf(models):
+-- what the player saw them as; one with a model the game lacks now goes by
+-- its files' names.
+function consiststore.tramRows(list, nameOf)
+	local out = {}
+	for i = #list, 1, -1 do
+		local e = list[i]
+		if e.kind == "tram" and e.text then
+			local files = {}
+			for k, f in ipairs(e.files) do files[k] = f:match("([^/]+)%.mdl$") or f end
+			out[#out + 1] = { text = e.text, files = e.files, reversed = e.reversed, groups = e.groups, mu = e.mu,
+				name = e.models and nameOf(e.models) or table.concat(files, " + ") }
+		end
+	end
+	return out
 end
 
 -- What setGuiSaveData(KEY, ...) gets.

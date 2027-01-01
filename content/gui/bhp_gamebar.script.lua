@@ -3,8 +3,14 @@
 -- while the planner is shown (gamebar.sync,
 -- bhp.css.lua); a press is gamebar.press, the e2e's gamebar command's too.
 -- Not in the map editor (nil, as base's earnings plugin: no player, no lines
--- there). A failure leaves the bar as it was and logs one line.
+-- there). A failure leaves the bar as it was (NONE) and logs one line.
 local module = nil
+
+-- What bhp_gamebar.res.lua names, for when build() fails: base's
+-- usePlugins calls a plugin whether it is there or not, and a nil one takes
+-- the game's whole UI down. Plain functions that need no other file; a
+-- plugin that gives nil adds nothing.
+local NONE = { Plugin = function() return nil end }
 
 local function build()
 	local builtin = ug_require "::/gui/main/builtin.lua"
@@ -65,6 +71,9 @@ function data()
 				require("hummer_bus_hub_planner::/gui/bus_hub_planner/diag.lua").error("load game bar button", result)
 			end)
 			result = {}
+		end
+		for name, fn in pairs(NONE) do
+			if result[name] == nil then result[name] = fn end
 		end
 		module = result
 	end

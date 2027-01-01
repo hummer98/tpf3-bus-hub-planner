@@ -7,6 +7,27 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+### Added
+- Trams: a new window to choose the consist to buy, or to put one together from the vehicles on
+  sale. It opens with the button on the Lines tab that shows the chosen consist. Compare
+  consists by capacity, top speed, length and price, and save, edit, copy or delete your own.
+  Nothing is bought there, so it needs no depot and no money. Saved consists are kept in the
+  savegame and listed in every town; trams you added with the "+" before are among them.
+
+### Changed
+- The list of trams to buy and its "+" are replaced by the button that shows the chosen consist.
+  Buses keep theirs.
+
+### Fixed
+- A tram line with no vehicles whose track is missing somewhere can now be repaired with "Build
+  lines", with nothing else changed. The planner shows "Track cut" and draws the streets in red, as
+  it does for a line with trams. Before, it only said "No path" and the button stayed on
+  "No changes".
+- When no tram is bought because a line's track is broken somewhere, the message now says that track
+  or catenary is missing. Before, it always said that the catenary could not be put up.
+- If the planner cannot be loaded, only its own buttons are missing now; the rest of the game's
+  interface stays.
+
 ## [1.10.1] - 2027-01-01
 
 ### Changed

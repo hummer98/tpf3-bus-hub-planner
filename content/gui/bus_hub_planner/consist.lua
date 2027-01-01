@@ -19,6 +19,8 @@
 --     mu = { multiple unit file names per group }, purchase = game time }
 -- A model's info (read.modelInfo): { id, name, capacity, topSpeed,
 --   electricOnly, onRoad, price }; any field may be missing.
+local calc = require "hummer_bus_hub_planner::/gui/bus_hub_planner/consist_picker/calc.lua"
+
 local consist = {}
 
 -- The key of a consist: its model ids in order, "id,id,...". nil for no
@@ -113,12 +115,10 @@ function consist.price(models, info)
 	return sum
 end
 
--- The row's text (spec 3.5 6: the multiplier with its unit): the
--- models' names joined by " + ", a run of one model
--- as "{name} ×{n} 両" (BHP_CONSIST_RUN), then the seats
--- (BHP_CONSIST: "{names}（{cap}人）"). A model without a name shows its id.
--- T: the strings (model.T).
-function consist.label(models, info, T)
+-- The models' names joined by " + ", a run of one model as "{name} ×{n} 両"
+-- (BHP_CONSIST_RUN). A model without a name shows its id. T: the strings
+-- (model.T).
+function consist.names(models, info, T)
 	local parts = {}
 	local list = type(models) == "table" and models or {}
 	local i = 1
@@ -135,7 +135,13 @@ function consist.label(models, info, T)
 		end
 		i = i + n
 	end
-	return T("BHP_CONSIST", { names = table.concat(parts, " + "), cap = consist.capacity(models, info) })
+	return table.concat(parts, " + ")
+end
+
+-- The row's text (spec 3.5 6: the multiplier with its unit): the names
+-- (consist.names), then the seats (BHP_CONSIST: "{names}（{cap}人）").
+function consist.label(models, info, T)
+	return T("BHP_CONSIST", { names = consist.names(models, info, T), cap = consist.capacity(models, info) })
 end
 
 -- Whether vehicle a was bought after vehicle b: by the purchase time when
@@ -281,6 +287,34 @@ function consist.addedRow(e, info, T)
 		sample = { models = models, reversed = e.reversed, groups = e.groups, mu = e.mu } }
 end
 
+-- The row of a tram consist the player put together in the consist window:
+-- one saved (e: consist_picker/store.lua's entry, pick "saved:<id>") or one
+-- chosen for now only (pick "once"). pick is what the choice is known by: two
+-- saved ones, or one saved and one running, may have the same cars, and key
+-- stays the cars', by which a line's vehicles are told from it. A model that
+-- was not read does not keep it out of the list (its seats are then not
+-- told). nil when it cannot be bought for a street: a car the game lacks, one
+-- off the street, no engine, no seats.
+function consist.pickRow(e, pick, info, T)
+	local models = type(e) == "table" and e.models or nil
+	local key = consist.key(models)
+	if not key or not consist.onRoad(models, info) or calc.blocked(models, info) then return nil end
+	local names = consist.names(models, info, T)
+	local cap = calc.totals(models, info).capacity
+	return { key = key, pick = pick, name = e.name, models = models, count = 0, cars = e.name and names or nil,
+		label = T("BHP_CONSIST", { names = e.name or names, cap = cap or "–" }), capacity = cap or 0,
+		needsWire = consist.needsWire(models, info), topSpeed = consist.topSpeed(models, info),
+		sample = { models = models, reversed = e.reversed, groups = e.groups, mu = e.mu } }
+end
+
+-- What a row buys, as a text: its cars, and for one put together in the
+-- consist window their sides and sets too, which the player can change under
+-- the same choice. Another text: another purchase than the one asked about.
+function consist.mark(row)
+	if type(row) ~= "table" then return nil end
+	return row.pick and row.pick .. "|" .. calc.print(row.sample) or row.key
+end
+
 -- A kind's list (spec 11.85): the consists running (consist.collect's), then
 -- those added (newest first), then the quietest on sale (consist.saleRow's;
 -- nil: none, or some run). One row a consist: an added one that runs is the
@@ -297,11 +331,11 @@ function consist.merge(running, added, sale)
 	return out
 end
 
--- The row of a key in a list, nil when none.
+-- The row of a choice in a list (its pick, else its key), nil when none.
 function consist.find(list, key)
 	if key == nil then return nil end
 	for _, row in ipairs(type(list) == "table" and list or {}) do
-		if row.key == key then return row end
+		if (row.pick or row.key) == key then return row end
 	end
 	return nil
 end
@@ -317,13 +351,16 @@ end
 -- kept while its consist is listed and does not run (one added while a build
 -- runs must not change what it buys, spec 11.85), and not once vehicles of it
 -- run: it was the planner's, so the groups' own consist comes first again.
+-- One of the consist window (row.pick) is kept as long as it is listed; the
+-- newest saved one is chosen with none running (why "saved").
 --   groups: { { id, vehicles = { vehicle records on its lines } } } in order
 -- Returns { key, why, group }.
 function consist.choose(list, groups, prev)
 	list = type(list) == "table" and list or {}
 	if #list == 0 then return { key = nil, why = "empty" } end
-	if list[1].quietest then return { key = list[1].key, why = "quietest" } end
 	local before = type(prev) == "table" and consist.find(list, prev.key) or nil
+	if before and before.pick then return { key = prev.key, why = prev.why } end
+	if list[1].quietest then return { key = list[1].key, why = "quietest" } end
 	if before and (prev.why ~= "quietest" or before.quietest or (before.added and before.count == 0)) then
 		return { key = prev.key, why = prev.why, group = prev.group }
 	end
@@ -335,7 +372,8 @@ function consist.choose(list, groups, prev)
 		end
 		if best then return { key = consist.key(best.models), why = "group", group = g.id } end
 	end
-	return { key = list[1].key, why = (list[1].added and list[1].count == 0) and "added" or "game" }
+	return { key = list[1].pick or list[1].key,
+		why = list[1].pick and "saved" or (list[1].added and list[1].count == 0) and "added" or "game" }
 end
 
 -- The parts of one vehicle of the row to buy at game time t (spec 3.7:

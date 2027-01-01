@@ -2,8 +2,9 @@
 python3 -m unittest discover -s tests
 
 Every language of strings.json has en's keys, no empty value, en's
-placeholders and en's line breaks. The widths are checked in tests/run_game.lua (they
-need section.textWidth).
+placeholders and en's line breaks, and no tooltip wider than the screen. What
+the window draws is measured in tests/run_game.lua (with section.textWidth, by
+which the window gives it its room).
 """
 import io
 import json
@@ -128,6 +129,43 @@ class StringsTest(unittest.TestCase):
         # only the dialog's body keys
         self.assertEqual(i18n_lib.MORE_BREAKS_OK,
                          {"BHP_REPLACE_BODY", "BHP_REPLACE_BODY_NOSELL"})
+
+    def test_no_tooltip_is_wider_than_the_screen(self):
+        strings = i18n_lib.load_strings()
+        widths = i18n_check.table.Table()
+        for lang in i18n_lib.languages(strings):
+            problems, notes = i18n_check.width_lines(strings, lang, widths)
+            self.assertEqual(problems, [], lang)
+            # the setting's long tooltip is broken into lines easy to read
+            self.assertEqual([n for n in notes if "BHP_SET_TRACE_LOG_TIP: a "
+                              "tooltip line" in n], [], lang)
+
+    def test_the_width_check_names_the_language_and_the_key(self):
+        # the check bites: made-up tooltips, an em being 19 px at the
+        # text size large and 14 at small
+        en = {"BHP_TIP_A": "a", "BHP_TIP_B": "a", "BHP_TIP_C": "a",
+              "BHP_MODE_BUS": "Buses", "BHP_SET_X_TIP": "a", "BHP_D": "a"}
+        em = "\u3042"  # 1 em wide
+        xx = dict(en, BHP_TIP_A=em * 101, BHP_TIP_B="a\n" + em * 60,
+                  BHP_TIP_C=em * 50 + "\n" + em * 50,
+                  BHP_MODE_BUS="Omnibusverkehrsmittel", BHP_D=None)
+        problems, notes = i18n_check.width_lines({"en": en, "xx": xx}, "xx")
+        self.assertEqual(problems, [
+            "xx BHP_TIP_A: a tooltip line is 1919 wide at the text size "
+            "large, the screen has room for 1912"])
+        self.assertIn("xx BHP_TIP_B: a tooltip line is 840 wide at the text "
+                      "size small, hard to read past 800, and wider than the "
+                      "original", notes)
+        self.assertTrue([n for n in notes
+                         if n.startswith("xx BHP_MODE_BUS: ")], notes)
+        self.assertFalse([n for n in notes
+                          if "BHP_TIP_C: a tooltip" in n], notes)
+        # a setting's is measured in the settings window's font too, which is
+        # wider for the languages the game draws smaller
+        ko = dict(en, BHP_TIP_A=em * 115, BHP_SET_X_TIP=em * 115)
+        problems, _ = i18n_check.width_lines({"en": en, "ko": ko}, "ko")
+        self.assertEqual([p.split(":")[0] for p in problems],
+                         ["ko BHP_SET_X_TIP"])
 
     def test_languages_order(self):
         self.assertEqual(i18n_lib.languages({"de": {}, "ja": {}, "en": {},
