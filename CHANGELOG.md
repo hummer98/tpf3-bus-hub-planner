@@ -7,6 +7,8 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+## [1.10.0] - 2027-01-01
+
 ### Added
 - Right-click the hub on the Lines tab's map to choose whether the selected group stops there:
   "Group 1: do not stop at the hub", or "Group 1: stop at the hub" when it does not. It does
