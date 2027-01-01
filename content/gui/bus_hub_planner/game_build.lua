@@ -1548,7 +1548,7 @@ end
 build.vehicleModes = vehicleModes
 
 -- The other terminals of the preferred one's station that the line's
--- vehicles can use, 0-based, in order: the user does the fine tuning
+-- vehicles can use, 0-based, in order: the player does the fine tuning
 -- (BHP-17: assigning all the platforms is enough), so the hub's
 -- platforms all take the line and its buses do not queue at one. Only the
 -- same station: the other station of a two-sided stop is the other side of
@@ -3646,7 +3646,11 @@ function build.run(ctx, done)
 						-- (a refusal: one warn for the line, its vehicles counted on
 						-- it, BHP-70; the vehicle's id is in the record's cmd)
 						local to = lines[1]
-						for _, v in ipairs(okV and vs or {}) do
+						-- a copy: each vehicle moved leaves the line, and in the
+						-- game's own list the next one would be passed over
+						local moving = {}
+						for _, v in ipairs(okV and vs or {}) do moving[#moving + 1] = v end
+						for _, v in ipairs(moving) do
 							send(api.cmd.makeVehicleSetLineCmd(v, to, 0), function(_, okS)
 								if okS ~= true then
 									failed("moveextra:" .. tostring(extra), "vehicleSetLine (a vehicle of the line that goes, to the "

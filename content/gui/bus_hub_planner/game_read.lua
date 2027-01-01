@@ -678,10 +678,29 @@ local function isTramDepot(d, carrier, modes)
 	return carrier ~= nil and okC and c ~= nil and c == carrier
 end
 
+-- A NodeId of a component as one of our own (read.nodeId), to be kept: the
+-- component's own, kept over some hundred path searches, came to name
+-- another node, with no error [計測]. With none to be made a table of the
+-- same entity and index, as model.lua's (a node left out would shift the
+-- places of those after it). nil only when its entity or index does not
+-- read. Raises nothing, so one bad node takes no other with it.
+local function copyNode(n)
+	local ok, e, i = pcall(function() return tonumber(n.entity), tonumber(n.index) end)
+	if not ok or e == nil or i == nil then
+		read.log("nodecopy", "a node's entity or index not read, the node left out", "warn", { what = "copyNode",
+			got = not ok and tostring(e) or nil })
+		return nil
+	end
+	local c = read.nodeId(e, i)
+	if c ~= nil then return c end
+	read.log("nodecopy", "no NodeId to be made, a table of its entity and index instead", "warn", { what = "copyNode" })
+	return { entity = e, index = i }
+end
+
 -- The NodeIds of the transport networks of some entities (a depot and its
 -- streets: TRANSPORT_NETWORK edges' conns, as remote_probe's reach takes
 -- a piece's own network nodes), once each, up to max: the depot's end of
--- the base game's path search (read.tramPath).
+-- the base game's path search (read.tramPath). Copies (copyNode).
 local function networkNodes(entities, max)
 	local out, seen = {}, {}
 	for _, e in ipairs(entities) do
@@ -693,7 +712,7 @@ local function networkNodes(entities, max)
 						local key = tostring(n.entity) .. ":" .. tostring(n.index)
 						if not seen[key] and #out < max then
 							seen[key] = true
-							out[#out + 1] = n
+							out[#out + 1] = copyNode(n)
 						end
 					end
 				end
@@ -950,8 +969,8 @@ end
 -- The NodeIds where streets with track meet a junction, for the end of
 -- read.tramPath's search: at = { {edge, node} } (a street and one of its end
 -- nodes); of the street's TRANSPORT_NETWORK edges those trams take (wire:
--- ELECTRIC_TRAM) and their conns on that node, once each. The streets that
--- did not read are told in one line. Main thread.
+-- ELECTRIC_TRAM) and their conns on that node, once each (copyNode's
+-- copies). The streets that did not read are told in one line. Main thread.
 function read.trackNodes(at, wire)
 	local out, seen = {}, {}
 	local failed, first, err = 0, nil, nil
@@ -967,7 +986,7 @@ function read.trackNodes(at, wire)
 						local key = read.nodeKey(n)
 						if key and not seen[key] and tonumber(n.entity) == tonumber(a.node) then
 							seen[key] = true
-							out[#out + 1] = n
+							out[#out + 1] = copyNode(n)
 						end
 					end
 				end
@@ -1071,7 +1090,7 @@ end
 -- The vehicle nodes of every terminal of a station group (all its
 -- stations), up to PATH_NODES: where a vehicle stops there, each side of
 -- a street stop its own (the base game's search starts and ends at them).
--- {} when nothing is read.
+-- Copies (copyNode), as every read of them below. {} when nothing is read.
 function read.stopNodes(group)
 	local out = {}
 	local g = read.comp(group, "STATION_GROUP")
@@ -1081,7 +1100,7 @@ function read.stopNodes(group)
 			local st = read.comp(station, "STATION")
 			if st then
 				for _, t in ipairs(st.terminals) do
-					if t.vehicleNodeId ~= nil and #out < read.PATH_NODES then out[#out + 1] = t.vehicleNodeId end
+					if t.vehicleNodeId ~= nil and #out < read.PATH_NODES then out[#out + 1] = copyNode(t.vehicleNodeId) end
 				end
 			end
 		end
@@ -1104,7 +1123,8 @@ function read.stopPlatforms(group)
 			if st then
 				for ti, t in ipairs(st.terminals) do
 					if t.vehicleNodeId ~= nil and #out < read.PATH_NODES then
-						out[#out + 1] = { node = t.vehicleNodeId, station = si - 1, terminal = ti - 1 }
+						local node = copyNode(t.vehicleNodeId)
+						if node then out[#out + 1] = { node = node, station = si - 1, terminal = ti - 1 } end
 					end
 				end
 			end
@@ -1169,7 +1189,8 @@ function read.kindPlatforms(group, kind)
 						local fits = modes == nil
 						for _, n in ipairs(want) do if modes and modes[n] then fits = true end end
 						if fits and pax ~= false then
-							out[#out + 1] = { node = t.vehicleNodeId, station = si - 1, terminal = ti - 1 }
+							local node = copyNode(t.vehicleNodeId)
+							if node then out[#out + 1] = { node = node, station = si - 1, terminal = ti - 1 } end
 						end
 					end
 				end
@@ -1524,7 +1545,7 @@ function read.readLanes(req)
 				pcall(function()
 					for _, t in ipairs(read.comp(s, "STATION").terminals) do
 						local n = t.vehicleNodeId
-						if n ~= nil and tonumber(n.entity) == s then platforms[#platforms + 1] = n end
+						if n ~= nil and tonumber(n.entity) == s then platforms[#platforms + 1] = copyNode(n) end
 					end
 				end)
 				local mouths = {}
@@ -2429,7 +2450,7 @@ read.stopModes = stopModes
 
 -- The vehicle nodes of a line stop: the vehicleNodeId of the terminal the
 -- line gives it (STATION.terminals[terminal + 1]), every terminal's when
--- that one is not read [推測: a tram that reaches another platform of the
+-- that one or its node is not read [推測: a tram that reaches another platform of the
 -- stop reaches the stop]. {} when nothing is read.
 local function terminalNodes(station, terminal)
 	local out = {}
@@ -2438,11 +2459,11 @@ local function terminalNodes(station, terminal)
 	pcall(function()
 		local t = type(terminal) == "number" and st.terminals[terminal + 1] or nil
 		if t and t.vehicleNodeId ~= nil then
-			out[1] = t.vehicleNodeId
-			return
+			out[1] = copyNode(t.vehicleNodeId)
+			if out[1] ~= nil then return end
 		end
 		for _, tt in ipairs(st.terminals) do
-			if tt.vehicleNodeId ~= nil then out[#out + 1] = tt.vehicleNodeId end
+			if tt.vehicleNodeId ~= nil then out[#out + 1] = copyNode(tt.vehicleNodeId) end
 		end
 	end)
 	return out
@@ -3618,7 +3639,7 @@ end
 
 -- The ground under a point of the screen (px): x, y; nil and why: "nohit"
 -- (the sky, past the map), else what failed. Over water it is the sea bed's
--- [計測, tf3-kb terrain]. Main thread only.
+-- [計測]. Main thread only.
 function read.groundAt(px, py)
 	local ok, x, y = pcall(function()
 		local cam = api.gui.camera

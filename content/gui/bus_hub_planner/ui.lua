@@ -1337,8 +1337,8 @@ local function build()
 	end)
 
 	------------------------------------------------------------------
-	-- the hub's marks on the stops tab (its "H", or the station's "HUB"
-	-- tag standing for its stop): a mark that does nothing when pressed
+	-- the hub's marks (its "H", or the station's "HUB" tag standing for its
+	-- stop). On the stops tab: a mark that does nothing when pressed
 	-- (spec 11.42: its left click showed the stop info, taken down). It
 	-- still takes the left press and release (q.onClick: controls.clickStop,
 	-- which only writes lastPick there and closes an open menu) and the
@@ -1346,6 +1346,10 @@ local function build()
 	-- takes no right button: the right one still drags the map from it. But
 	-- for a hub still to place (q.onMenu): it can be moved, and its menu
 	-- says why it cannot be deleted.
+	-- On the lines tab (spec 11.95) only the right button is its own: the
+	-- menu (all three of its events taken: one no part takes closes the
+	-- planner's window). q.onClick nil: the left button is the map's, as
+	-- with no such mark.
 	-- q.make draws the mark as before (no button: its look stays).
 	------------------------------------------------------------------
 	local InfoMark = react.RegisterRecipe("BhpInfoMark", function(q)
@@ -1360,7 +1364,7 @@ local function build()
 				end
 				return evt.type == Type.Released or (Type.Clicked ~= nil and evt.type == Type.Clicked)
 			end
-			if evt.button ~= 0 then return false end
+			if evt.button ~= 0 or not q.onClick then return false end
 			if evt.type == Type.DoubleClicked then
 				q.onDouble(q.id)
 				return true
@@ -2957,23 +2961,30 @@ local function build()
 				if was ~= (on == true) then p.refresh() end
 			end
 			local function onHubOver(on) hoverHub(on == true) end
+			local function onHubMenu(id) if controls.openMenu(m, id) then p.refresh() end end
+			-- the lines tab: whether the hub's menu has an entry (a hub with
+			-- a stop of its own and a current group, spec 11.95)
+			local hubMenu = not onStops and hubStop ~= nil and #controls.menuItems(m, hubStop) > 0
 			local function hubMark(make)
+				if hubMenu then return InfoMark{ id = hubStop, make = make, onMenu = onHubMenu } end
 				if not (onStops and hubStop) then return make() end
 				-- (a stop as the hub has a menu: why it is not deleted; a
 				-- station building has nothing there)
 				local menu = planMod.eraseRefused(m.state, hubStop) ~= "building"
 				return InfoMark{ id = hubStop, make = make, onClick = onStopClick, onDouble = onStopDouble,
-					onMenu = menu and function(id) if controls.openMenu(m, id) then p.refresh() end end or nil }
+					onMenu = menu and onHubMenu or nil }
 			end
 			-- the hub's marks' tooltip: its name; on the stops tab, a hub
 			-- with a stop of its own, what its label's two numbers are
-			-- under it (spec 11.41 3) and what the mouse does
+			-- under it (spec 11.41 3) and what the mouse does; on the lines
+			-- tab the menu's line when there is one
 			local function hubTip(name)
 				local key = present.reachKey(m.tab, "hub", hubStop ~= nil)
 				local s = onStops and hubStop and planMod.eraseRefused(m.state, hubStop) ~= "building"
 					and planMod.stop(m.state, hubStop) or nil
 				return present.stopTip(name, key and T(key) or nil, nil, nil,
-					s and T(present.actionsKey(m.tab, model.canHold(m, s) and "movable" or "stop")) or nil)
+					(s and T(present.actionsKey(m.tab, model.canHold(m, s) and "movable" or "stop")))
+						or (hubMenu and T(present.actionsKey(m.tab, "hub"))) or nil)
 			end
 			-- stops. The stops tab: base's neutral group colour 0 for a
 			-- stop in a group, filled = in the game, white with the colour's
@@ -3323,7 +3334,13 @@ local function build()
 				local s = planMod.stop(m.state, m.menu.id)
 				-- (its nodes made only with a place on the map, BHP-67)
 				local at = s and m.menu.from and s.from or s
-				local pos = at and geometry.marker(v, at.x, at.y, 0)
+				local x, y = at and at.x, at and at.y
+				-- (the lines tab's hub: by its H or HUB tag as drawn, which
+				-- may be off its stop's x, y; spec 11.95)
+				if s and not onStops and s.id == hubStop then
+					x, y = geometry.markAt(hub.stopId and s or hub)
+				end
+				local pos = at and geometry.marker(v, x, y, 0)
 				local items = pos and controls.menuItems(m) or {}
 				if #items > 0 then
 					local stopId = s.id

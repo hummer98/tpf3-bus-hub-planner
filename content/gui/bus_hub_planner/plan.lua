@@ -35,7 +35,7 @@
 --     on the lines tab, unless the current group is one of alsoIn: then
 --     the current group's (model.stopGroup, spec 3.3 2026-12-12)
 --   groups = { {id, name, color, kind = "p2p" | "loop1" | "loop", mode, veh, built, lines, order,
---     start, origin, gameColor, kindAuto, kindFirst} }
+--     start, origin, gameColor, kindAuto, kindFirst, loopKind, loopOrder} }
 --     The groups are not saved (a plan may be lost with
 --     the window): the window reads them from the game's
 --     lines at each open (model.readGroups), so a group shows the order,
@@ -61,6 +61,16 @@
 --     saved (the groups are not)
 --     kindFirst: with kindAuto, the first group of a town with no lines, not
 --     built yet: a loop one way with too few stops for an out-and-back too
+--     loopKind: the loop it is while it has enough stops for one ("loop1" |
+--     "loop"; spec 11.96), kept while it runs out-and-back for want of them:
+--     the plan is not built yet, so stops put back give the loop it was. nil
+--     when it was none, and once out-and-back is built or chosen (plan.
+--     noteKind). Not saved, and no change by itself
+--     loopOrder: with loopKind, its stops' order when it got too few:
+--     { ids = stop ids, put = the g.put of then } or { auto = true } (no hand
+--     order); nil otherwise. A stop taken out of the group loses its place in
+--     order, and would come back where it adds least, maybe the other way
+--     round: the same stops again take this order (plan.autoKind)
 --     mode: "bus" (also nil, the default) or "tram" (its lines get track on
 --     the streets they run along, track.lua)
 --     built: the signature (kind, mode and stops) when its lines were made
@@ -138,7 +148,7 @@ end
 
 function plan.group(state, id)
 	for _, g in ipairs(state.groups or {}) do
-		if g.id == id then return g end
+		if type(g) == "table" and g.id == id then return g end
 	end
 	return nil
 end
@@ -374,7 +384,8 @@ end
 -- length again). In an order the player set, or with no placeOf: the end. An automatic order (nil) is worked
 -- out whole.
 function plan.tidyOrders(state)
-	-- first: where a stop goes into a line depends on its kind
+	-- first: where a stop goes into a line depends on its kind, and a loop
+	-- short of stops keeps the order it had with them (g.loopOrder)
 	plan.autoKind(state)
 	local placeOf = type(state.placeOf) == "function" and state.placeOf or nil
 	for _, g in ipairs(state.groups) do
@@ -589,7 +600,17 @@ function plan.unbuilt(state, mark)
 	-- (while the kind follows the stops it is nobody's choice; one chosen
 	-- by hand is a change only when it is not what the stops give. The
 	-- choice took g's own marks away, so it is the open's that tell)
-	if not g.kindAuto and g.kind ~= (mark.kindAuto and plan.autoKindOf(state, g, mark.kindFirst, mark.kind) or mark.kind) then return "kind" end
+	if not g.kindAuto then
+		local kind, given = g.kind, nil
+		if kind == "p2p" and g.loopKind then
+			-- (out-and-back for want of stops: the loop it is with them is
+			-- what a reading again would lose, spec 11.96)
+			kind, given = g.loopKind, mark.kindAuto and "loop1" or mark.kind
+		else
+			given = mark.kindAuto and plan.autoKindOf(state, g, mark.kindFirst, mark.kind) or mark.kind
+		end
+		if kind ~= given then return "kind" end
+	end
 	if plan.mode(g) ~= mark.mode then return "mode" end
 	if plan.routeKey(g) ~= mark.route then return "route" end
 	if g.customName ~= mark.name then return "name" end
@@ -742,17 +763,70 @@ function plan.keepP2p(state)
 	return n
 end
 
+-- What a group's kind leaves to go back to (g.loopKind, g.loopOrder, spec
+-- 11.96), told wherever a kind is seen or set: a loop with enough stops is
+-- the loop it is from now on. An out-and-back that was built, read or chosen
+-- (own) was no loop.
+function plan.noteKind(state, g, own)
+	if plan.isLoop(g.kind) then
+		if plan.loopNeed(state, g) == 0 then g.loopKind, g.loopOrder = g.kind, nil end
+	elseif own then
+		g.loopKind, g.loopOrder = nil, nil
+	end
+end
+
 -- The marks of a group whose lines are in the game, read or just built (spec
 -- 11.86): the kind of an out-and-back with too few stops for a loop follows
 -- its stops from now on. A loop, and an out-and-back the player has with
--- enough stops for a loop, keep theirs. The same after a build as when the
--- planner is opened again.
+-- enough stops for a loop, keep theirs; a loop short of stops is out-and-back
+-- till it has them again (g.loopKind, spec 11.96). The same after a build as
+-- when the planner is opened again.
 function plan.markKind(state, g)
 	g.kindAuto = (g.kind == "p2p" and plan.loopNeed(state, g) > 0) or nil
 	g.kindFirst = nil
+	plan.noteKind(state, g, true)
 end
 
--- Sets the kind of each group marked kindAuto (plan.autoKindOf). Returns
+local function copyList(list)
+	local out = {}
+	for i, v in ipairs(list) do out[i] = v end
+	return out
+end
+
+-- The order a loop short of stops had with them (g.loopOrder) given back,
+-- when the group has those stops again. Stops out of the group's lines that
+-- keep their place (plan.keepsPlace) are neither here nor there, and keep it.
+-- Other stops: the order stays, and plan.tidyOrders puts them in.
+local function giveOrderBack(state, g)
+	local was = g.loopOrder
+	if type(was) ~= "table" then return end
+	if was.auto then
+		g.order, g.put = nil, nil
+		return
+	end
+	local left, n = {}, 0
+	for _, s in ipairs(plan.groupStops(state, g.id)) do
+		left[s.id] = true
+		n = n + 1
+	end
+	for _, id in ipairs(was.ids) do
+		if left[id] then
+			left[id] = nil
+			n = n - 1
+		elseif not plan.keepsPlace(state, g, plan.stop(state, id)) then
+			return
+		end
+	end
+	if n > 0 then return end
+	g.order = copyList(was.ids)
+	g.put = was.put and copyList(was.put) or nil
+end
+
+-- Sets the kind of each group whose kind its stops decide: one that was a
+-- loop with enough of them (g.loopKind, spec 11.96) is that loop, or out-and-
+-- back with too few for a loop, whatever the setting for out-and-backs says
+-- (it never was the player's out-and-back); one marked kindAuto as
+-- plan.autoKindOf says. Returns
 -- the changes, { {group, from, to, stops, need} }, appended to
 -- state.kindLog too when the window gives one for a change (model.act: its
 -- trace lines). Nil, junk: {}.
@@ -760,12 +834,23 @@ function plan.autoKind(state)
 	local out = {}
 	if type(state) ~= "table" or type(state.groups) ~= "table" or type(state.stops) ~= "table" then return out end
 	for _, g in ipairs(state.groups) do
-		if type(g) == "table" and g.kindAuto then
-			local kind, n, need = plan.autoKindOf(state, g)
-			if g.kind ~= kind then
-				out[#out + 1] = { group = g.id, from = g.kind, to = kind, stops = n, need = need }
-				g.kind = kind
+		if type(g) == "table" then
+			local enough = plan.loopNeed(state, g) == 0
+			if not (enough and plan.isLoop(g.kind)) and (g.kindAuto or g.loopKind) then
+				local kind, n, need = plan.autoKindOf(state, g)
+				if g.loopKind and enough then kind = g.loopKind end
+				-- (before plan.tidyOrders takes the stop that left out of it)
+				if g.loopKind and plan.isLoop(g.kind) and g.loopOrder == nil then
+					g.loopOrder = type(g.order) == "table" and { ids = copyList(g.order),
+						put = type(g.put) == "table" and copyList(g.put) or nil } or { auto = true }
+				end
+				if g.kind ~= kind then
+					out[#out + 1] = { group = g.id, from = g.kind, to = kind, stops = n, need = need }
+					g.kind = kind
+				end
 			end
+			if enough and plan.isLoop(g.kind) then giveOrderBack(state, g) end
+			plan.noteKind(state, g)
 		end
 	end
 	local log = state.kindLog
@@ -920,6 +1005,7 @@ function plan.mergeTwins(state)
 	-- a window's form may carry them, so their ids move too
 	for _, g in ipairs(state.groups or {}) do
 		g.order, g.builtOrder, g.put = ids(g.order), ids(g.builtOrder), ids(g.put)
+		if type(g.loopOrder) == "table" then g.loopOrder.ids, g.loopOrder.put = ids(g.loopOrder.ids), ids(g.loopOrder.put) end
 		if type(g.start) == "table" and to[g.start.stop] then g.start.stop = to[g.start.stop] end
 		local o = g.origin
 		if type(o) == "table" then
@@ -1407,8 +1493,25 @@ function plan.eraseRefused(state, id)
 	return s.phys and fixedWhy(s) or nil
 end
 
+-- A stop's id out of the order a loop short of stops had (g.loopOrder):
+-- the id may go to another stop, which is not to take its place
+local function dropFromLoopOrder(g, keep)
+	local was = g.loopOrder
+	if type(was) ~= "table" then return end
+	for _, k in ipairs({ "ids", "put" }) do
+		if type(was[k]) == "table" then
+			local left = {}
+			for _, x in ipairs(was[k]) do
+				if keep(x) then left[#left + 1] = x end
+			end
+			was[k] = left
+		end
+	end
+end
+
 -- A stop's id out of a group's hand order
 function plan.dropFromOrder(g, id)
+	dropFromLoopOrder(g, function(x) return x ~= id end)
 	for _, k in ipairs({ "order", "put" }) do
 		if type(g[k]) == "table" then
 			local keep = {}
@@ -1761,6 +1864,7 @@ function plan.setKind(state, gid, kind)
 	g.kind = kind
 	-- the player's kind from now on (spec 11.64 3 (a))
 	g.kindAuto, g.kindFirst = nil, nil
+	plan.noteKind(state, g, true)
 	return true
 end
 
@@ -2037,7 +2141,7 @@ function plan.moveStop(state, gid, current, stopId, delta)
 	end
 	g.order = ids
 	-- the player's own order from now on
-	g.put = nil
+	g.put, g.loopOrder = nil, nil
 	plan.tidyOrders(state)
 	return true
 end
@@ -2080,7 +2184,7 @@ end
 function plan.autoOrder(state, gid)
 	local g = plan.group(state, gid)
 	if not g or g.order == nil then return false end
-	g.order, g.put = nil, nil
+	g.order, g.put, g.loopOrder = nil, nil, nil
 	return true
 end
 
@@ -2214,6 +2318,7 @@ function plan.changeOption(state, option, placed, existing, nameFor, hasLines)
 			end
 			g.order = #ids > 0 and ids or nil
 		end
+		dropFromLoopOrder(g, function(id) return used[id] end)
 	end
 	local group = plan.newStopGroup(state, hasLines)
 	local function freeNumber()

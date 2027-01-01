@@ -7,6 +7,26 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+### Added
+- Right-click the hub on the Lines tab's map to choose whether the selected group stops there:
+  "Group 1: do not stop at the hub", or "Group 1: stop at the hub" when it does not. It does
+  the same as the HUB button in the group's row.
+
+### Changed
+- A loop left with only two stops (the hub counts) now becomes out-and-back by itself, so it can
+  be built; before, "Build lines" asked for one more stop. If it gets a third stop again before
+  you build or close the planner, it is a loop again, one way or both ways as before. If that is
+  the stop you took out, the order of the stops is the same too.
+- The long tooltip of the log setting in the planner settings is broken into lines, so it no longer
+  runs off the screen.
+
+### Fixed
+- The planner keeps its own copies of the places where vehicles stop. After many route searches the
+  game could change the ones it had handed out, and a route could then have been searched from
+  another place.
+- When a loop both ways becomes one line, every vehicle of the line that goes is moved to the line
+  that stays. Before, some of them could have been passed over.
+
 ## [1.9.0] - 2026-12-30
 
 ### Added

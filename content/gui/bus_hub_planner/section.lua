@@ -74,8 +74,8 @@ section.FONT_SCALES = {
 -- api.util.getFontScaleClass() returns (or getAppConfig().fontScaleClass,
 -- read.fontScale): the enum's value (enum: base's
 -- api.type.enum.FontScaleClass, { Small, Medium, Large }), or its number
--- when no enum is given (Small 0, Medium 1, Large 2 [計測, tf3-kb
--- e2e_40456_api_20261204 G1]). Anything else (nil: the call is not in this
+-- when no enum is given (Small 0, Medium 1, Large 2 [計測,
+-- build 40456]). Anything else (nil: the call is not in this
 -- build, or it failed) is "small", the sizes the rows had before.
 function section.fontScaleName(v, enum)
 	if v == nil then return "small" end

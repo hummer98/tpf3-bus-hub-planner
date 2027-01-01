@@ -315,9 +315,11 @@ snapshotOf = function()
 	local rotated, waits = {}, {}
 	-- the groups whose kind follows their stops (spec 11.64, g.kindAuto):
 	-- not in the plan's text (codec), as the groups' other window-only reads
-	local kindAutos = {}
+	-- (loopKinds: the loop one is with enough stops, spec 11.96, g.loopKind)
+	local kindAutos, loopKinds = {}, {}
 	for _, g in ipairs(m.state.groups) do
 		if g.kindAuto then kindAutos[tostring(g.id)] = true end
+		loopKinds[tostring(g.id)] = g.loopKind
 		-- the open's turn of its lines to start at the hub (spec 11.26 11b,
 		-- model.rotateLoops): { state (the group's: "refused" or "skipped"
 		-- when one line is, "pending" while one runs, else "done"), why,
@@ -865,6 +867,7 @@ snapshotOf = function()
 		platformChoice = platformsMod.choice(),
 		openStops = sortedKeys(m.openStops), openVeh = sortedKeys(m.openVeh), openVehLines = openVehLines, routes = routes, paths = paths, oneWays = oneWays,
 		kindAutos = kindAutos,
+		loopKinds = loopKinds,
 		plannedWaypoints = plannedWaypoints, lineWaypoints = lineWaypoints, expectWaypoints = expectWaypoints,
 		-- the last build's waypoints (spec 4.5 9, 8: built.waypointsSent,
 		-- mismatchLegs; model.builtState)

@@ -757,7 +757,9 @@ end
 -- The right button on a stop. On the lines tab, not on an excluded stop
 -- or one not placed yet (as a click there does nothing), except an
 -- excluded terminal: it may still be made the hub (not a tram-only one,
--- spec 11.75: its menu would have nothing).
+-- spec 11.75: its menu would have nothing), and the plan's hub, placed or
+-- not: whether the current group stops there can be chosen as with the
+-- group's HUB button (spec 11.95).
 -- With a stop held it lets that go instead (anywhere on the map does).
 -- old: on the mark where a moved stop is in the game still: the same menu
 -- there (m.menu.from).
@@ -765,7 +767,7 @@ function controls.openMenu(m, id, old)
 	if model.handHeld(m) then return controls.handRight(m) end
 	local s = planMod.stop(m.state, id)
 	if not s then return false end
-	if m.tab ~= "stops" and (s.excluded or not s.phys)
+	if m.tab ~= "stops" and s.id ~= planMod.hubStopId(m.state) and (s.excluded or not s.phys)
 		and not (s.excluded and s.terminal and s.phys and not s.tramOnly) then return false end
 	-- (whether it can be deleted: the lines that stop there now)
 	if m.tab == "stops" and s.entity ~= nil then model.readStopLines(m, s.entity) end
@@ -931,6 +933,24 @@ function controls.menuItems(m, stopId)
 		end
 		return items
 	end
+	local current = m.state.current
+	-- an entry about the current group: its name in the text, its colour
+	-- square before it
+	local function groupItem(key, icon, textKey, fn)
+		local it = item(key, icon, T(textKey, { group = model.menuName(m, planMod.group(m.state, current)) }), fn)
+		it.group = current
+		return it
+	end
+	-- the plan's hub, whatever stop it is (spec 11.95): only whether the
+	-- current group stops there, the group's HUB button. on is given, not
+	-- switched: a row drawn before the button was pressed does what it says
+	if s.id == planMod.hubStopId(m.state) then
+		local g = planMod.group(m.state, current)
+		if not g then return items end
+		if g.noHub then groupItem("hubcall", "add", "BHP_MENU_HUBCALL", function() controls.setNoHub(m, current, false) end)
+		else groupItem("hubskip", "quit", "BHP_MENU_HUBSKIP", function() controls.setNoHub(m, current, true) end) end
+		return items
+	end
 	-- an excluded terminal (a freight one, excluded from the start): only
 	-- the hub, as its square chose it before the list of 2026-11-30
 	if s.excluded and s.terminal and s.phys and not s.tramOnly then
@@ -942,7 +962,6 @@ function controls.menuItems(m, stopId)
 	-- entry takes it out of for good. A group whose lines start at the stop
 	-- (start) stops there whatever group it is in, so it is not said to
 	-- lose it
-	local current = m.state.current
 	local inCurrent, others, leaves = false, {}, {}
 	for _, gid in ipairs(planMod.groupsOf(m.state, s)) do
 		local g = planMod.group(m.state, gid)
@@ -952,13 +971,6 @@ function controls.menuItems(m, stopId)
 	local otherLeaves = {}
 	for _, gid in ipairs(leaves) do
 		if gid ~= current then otherLeaves[#otherLeaves + 1] = gid end
-	end
-	-- an entry about the current group: its name in the text, its colour
-	-- square before it
-	local function groupItem(key, icon, textKey, fn)
-		local it = item(key, icon, T(textKey, { group = model.menuName(m, planMod.group(m.state, current)) }), fn)
-		it.group = current
-		return it
 	end
 	-- first: putting a stop into the current group is this entry's now,
 	-- not a click's (spec 11.9). Shown unless the stop is in the current
@@ -1002,8 +1014,9 @@ local HEAD_GROUPS = 2
 -- { { id, name (cut) } }, more ("+n"), groupsTip (every name whole, when
 -- one is cut or left out) }; nil when no menu is open or
 -- its stop or waypoint is gone. A stop's: its name; on the lines tab, but
--- for an excluded one, the groups it is in too. A waypoint's: "Waypoint
--- after {stop}", only the stop's name in it cut.
+-- for an excluded one and the plan's hub (the groups' lines start there, so
+-- it is in no group's list; spec 11.95), the groups it is in too. A
+-- waypoint's: "Waypoint after {stop}", only the stop's name in it cut.
 function controls.menuHead(m)
 	local F = section.fonts(m.fontScale)
 	if m.wpMenu then
@@ -1021,14 +1034,13 @@ function controls.menuHead(m)
 	local whole = tostring(s.name or "")
 	local head = { name = section.fit(whole, F.body, model.MENU_NAME) }
 	if head.name ~= whole then head.tip = whole end
-	if m.tab == "stops" or s.excluded then return head end
+	if m.tab == "stops" or s.excluded or s.id == planMod.hubStopId(m.state) then return head end
 	local gids = planMod.groupsOf(m.state, s)
 	if #gids == 0 then
 		-- a stop some group's lines start at is in no group's list, but the
-		-- lines do stop there: nothing said. (A group without the hub has
-		-- the plan's hub as its start only in name)
+		-- lines do stop there: nothing said
 		for _, g in ipairs(m.state.groups) do
-			if planMod.groupHubId(m.state, g) == s.id and (type(g.start) == "table" or not g.noHub) then return head end
+			if type(g.start) == "table" and g.start.stop == s.id then return head end
 		end
 		head.none = T("BHP_MENU_NOGROUP")
 		return head

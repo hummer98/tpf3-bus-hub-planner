@@ -152,7 +152,8 @@ function KINDS.listn(v)
 end
 KINDS.missedsort = enum({ "centre", "far", "cap", "gap" })
 KINDS.coverset = enum({ "plan", "now" })
-KINDS.item = enum({ "join", "share", "leave", "exclude", "restore", "erase", "unerase", "unmove", "newgroup", "hub", "close" })
+KINDS.item = enum({ "join", "share", "leave", "exclude", "restore", "erase", "unerase", "unmove", "newgroup", "hub",
+	"hubskip", "hubcall", "close" })
 -- a place on the map in metres (the town's own coordinates)
 function KINDS.metres(v)
 	if type(v) ~= "number" or v ~= v or v < -1e6 or v > 1e6 then return nil, "a number of metres" end
@@ -1177,6 +1178,7 @@ function proto.state(input)
 	local blockedButtons = ui and type(ui.blockedButtons) == "table" and ui.blockedButtons or nil
 	local oneWays = ui and type(ui.oneWays) == "table" and ui.oneWays or nil
 	local kindAutos = ui and type(ui.kindAutos) == "table" and ui.kindAutos or {}
+	local loopKinds = ui and type(ui.loopKinds) == "table" and ui.loopKinds or {}
 	-- true / false with the window's read, nil without it
 	local function blockedOf(list, gid)
 		if not list then return nil end
@@ -1271,6 +1273,9 @@ function proto.state(input)
 			-- its kind follows its stops (spec 11.64, 11.86: plan.lua's
 			-- kindAuto); nil none
 			kindAuto = kindAutos[tostring(g.id)] == true or nil,
+			-- the loop it is with enough stops, "loop1" / "loop" (spec 11.96:
+			-- plan.lua's loopKind); nil none
+			loopKind = loopKinds[tostring(g.id)],
 			buildable = plan.buildable(p, g), stops = array(idsOf(plan.groupStops(p, g.id))),
 			route = type(route) == "table" and array(route) or nil, veh = g.veh, lines = array(gl),
 			mode = plan.mode(g),

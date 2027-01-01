@@ -6042,10 +6042,11 @@ end)
 test("present: stopTip ends with the tab's actions line", function()
 	local keys = {
 		-- spec 11.42: the stops tab's click does nothing (the stop info is
-		-- taken down): the menu for a stop and the ×, nothing on the hub
+		-- taken down): the menu for a stop and the ×, nothing on the hub;
+		-- spec 11.95: the hub's menu on the lines tab
 		{ "stops", "stop", "BHP_ACT_MENU" }, { "stops", "excluded", "BHP_ACT_MENU" }, { "stops", "hub", nil },
 		{ "stops", "loose", nil },
-		{ "lines", "stop", "BHP_ACT_LINES" }, { "lines", "loose", "BHP_ACT_LOOSE" }, { "lines", "hub", nil },
+		{ "lines", "stop", "BHP_ACT_LINES" }, { "lines", "loose", "BHP_ACT_LOOSE" }, { "lines", "hub", "BHP_ACT_MENU" },
 		{ "lines", "excluded", nil }, { nil, "stop", "BHP_ACT_LINES" }, { "stops", nil, nil }, { "stops", "rail", nil },
 	}
 	for _, k in ipairs(keys) do
@@ -7066,7 +7067,8 @@ test("plan: originDiff names what changed since the game's state, nothing right 
 	plan.setVehicles(s, g.id, 1)
 	plan.exclude(s, "g1")
 	plan.setHub(s, { kind = "cand", id = 98 })
-	eq(table.concat(plan.originDiff(s, g), ","), "kind,mode,stops,hub,veh")
+	-- (the loop is out-and-back again with one stop, as the game has it: spec 11.96)
+	eq(table.concat(plan.originDiff(s, g), ","), "mode,stops,hub,veh")
 	eq(plan.originDiff(s, { id = 5 }), nil, "made in the window")
 	eq(plan.originDiff(s, nil), nil)
 end)
@@ -14281,7 +14283,7 @@ local function state()
 		stops = { { id = "g1", x = 0, y = 0, name = "G", phys = true, existing = true, entity = 5, group = 1 },
 			{ id = "n1", x = 300, y = 0, name = "One", group = 1, phys = false, excluded = false },
 			{ id = "n2", x = 600, y = 0, name = "Two", group = 1, phys = false, excluded = false } },
-		groups = { { id = 1, name = "A", color = 1, kind = "loop1", mode = "bus", order = { "n2", "g1", "n1" } } },
+		groups = { { id = 1, name = "A", color = 1, kind = "loop1", loopKind = "loop1", mode = "bus", order = { "n2", "g1", "n1" } } },
 		hub = { kind = "stop", id = "n2" } }
 end
 

@@ -76,7 +76,7 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `hub` | `candidate`、`index` | ハブを選ぶ（地図の候補の entity か、一覧の何番目か） |
 | `click` | `stop*` | 地図の停留所のクリック。停留所タブでは、設置予定か、路線の停まらないゲームの停留所を掴む（掴めないときは `hand.note` に理由）。追加モード中と掴んでいる間は、その印の下の地図のクリックと同じ |
 | `double` | `stop*` | 地図の停留所のダブルクリック（路線タブでは新しいグループ） |
-| `menu` | `stop*`、`item`（join・share・leave・exclude・restore・erase・unerase・unmove・newgroup・hub・close） | 地図の停留所の右クリック。掴んでいる間はキャンセル。`item` を付けると、メニューの項目を押す。押せない項目は、理由の文を付けたエラーになる（restore = 同じ道にほかの停留所がある、erase = ハブ・路線が停まる・乗り場が別々の道、unerase・unmove = 元の道にほかの停留所がある）。削除・移動の印がある停留所の項目は、unerase か unmove だけ。`share` は「〜にも追加」（今いるグループから外さない）。`close` はメニューの × で、`items` には出ない。読む口は下の「地図の右クリックのメニュー」 |
+| `menu` | `stop*`、`item`（join・share・leave・exclude・restore・erase・unerase・unmove・newgroup・hub・hubskip・hubcall・close） | 地図の停留所の右クリック。掴んでいる間はキャンセル。`item` を付けると、メニューの項目を押す。押せない項目は、理由の文を付けたエラーになる（restore = 同じ道にほかの停留所がある、erase = ハブ・路線が停まる・乗り場が別々の道、unerase・unmove = 元の道にほかの停留所がある）。削除・移動の印がある停留所の項目は、unerase か unmove だけ。`share` は「〜にも追加」（今いるグループから外さない）。`hubskip`・`hubcall` は、路線タブのハブだけの項目（「〜はハブに停車しない」「〜はハブに停車する」）で、選択中のグループに `nohub` の `on`・`off` と同じことをする。`close` はメニューの × で、`items` には出ない。読む口は下の「地図の右クリックのメニュー」 |
 | `handmode` | `on*`（on・off） | 「停留所を追加」のトグル（追加モードの入り切り） |
 | `handhold` | `stop*` | 停留所を掴む（印のクリックと同じ）。掴めないときは `changed: false` と `hand.note` |
 | `handaim` | `x*`、`y*`（m） | 追加モード中か掴んでいる間に、マウスをその位置へ動かしたのと同じ。計画は変わらない |
@@ -167,6 +167,7 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 | `coverage` | タブの右の数 `{pct, hit, n, people, total, by}`。`by` は住人の数え方（`residents`・`capacity`） |
 | `groups` | グループごとの形・種類・状態（`status`: new・built・changed）・停留所の順（`orderKind`）・路線・色・経路（`routeValue`）・警告（`lineNotes`・`buildBlock`） |
 | `groups[].orderNo` | グループの並びの番号（セーブに残す、路線ごとの番号のうち、いちばん小さいもの）。グループはこの順に並ぶ。番号がまだ無いときは無い |
+| `groups[].loopKind` | 停留所が足りる間はどのループか（`loop1`・`loop`）。停留所が 2 つ（ハブ込み）に減って `kind` が `p2p` に替わっている間も残り、作る前に 3 つ以上へ戻すとこのループに戻る。ループでなかったグループと、往復のまま作成した・往復を選んだグループには無い |
 | `groups[].customName` | プレイヤーが付けた名前。画面と、新しく作る路線の名前に使う。付けていないときは無い（`groups[].name` はいつも番号の名前） |
 | `orderStore` | セーブに残した並び（キー `hummer_bus_hub_planner.order`）を、ウィンドウが持っている形で `{lines, next, read}`。`lines` は路線の id（文字列）ごとの番号、`next` は次に振る番号、`read: false` はウィンドウを開いたときに読めなかった（そのときは id の順に並び、書かない）。開いたときに無くなった路線の行は掃除してある。番号の無いグループに振った番号は、開いたときに書く。`write` は最後の書き込み `{what, ok, put, why}`（`what` は `open`（開いたとき）か `build`（作ったあと）、`put` は開いたときに番号を振った路線の数、`why` は作ったあとに書かなかった理由 `unread`・`write failed`）。開いたときの書き込みが失敗すると（`ok: false`）、その回に振った番号はウィンドウからも外し（`lines` に無く、`groups[].orderNo` も無い）、次に開いたときにもう一度振る。開いたときに書くものが無かったときは、作るまで `write` が無い |
 | `nameStore` | セーブに残した名前（キー `hummer_bus_hub_planner.names`）を、ウィンドウが持っている形で `{lines, read}`。`lines` は路線の id（文字列）ごとの名前。`read: false` はウィンドウを開いたときに読めなかった（そのときは、作成しても、名前の無いグループの行を消さない）。`write` は最後の書き込み `{what, ok, why}`（`what` は `name`・`build`） |
@@ -258,10 +259,10 @@ python3 tf3ctl.py --owner <名前> mod hummer_bus_hub_planner open '{"town": 123
 |---|---|
 | `state` の `menu`・`wpMenu` | 開いているメニュー。無ければ閉じている。`menu` は `stop`、`wpMenu` は `group`・`wp`・`line`・`visit`・`q` と、下の値 |
 | その `items` | 上から順に、項目ごとの `key`・`text`（画面の文）・`icon`（絵のパス。無ければ文だけ）・`group` と `rgb`（色の四角が付く項目のグループと、その色）・`sep`（上に線がある）・`disabled`（灰色で押せない）・`tip`（ツールチップ。灰色なら理由） |
-| その `head` | 頭: `name`（切ったあとの名前）・`tip`（切ったときの全文）・`groups`（路線タブだけ。出ている 2 つまでの `id`・`name`・`rgb`）・`more`（3 つ以上のときの `+n`）・`groupsTip`（切った・省いたときの全部のグループ名）・`none`（どのグループにも入っていないときの文。どれかのグループの路線が始まる停留所では無い） |
+| その `head` | 頭: `name`（切ったあとの名前）・`tip`（切ったときの全文）・`groups`（路線タブだけ。出ている 2 つまでの `id`・`name`・`rgb`）・`more`（3 つ以上のときの `+n`）・`groupsTip`（切った・省いたときの全部のグループ名）・`none`（どのグループにも入っていないときの文。どれかのグループの路線が始まる停留所では無い）。路線タブのハブは `name`・`tip` だけ |
 | その `drawn`・`map`・`inside` | メニューと地図の四角（`x`・`y`・`w`・`h`、画面の割合）と、メニューの全体が地図の中にあるか。描いたあとの step で入る。読めないときは `drawnWhy`（下の `vehMenu.menu` と同じ値） |
 
-路線タブの項目: 選択中のグループに入っていない停留所は `join`・`share`・`newgroup`・`hub`（どのグループにも入っていなければ `share` は無い）。選択中と別のグループの両方にあれば `join`（「〜だけにする」）・`leave`・`newgroup`・`hub`。選択中のグループだけなら `leave`・`newgroup`・`hub`。トラム専用の停留所を選択中のバスのグループに `share` すると、`join` と同じダイアログ（`trace` の `kind: "plan.share"`、`refused`）。
+路線タブの項目: 選択中のグループに入っていない停留所は `join`・`share`・`newgroup`・`hub`（どのグループにも入っていなければ `share` は無い）。選択中と別のグループの両方にあれば `join`（「〜だけにする」）・`leave`・`newgroup`・`hub`。選択中のグループだけなら `leave`・`newgroup`・`hub`。トラム専用の停留所を選択中のバスのグループに `share` すると、`join` と同じダイアログ（`trace` の `kind: "plan.share"`、`refused`）。ハブ（予定の停留所・除外されたターミナルでも）は、選択中のグループが停車するなら `hubskip`、しないなら `hubcall` の 1 つだけで、選択中のグループが無ければ開かない。ハブのメニューは、描いた H・HUB の札のそばに出る。
 
 ### 車両の行の右クリックのメニュー
 

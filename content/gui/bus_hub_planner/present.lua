@@ -363,12 +363,14 @@ end
 --     right click the menu
 --   "movable": the stops tab's stop a click takes up now (model.canHold)
 --   "excluded": the stops tab's ×: the menu only
---   "hub": the hub's tag or H mark: nothing on either tab (spec 11.42: the
---     stops tab's click showed the stop info, taken down)
--- nil when no action works there (the train stations, the hub).
+--   "hub": the hub's tag or H mark, when its menu opens (ui.lua hubTip):
+--     lines tab right click = menu (spec 11.95); none of its own on the
+--     stops tab (spec 11.42: the click showed the stop info, taken down;
+--     its menu's line there is the stop's)
+-- nil when no action works there (the train stations).
 present.ACTIONS = {
 	stops = { stop = "BHP_ACT_MENU", movable = "BHP_ACT_MOVE", excluded = "BHP_ACT_MENU" },
-	lines = { stop = "BHP_ACT_LINES", loose = "BHP_ACT_LOOSE" },
+	lines = { stop = "BHP_ACT_LINES", loose = "BHP_ACT_LOOSE", hub = "BHP_ACT_MENU" },
 }
 function present.actionsKey(tab, mark)
 	local t = present.ACTIONS[tab == "stops" and "stops" or "lines"]
