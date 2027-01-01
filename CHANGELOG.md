@@ -7,6 +7,8 @@ All notable changes to Bus & Tram Hub Planner are recorded here. The format foll
 
 ## [Unreleased]
 
+## [1.11.0] - 2027-01-02
+
 ### Added
 - Trams: a new window to choose the consist to buy, or to put one together from the vehicles on
   sale. It opens with the button on the Lines tab that shows the chosen consist. Compare
